@@ -1,7 +1,7 @@
 # End-to-end tests
 
 The suite drives the application the way it ships: the Go binary serves the
-built client and the API on one origin, with no proxy and no mocked requests.
+built client and the API on one origin, with no proxy.
 
 ## Running it
 
@@ -32,6 +32,13 @@ test inherits that session and reaches a seeded record by name through the
 
 Seeding goes through the API on purpose: what a test is about should be the
 only thing it drives with a mouse.
+
+Playback tests use `support/playback.ts`'s PCM silence for the media response:
+the seed's track paths do not point at real files. The audio element plays that
+fixture, while commands and realtime updates still use the real server.
+`album-card-playback.spec.ts` holds the stream to check the loading control,
+then checks that pausing and resuming from the card preserves the second track
+and its position. This covers playback controls, not the server's media files.
 
 ## Writing one
 

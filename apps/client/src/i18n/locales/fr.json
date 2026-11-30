@@ -18,6 +18,8 @@
     "unknownArtist": "Artiste inconnu",
     "openExternal": "Voir la source",
     "playAlbum": "Lire l'album",
+    "pauseAlbum": "Mettre l'album en pause",
+    "resumeAlbum": "Reprendre l'album",
     "actions": "Actions de l'album"
   },
   "AlbumTable": {
