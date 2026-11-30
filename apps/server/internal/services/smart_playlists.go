@@ -65,7 +65,9 @@ func RefreshSmartPlaylists(app core.App, userID string) {
 	existing := map[string]bool{}
 	for _, l := range likes {
 		p, err := app.FindRecordById("playlists", l.GetString("playlist"))
-		if err != nil || p.GetString("type") != "smart" {
+		// A smart playlist is computed from its owner's listening. A legacy like on someone
+		// else's must not rewrite it with this user's tracks, nor stand in for their own.
+		if err != nil || p.GetString("type") != "smart" || p.GetString("owner") != userID {
 			continue
 		}
 		var meta playlistMeta
@@ -100,6 +102,7 @@ func createSmartPlaylist(app core.App, userID string, def smartDefault) {
 		return
 	}
 	rec := core.NewRecord(col)
+	rec.Set("owner", userID)
 	rec.Set("name", def.name)
 	rec.Set("type", "smart")
 	rec.Set("metadata", map[string]any{"strategy": def.strategy, "limit": smartDefaultLimit})

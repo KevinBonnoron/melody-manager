@@ -12,6 +12,7 @@ export interface PlaylistMetadata {
 }
 
 export interface Playlist extends PocketBaseRecord {
+  owner: string;
   name: string;
   type: PlaylistType;
   description?: string;
