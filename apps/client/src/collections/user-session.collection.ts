@@ -6,6 +6,7 @@ export interface UserSession {
   id: string;
   user: string;
   created: string;
+  updated: string;
   expiresAt: string;
   ipAddress: string;
   userAgent: string;
