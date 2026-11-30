@@ -623,7 +623,9 @@ func Register(se *core.ServeEvent, deps *app.Deps) {
 		}
 		out := make([]*core.Record, 0, len(ids))
 		for _, id := range ids {
-			if r, err := e.App.FindRecordById("playlists", id); err == nil {
+			// FindRecordById skips the collection's rules, so they are applied here: a like
+			// left on someone else's playlist made in the app must not list it.
+			if r, err := e.App.FindRecordById("playlists", id); err == nil && (r.GetString("origin") != "" || r.GetString("owner") == uid) {
 				out = append(out, r)
 			}
 		}
@@ -633,6 +635,11 @@ func Register(se *core.ServeEvent, deps *app.Deps) {
 		r, err := e.App.FindRecordById("playlists", e.Request.PathValue("id"))
 		if err != nil {
 			return e.NotFoundError("playlist not found", err)
+		}
+		// Same as the collection's read rule: an imported playlist is everyone's, one made in the
+		// app only its owner's.
+		if uid := userID(e); uid == "" || (r.GetString("origin") == "" && r.GetString("owner") != uid) {
+			return e.NotFoundError("playlist not found", nil)
 		}
 		return e.JSON(http.StatusOK, r)
 	})
@@ -1020,12 +1027,18 @@ func ownedPlaylist(e *core.RequestEvent) (*core.Record, error) {
 		return nil, e.UnauthorizedError("authentication required", nil)
 	}
 	id := e.Request.PathValue("id")
-	if _, err := e.App.FindFirstRecordByFilter("playlist_ratings", "user = {:u} && playlist = {:p} && value = 'like'", dbx.Params{"u": uid, "p": id}); err != nil {
-		return nil, e.ForbiddenError("not your playlist", nil)
-	}
 	rec, err := e.App.FindRecordById("playlists", id)
 	if err != nil {
 		return nil, e.NotFoundError("playlist not found", err)
+	}
+	if rec.GetString("owner") != uid {
+		// Someone else's playlist made in the app is not readable either, so it answers as
+		// missing rather than revealing that it exists. An imported one is readable by
+		// everyone, only not changeable.
+		if rec.GetString("origin") == "" {
+			return nil, e.NotFoundError("playlist not found", nil)
+		}
+		return nil, e.ForbiddenError("not your playlist", nil)
 	}
 	return rec, nil
 }

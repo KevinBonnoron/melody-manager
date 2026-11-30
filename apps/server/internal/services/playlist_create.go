@@ -5,9 +5,8 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 )
 
-// CreatePlaylist makes a manual playlist and puts it in the user's library, which is the only
-// thing that makes it visible to them: every playlist screen reads playlist_ratings, not an
-// owner column.
+// CreatePlaylist makes a manual playlist owned by the user and adds an automatic
+// like so it appears in their likes-based library.
 func CreatePlaylist(app core.App, userID, name, description string, trackIDs []string) (*core.Record, error) {
 	collection, err := app.FindCollectionByNameOrId("playlists")
 	if err != nil {
@@ -15,6 +14,7 @@ func CreatePlaylist(app core.App, userID, name, description string, trackIDs []s
 	}
 
 	playlist := core.NewRecord(collection)
+	playlist.Set("owner", userID)
 	playlist.Set("name", name)
 	playlist.Set("description", description)
 	playlist.Set("type", "manual")

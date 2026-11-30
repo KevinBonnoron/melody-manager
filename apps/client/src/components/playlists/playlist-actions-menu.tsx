@@ -7,6 +7,7 @@ import { playlistsClient } from '@/clients/playlists.client';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { useAuthUser } from '@/hooks/use-auth-user';
 import { useMenuFocus } from '@/hooks/use-menu-focus';
 import { usePlaylistRatings } from '@/hooks/use-ratings';
 import { afterMenuCloses } from '@/lib/utils';
@@ -24,6 +25,8 @@ export function PlaylistActionsMenu({ playlist, name, origin }: Props) {
   const navigate = useNavigate();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const user = useAuthUser();
+  const owned = playlist.owner === user.id;
   const deletable = playlist.type !== 'smart';
   const { isDisliked, toggleDislike } = usePlaylistRatings();
   const disliked = isDisliked(playlist.id);
@@ -68,8 +71,8 @@ export function PlaylistActionsMenu({ playlist, name, origin }: Props) {
               </a>
             </DropdownMenuItem>
           )}
-          {origin && deletable && <DropdownMenuSeparator />}
-          {deletable && (
+          {origin && deletable && owned && <DropdownMenuSeparator />}
+          {deletable && owned && (
             <DropdownMenuItem onSelect={() => afterMenuCloses(() => setConfirmOpen(true))}>
               <Trash2 className="h-4 w-4 mr-2" />
               {t('PlaylistPage.delete')}

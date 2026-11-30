@@ -104,7 +104,7 @@ export function TrackActionsCell({ track }: Props) {
                 {playlists.map((playlist) => {
                   const alreadyIn = playlist.tracks?.includes(track.id) ?? false;
                   return (
-                    <DropdownMenuItem key={playlist.id} disabled={alreadyIn} onSelect={() => addToPlaylist(playlist.id, playlist.name)}>
+                    <DropdownMenuItem key={playlist.id} disabled={alreadyIn || playlist.owner !== user.id} onSelect={() => addToPlaylist(playlist.id, playlist.name)}>
                       {alreadyIn && <Check className="h-4 w-4 mr-2" />}
                       {playlist.name}
                     </DropdownMenuItem>
