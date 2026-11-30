@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router';
-import { Download, Music2, Play, Volume2 } from 'lucide-react';
+import { Download, Loader2, Music2, Pause, Play, Volume2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent } from '@/components/ui/card';
@@ -24,8 +24,11 @@ export function AlbumCard({ album }: Props) {
   const trackCount = tracks.length;
   const providerType = tracks[0]?.source;
   const { track: nowPlaying } = useNowPlaying();
-  const { play } = useMusicPlayer();
+  const { play, isPlaying, isLoading, togglePlayPause } = useMusicPlayer();
   const isCurrentAlbum = nowPlaying?.album === album.id;
+  const loading = isCurrentAlbum && isLoading;
+  const playing = isCurrentAlbum && isPlaying;
+  const playbackLabel = loading ? t('MusicPlayer.loadingPlayback') : isCurrentAlbum ? (playing ? t('AlbumPage.pauseAlbum') : t('AlbumPage.resumeAlbum')) : t('AlbumPage.playAlbum');
   const { status: downloadStatus } = getAlbumDownloadStatus(tracks);
   const unavailable = trackCount > 0 && tracks.every((track) => track.availability === 'none');
   const playable = tracks.filter((track) => track.availability !== 'none');
@@ -49,16 +52,23 @@ export function AlbumCard({ album }: Props) {
         {playable.length > 0 && (
           <button
             type="button"
-            aria-label={t('AlbumPage.playAlbum')}
-            title={t('AlbumPage.playAlbum')}
+            aria-label={playbackLabel}
+            title={playbackLabel}
+            aria-pressed={playing}
+            aria-busy={loading || undefined}
+            disabled={loading}
             className="absolute bottom-2 right-2 grid h-9 w-9 place-items-center rounded-full bg-primary text-primary-foreground shadow-lg transition-all duration-200 hover:scale-105 md:pointer-events-none md:translate-y-1 md:opacity-0 md:focus-visible:pointer-events-auto md:focus-visible:translate-y-0 md:focus-visible:opacity-100 md:group-hover:pointer-events-auto md:group-hover:translate-y-0 md:group-hover:opacity-100"
             onClick={(event) => {
               event.preventDefault();
               event.stopPropagation();
-              play(playable);
+              if (isCurrentAlbum) {
+                togglePlayPause();
+              } else {
+                play(playable);
+              }
             }}
           >
-            <Play className="h-4 w-4" fill="currentColor" />
+            {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : playing ? <Pause className="h-4 w-4" fill="currentColor" /> : <Play className="h-4 w-4" fill="currentColor" />}
           </button>
         )}
 

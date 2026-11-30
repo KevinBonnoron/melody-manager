@@ -18,6 +18,8 @@
     "unknownArtist": "Unknown Artist",
     "openExternal": "Open in provider",
     "playAlbum": "Play Album",
+    "pauseAlbum": "Pause Album",
+    "resumeAlbum": "Resume Album",
     "actions": "Album actions"
   },
   "AlbumTable": {
