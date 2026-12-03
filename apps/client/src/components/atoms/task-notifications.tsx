@@ -54,7 +54,8 @@ export function TaskNotifications() {
                 <p className="text-sm font-medium truncate">{task.name ? `${t(`Tasks.types.${task.type}`)} : ${task.name}` : t(`Tasks.types.${task.type}`)}</p>
                 <p className="text-xs text-muted-foreground truncate">
                   {t(`Tasks.status.${task.status}`)}
-                  {task.count ? ` · ${t('Tasks.result.tracks', { count: task.count })}` : ''} · {new Date(task.updatedAt).toLocaleTimeString()}
+                  {task.count ? ` · ${t('Tasks.result.tracks', { count: task.count })}` : ''}
+                  {task.skipped ? ` · ${t('Tasks.result.skipped', { count: task.skipped })}` : ''} · {new Date(task.updatedAt).toLocaleTimeString()}
                 </p>
                 {task.status === 'failed' && task.error && <p className="text-xs text-destructive mt-0.5 break-words">{task.error}</p>}
                 {task.status === 'running' && task.progress !== undefined && (

@@ -45,6 +45,11 @@ type TrackResolver interface {
 	ResolveTracks(ctx context.Context, url string, cfg Config) ([]domain.ResolvedTrack, error)
 }
 
+type PlaylistResolver interface {
+	ResolvePlaylist(ctx context.Context, url string, cfg Config, whole bool) (tracks []domain.ResolvedTrack, skipped int, err error)
+	PlaylistOrigin(url string) string
+}
+
 // StreamResolver resolves a source URL into playable audio.
 type StreamResolver interface {
 	ResolveStream(ctx context.Context, sourceURL string, cfg Config) (*Stream, error)

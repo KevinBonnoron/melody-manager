@@ -34,7 +34,7 @@ func TestUnconfiguredProviderCannotSearchPreviewOrImport(t *testing.T) {
 	if _, err := PreviewTracks(context.Background(), app, registry, url, "listener"); !errors.Is(err, ErrProviderUnavailable) {
 		t.Fatalf("preview error = %v, want ErrProviderUnavailable", err)
 	}
-	if _, err := Import(context.Background(), app, registry, url, KindTrack, "listener"); !errors.Is(err, ErrProviderUnavailable) {
+	if _, _, err := Import(context.Background(), app, registry, url, KindTrack, "listener"); !errors.Is(err, ErrProviderUnavailable) {
 		t.Fatalf("import error = %v, want ErrProviderUnavailable", err)
 	}
 }

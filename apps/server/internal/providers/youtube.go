@@ -2,6 +2,12 @@ package providers
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	neturl "net/url"
+	"strings"
+	"sync"
 
 	"github.com/KevinBonnoron/melody-manager/api/internal/domain"
 	"github.com/KevinBonnoron/melody-manager/api/internal/ytdlp"
@@ -25,17 +31,149 @@ func (YouTube) Search(ctx context.Context, query string, typ domain.SearchResult
 	return mapSearchResults(entries, "youtube"), nil
 }
 
-func (YouTube) ResolveTracks(ctx context.Context, url string, cfg Config) ([]domain.ResolvedTrack, error) {
+func (y YouTube) ResolveTracks(ctx context.Context, url string, cfg Config) ([]domain.ResolvedTrack, error) {
+	tracks, _, err := y.ResolvePlaylist(ctx, url, cfg, false)
+	return tracks, err
+}
+
+var ErrEndlessPlaylist = errors.New("a YouTube mix is generated for each viewer and never ends, so it cannot be imported as a playlist")
+
+var ErrEmptyPlaylist = errors.New("the playlist has no entries")
+
+func (YouTube) ResolvePlaylist(ctx context.Context, url string, cfg Config, whole bool) ([]domain.ResolvedTrack, int, error) {
 	cookiesFile, cleanup := writeCookies(cfg)
 	defer cleanup()
+	avatars := &channelAvatars{cookiesFile: cookiesFile, known: map[string]string{}}
 
-	info, err := ytdlp.ExtractTrackInfo(ctx, url, cookiesFile)
+	link := parseYouTubeLink(url)
+	if link.list == "" || (!whole && !link.listOnly) {
+		tracks, err := resolveYouTubeVideo(ctx, url, avatars)
+		return tracks, 0, err
+	}
+	if isYouTubeMix(link.list) {
+		return nil, 0, ErrEndlessPlaylist
+	}
+
+	entries, err := ytdlp.ExtractPlaylistTracks(ctx, youtubePlaylistURL(link.list), cookiesFile)
+	if err != nil {
+		return nil, 0, err
+	}
+	return resolveEach(ctx, entries, playlistWorkers, func(entry ytdlp.TrackInfo) ([]domain.ResolvedTrack, error) {
+		if entry.ID == "" {
+			return nil, errors.New("the entry names no video")
+		}
+		return resolveYouTubeVideo(ctx, "https://www.youtube.com/watch?v="+neturl.QueryEscape(entry.ID), avatars)
+	})
+}
+
+func (YouTube) PlaylistOrigin(url string) string {
+	link := parseYouTubeLink(url)
+	if link.list == "" || isYouTubeMix(link.list) {
+		return url
+	}
+	return youtubePlaylistURL(link.list)
+}
+
+func youtubePlaylistURL(list string) string {
+	return "https://www.youtube.com/playlist?list=" + neturl.QueryEscape(list)
+}
+
+type youtubeLink struct {
+	list     string
+	listOnly bool
+}
+
+func parseYouTubeLink(raw string) youtubeLink {
+	u, err := neturl.Parse(raw)
+	if err != nil {
+		return youtubeLink{}
+	}
+	q := u.Query()
+	list := q.Get("list")
+	if list == "" {
+		return youtubeLink{}
+	}
+	path := strings.TrimSuffix(u.Path, "/")
+	return youtubeLink{list: list, listOnly: path == "/playlist" || (path == "/watch" && q.Get("v") == "")}
+}
+
+func isYouTubeMix(list string) bool {
+	return strings.HasPrefix(list, "RD") && !strings.HasPrefix(list, "RDCLAK5uy_")
+}
+
+const playlistWorkers = 4
+
+func resolveEach(ctx context.Context, entries []ytdlp.TrackInfo, workers int, resolve func(ytdlp.TrackInfo) ([]domain.ResolvedTrack, error)) ([]domain.ResolvedTrack, int, error) {
+	if len(entries) == 0 {
+		return nil, 0, ErrEmptyPlaylist
+	}
+
+	resolved := make([][]domain.ResolvedTrack, len(entries))
+	failures := make([]error, len(entries))
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	for range min(workers, len(entries)) {
+		wg.Go(func() {
+			for i := range jobs {
+				resolved[i], failures[i] = resolve(entries[i])
+			}
+		})
+	}
+	for i := range entries {
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+
+	var tracks []domain.ResolvedTrack
+	skipped := 0
+	var lastFailure error
+	for i, err := range failures {
+		if err != nil {
+			skipped++
+			lastFailure = err
+			slog.Info("a playlist entry was skipped", "video", entries[i].ID, "reason", ytdlp.Reason(err))
+			continue
+		}
+		tracks = append(tracks, resolved[i]...)
+	}
+	if len(tracks) == 0 {
+		return nil, skipped, fmt.Errorf("none of the playlist's %d entries could be resolved: %w", skipped, lastFailure)
+	}
+	return tracks, skipped, nil
+}
+
+func resolveYouTubeVideo(ctx context.Context, url string, avatars *channelAvatars) ([]domain.ResolvedTrack, error) {
+	info, err := ytdlp.ExtractTrackInfo(ctx, url, avatars.cookiesFile)
 	if err != nil {
 		return nil, err
 	}
 	base := ytdlp.BuildResolvedTrack(*info, "youtube")
-	base.ArtistImageURL = ytdlp.ChannelAvatar(ctx, firstNonEmpty(info.ChannelURL, info.UploaderURL), cookiesFile)
+	base.ArtistImageURL = avatars.of(ctx, firstNonEmpty(info.ChannelURL, info.UploaderURL))
 	return resolvedYouTubeTracks(*info, base), nil
+}
+
+type channelAvatars struct {
+	cookiesFile string
+	mu          sync.Mutex
+	known       map[string]string
+}
+
+func (c *channelAvatars) of(ctx context.Context, channelURL string) string {
+	c.mu.Lock()
+	avatar, ok := c.known[channelURL]
+	c.mu.Unlock()
+	if ok {
+		return avatar
+	}
+	avatar = ytdlp.ChannelAvatar(ctx, channelURL, c.cookiesFile)
+	c.mu.Lock()
+	c.known[channelURL] = avatar
+	c.mu.Unlock()
+	return avatar
 }
 
 func resolvedYouTubeTracks(info ytdlp.TrackInfo, base domain.ResolvedTrack) []domain.ResolvedTrack {
@@ -94,10 +232,11 @@ func (YouTube) ForgetStream(sourceURL string, cfg Config) {
 }
 
 var (
-	_ Searcher        = YouTube{}
-	_ StreamForgetter = YouTube{}
-	_ TrackResolver   = YouTube{}
-	_ StreamResolver  = YouTube{}
+	_ Searcher         = YouTube{}
+	_ StreamForgetter  = YouTube{}
+	_ TrackResolver    = YouTube{}
+	_ PlaylistResolver = YouTube{}
+	_ StreamResolver   = YouTube{}
 )
 
 func mapSearchResults(entries []ytdlp.TrackInfo, source string) []domain.SearchResult {

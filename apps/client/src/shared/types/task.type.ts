@@ -8,6 +8,7 @@ export interface Task {
   status: TaskStatus;
   progress?: number;
   count?: number;
+  skipped?: number;
   error?: string;
   createdAt: string;
   updatedAt: string;
