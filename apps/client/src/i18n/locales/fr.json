@@ -275,7 +275,9 @@
     },
     "result": {
       "tracks_one": "{{count}} piste",
-      "tracks_other": "{{count}} pistes"
+      "tracks_other": "{{count}} pistes",
+      "skipped_one": "{{count}} ignorée",
+      "skipped_other": "{{count}} ignorées"
     }
   },
   "AppLayout": {

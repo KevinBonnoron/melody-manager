@@ -834,7 +834,7 @@ func importHandler(deps *app.Deps, kind services.ImportKind) func(*core.RequestE
 		task := deps.Tasks.Create("import", body.URL)
 		go func() {
 			deps.Tasks.Update(task.ID, func(t *tasks.Task) { t.Status = tasks.Running; t.Progress = 10 })
-			imported, err := services.Import(context.Background(), e.App, deps.Registry, body.URL, kind, uid)
+			imported, skipped, err := services.Import(context.Background(), e.App, deps.Registry, body.URL, kind, uid)
 			deps.Tasks.Update(task.ID, func(t *tasks.Task) {
 				if err != nil {
 					t.Status = tasks.Failed
@@ -844,6 +844,7 @@ func importHandler(deps *app.Deps, kind services.ImportKind) func(*core.RequestE
 				t.Status = tasks.Completed
 				t.Progress = 100
 				t.Count = len(imported)
+				t.Skipped = skipped
 			})
 		}()
 		return e.JSON(http.StatusAccepted, task)

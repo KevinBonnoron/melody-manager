@@ -27,13 +27,13 @@ const (
 
 // Import resolves a URL via its provider and persists the resulting tracks (creating
 // artists/albums as needed).
-func Import(ctx context.Context, app core.App, reg *providers.Registry, url string, kind ImportKind, userID string) ([]*core.Record, error) {
+func Import(ctx context.Context, app core.App, reg *providers.Registry, url string, kind ImportKind, userID string) (records []*core.Record, skipped int, err error) {
 	providerID := providers.DetectFromURL(url)
 	if providerID == "" {
-		return nil, fmt.Errorf("no provider matches URL: %s", url)
+		return nil, 0, fmt.Errorf("no provider matches URL: %s", url)
 	}
 	if !pbx.ProviderUsable(app, userID, providerID, "import") {
-		return nil, fmt.Errorf("%w: %s", ErrProviderUnavailable, providerID)
+		return nil, 0, fmt.Errorf("%w: %s", ErrProviderUnavailable, providerID)
 	}
 	cfg := pbx.EffectiveConfig(app, userID, providerID)
 
@@ -41,32 +41,37 @@ func Import(ctx context.Context, app core.App, reg *providers.Registry, url stri
 	if resolver == nil {
 		catalog := reg.CatalogResolver(providerID)
 		if catalog == nil {
-			return nil, fmt.Errorf("provider %q cannot resolve tracks", providerID)
+			return nil, 0, fmt.Errorf("provider %q cannot resolve tracks", providerID)
 		}
 
 		meta, err := catalog.ResolveCatalogTrack(ctx, url, cfg)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 
 		playable, err := resolvePlayable(ctx, app, reg, meta, userID)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 
 		rec, err := persistTrack(ctx, app, playable)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if userID != "" {
 			autoLikeAlbums(app, userID, []*core.Record{rec})
 		}
-		return []*core.Record{rec}, nil
+		return []*core.Record{rec}, 0, nil
 	}
 
-	resolved, err := resolver.ResolveTracks(ctx, url, cfg)
+	var resolved []domain.ResolvedTrack
+	if lister, ok := resolver.(providers.PlaylistResolver); ok {
+		resolved, skipped, err = lister.ResolvePlaylist(ctx, url, cfg, kind == KindPlaylist)
+	} else {
+		resolved, err = resolver.ResolveTracks(ctx, url, cfg)
+	}
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	out := make([]*core.Record, 0, len(resolved))
@@ -82,18 +87,22 @@ func Import(ctx context.Context, app core.App, reg *providers.Registry, url stri
 		}
 		return nil
 	}); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	if kind == KindPlaylist {
-		if err := persistPlaylist(ctx, app, resolver, cfg, url, out, userID); err != nil {
-			return nil, err
+		origin := url
+		if lister, ok := resolver.(providers.PlaylistResolver); ok {
+			origin = lister.PlaylistOrigin(url)
+		}
+		if err := persistPlaylist(ctx, app, resolver, cfg, origin, out, userID); err != nil {
+			return nil, 0, err
 		}
 	}
 	if userID != "" {
 		autoLikeAlbums(app, userID, out)
 	}
-	return out, nil
+	return out, skipped, nil
 }
 
 func persistPlaylist(ctx context.Context, app core.App, resolver providers.TrackResolver, cfg providers.Config, url string, tracks []*core.Record, userID string) error {

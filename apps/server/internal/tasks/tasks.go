@@ -26,6 +26,7 @@ type Task struct {
 	Status    Status `json:"status"`
 	Progress  int    `json:"progress"`
 	Count     int    `json:"count,omitempty"`
+	Skipped   int    `json:"skipped,omitempty"`
 	Error     string `json:"error,omitempty"`
 	CreatedAt string `json:"createdAt"`
 	UpdatedAt string `json:"updatedAt"`
