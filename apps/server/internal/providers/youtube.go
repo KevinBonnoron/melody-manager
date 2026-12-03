@@ -43,11 +43,13 @@ var ErrEmptyPlaylist = errors.New("the playlist has no entries")
 func (YouTube) ResolvePlaylist(ctx context.Context, url string, cfg Config, whole bool) ([]domain.ResolvedTrack, int, error) {
 	cookiesFile, cleanup := writeCookies(cfg)
 	defer cleanup()
-	avatars := &channelAvatars{cookiesFile: cookiesFile, known: map[string]string{}}
+	avatars := newChannelAvatars(func(ctx context.Context, channelURL string) string {
+		return ytdlp.ChannelAvatar(ctx, channelURL, cookiesFile)
+	})
 
 	link := parseYouTubeLink(url)
 	if link.list == "" || (!whole && !link.listOnly) {
-		tracks, err := resolveYouTubeVideo(ctx, url, avatars)
+		tracks, err := resolveYouTubeVideo(ctx, url, cookiesFile, avatars)
 		return tracks, 0, err
 	}
 	if isYouTubeMix(link.list) {
@@ -62,7 +64,7 @@ func (YouTube) ResolvePlaylist(ctx context.Context, url string, cfg Config, whol
 		if entry.ID == "" {
 			return nil, errors.New("the entry names no video")
 		}
-		return resolveYouTubeVideo(ctx, "https://www.youtube.com/watch?v="+neturl.QueryEscape(entry.ID), avatars)
+		return resolveYouTubeVideo(ctx, "https://www.youtube.com/watch?v="+neturl.QueryEscape(entry.ID), cookiesFile, avatars)
 	})
 }
 
@@ -146,8 +148,8 @@ func resolveEach(ctx context.Context, entries []ytdlp.TrackInfo, workers int, re
 	return tracks, skipped, nil
 }
 
-func resolveYouTubeVideo(ctx context.Context, url string, avatars *channelAvatars) ([]domain.ResolvedTrack, error) {
-	info, err := ytdlp.ExtractTrackInfo(ctx, url, avatars.cookiesFile)
+func resolveYouTubeVideo(ctx context.Context, url, cookiesFile string, avatars *channelAvatars) ([]domain.ResolvedTrack, error) {
+	info, err := ytdlp.ExtractTrackInfo(ctx, url, cookiesFile)
 	if err != nil {
 		return nil, err
 	}
@@ -157,23 +159,40 @@ func resolveYouTubeVideo(ctx context.Context, url string, avatars *channelAvatar
 }
 
 type channelAvatars struct {
-	cookiesFile string
-	mu          sync.Mutex
-	known       map[string]string
+	fetch func(ctx context.Context, channelURL string) string
+	mu    sync.Mutex
+	known map[string]*avatarLookup
+}
+
+type avatarLookup struct {
+	done   chan struct{}
+	avatar string
+}
+
+func newChannelAvatars(fetch func(ctx context.Context, channelURL string) string) *channelAvatars {
+	return &channelAvatars{fetch: fetch, known: map[string]*avatarLookup{}}
 }
 
 func (c *channelAvatars) of(ctx context.Context, channelURL string) string {
 	c.mu.Lock()
-	avatar, ok := c.known[channelURL]
-	c.mu.Unlock()
-	if ok {
-		return avatar
+	lookup, started := c.known[channelURL]
+	if !started {
+		lookup = &avatarLookup{done: make(chan struct{})}
+		c.known[channelURL] = lookup
 	}
-	avatar = ytdlp.ChannelAvatar(ctx, channelURL, c.cookiesFile)
-	c.mu.Lock()
-	c.known[channelURL] = avatar
 	c.mu.Unlock()
-	return avatar
+
+	if !started {
+		lookup.avatar = c.fetch(ctx, channelURL)
+		close(lookup.done)
+		return lookup.avatar
+	}
+	select {
+	case <-lookup.done:
+		return lookup.avatar
+	case <-ctx.Done():
+		return ""
+	}
 }
 
 func resolvedYouTubeTracks(info ytdlp.TrackInfo, base domain.ResolvedTrack) []domain.ResolvedTrack {
