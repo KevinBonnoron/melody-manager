@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tests"
 )
@@ -114,6 +115,45 @@ func TestSavingAnEncoreTwiceKeepsOnePlaylistInRankingOrder(t *testing.T) {
 	}
 	if count, err := app.CountRecords("playlists"); err != nil || count != 1 {
 		t.Fatalf("got %d playlists, want 1: %v", count, err)
+	}
+}
+
+func TestSavingAnEncoreAgainPutsItBackInTheLibrary(t *testing.T) {
+	app, alice, listen := encorePlaylistApp(t)
+	listen(3)
+	playlist, err := SaveEncorePlaylist(app, alice, 0, time.UTC, "Encore", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rating := func() *core.Record {
+		t.Helper()
+		found, err := app.FindFirstRecordByFilter("playlist_ratings", "user = {:u} && playlist = {:p}", dbx.Params{"u": alice, "p": playlist.Id})
+		if err != nil {
+			return nil
+		}
+		return found
+	}
+
+	if err := app.Delete(rating()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SaveEncorePlaylist(app, alice, 0, time.UTC, "Encore", ""); err != nil {
+		t.Fatal(err)
+	}
+	if r := rating(); r == nil || r.GetString("value") != "like" {
+		t.Fatalf("after unliking and saving again, rating = %v, want a like", r)
+	}
+
+	disliked := rating()
+	disliked.Set("value", "dislike")
+	if err := app.Save(disliked); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SaveEncorePlaylist(app, alice, 0, time.UTC, "Encore", ""); err != nil {
+		t.Fatal(err)
+	}
+	if r := rating(); r == nil || r.GetString("value") != "like" {
+		t.Fatalf("after disliking and saving again, rating = %v, want a like", r)
 	}
 }
 

@@ -141,7 +141,19 @@ func SaveEncorePlaylist(app core.App, userID string, year int, loc *time.Locatio
 		if err == nil {
 			existing.Set("tracks", trackIDs)
 			playlist = existing
-			return txApp.Save(existing)
+			if err := txApp.Save(existing); err != nil {
+				return err
+			}
+			rating, err := getOrCreate(txApp, "playlist_ratings", "user = {:u} && playlist = {:p}", dbx.Params{"u": userID, "p": existing.Id}, func(r *core.Record) {
+				r.Set("user", userID)
+				r.Set("playlist", existing.Id)
+				r.Set("value", "like")
+			})
+			if err != nil || rating.GetString("value") == "like" {
+				return err
+			}
+			rating.Set("value", "like")
+			return txApp.Save(rating)
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
