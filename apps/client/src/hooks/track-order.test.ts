@@ -1,5 +1,5 @@
 import type { Track, TrackMetadata } from '@/shared';
-import { byPosition } from './track-order';
+import { byPosition, inListOrder } from './track-order';
 import { describe, expect, it } from 'bun:test';
 
 const track = (title: string, metadata?: Partial<TrackMetadata>) => ({ title, metadata }) as Track;
@@ -43,5 +43,17 @@ describe('byPosition', () => {
 
     expect(byPosition(first, second)).toBe(0);
     expect(byPosition(second, first)).toBe(0);
+  });
+});
+
+describe('inListOrder', () => {
+  it('shows a playlist in the order it was saved, not the order the library loaded it', () => {
+    const loaded = [
+      { id: 'c', title: 'Third' },
+      { id: 'a', title: 'First' },
+      { id: 'b', title: 'Second' },
+    ] as Track[];
+
+    expect(inListOrder(loaded, ['a', 'b', 'c']).map((t) => t.title)).toEqual(['First', 'Second', 'Third']);
   });
 });
