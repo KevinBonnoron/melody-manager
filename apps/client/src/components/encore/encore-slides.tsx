@@ -149,7 +149,7 @@ export function MinutesSlide({ encore }: SlideProps) {
         {t('Encore.minutes.unit')}
       </p>
       <p className="encore-rise mt-6 text-lg text-white/80" style={delay(1700)}>
-        {days >= 1 ? t('Encore.minutes.days', { count: days }) : t('Encore.minutes.hours', { count: Math.max(1, Math.round(minutes / 60)) })}
+        {days >= 1 ? t('Encore.minutes.days', { count: days }) : minutes >= 60 ? t('Encore.minutes.hours', { count: Math.round(minutes / 60) }) : t('Encore.minutes.short')}
       </p>
       <div className="encore-rise mt-10 grid grid-cols-3 gap-3" style={delay(2000)}>
         {[

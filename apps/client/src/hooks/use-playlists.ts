@@ -5,10 +5,10 @@ import { playlistRatingCollection } from '@/collections/rating.collection';
 import type { Playlist } from '@/shared';
 
 export function usePlaylists() {
-  const { data: ratings = [] } = useLiveQuery({ query: (q) => q.from({ ratings: playlistRatingCollection }).where(({ ratings }) => eq(ratings.value, 'like')) });
+  const { data: ratings = [], isLoading: ratingsLoading } = useLiveQuery({ query: (q) => q.from({ ratings: playlistRatingCollection }).where(({ ratings }) => eq(ratings.value, 'like')) });
   const playlistIds = useMemo(() => ratings.map((rating) => rating.playlist).sort(), [ratings]);
   const { data, isLoading } = useLiveQuery({ query: (q) => q.from({ playlists: playlistCollection }).where(({ playlists }) => inArray(playlists.id, playlistIds.length > 0 ? playlistIds : [''])) });
-  return { data, isLoading };
+  return { data, isLoading: ratingsLoading || isLoading };
 }
 
 export function usePlaylist(playlistId: string) {

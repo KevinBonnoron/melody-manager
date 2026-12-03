@@ -8,6 +8,7 @@ import { getAlbumCoverUrl, getArtistCoverUrl } from '@/lib/cover-url';
 import type { Album, Artist, Genre, Track } from '@/shared';
 
 export interface EncoreLibrary {
+  ready: boolean;
   track: (id: string) => Track | undefined;
   album: (id: string) => Album | undefined;
   artist: (id: string) => Artist | undefined;
@@ -20,10 +21,11 @@ export interface EncoreLibrary {
 }
 
 export function useEncoreLibrary(): EncoreLibrary {
-  const { data: tracks = [] } = useLiveQuery({ query: (q) => q.from({ tracks: trackCollection }) });
-  const { data: albums = [] } = useLiveQuery({ query: (q) => q.from({ albums: albumCollection }) });
-  const { data: artists = [] } = useLiveQuery({ query: (q) => q.from({ artists: artistCollection }) });
-  const { data: genres = [] } = useLiveQuery({ query: (q) => q.from({ genres: genreCollection }) });
+  const { data: tracks = [], isLoading: tracksLoading } = useLiveQuery({ query: (q) => q.from({ tracks: trackCollection }) });
+  const { data: albums = [], isLoading: albumsLoading } = useLiveQuery({ query: (q) => q.from({ albums: albumCollection }) });
+  const { data: artists = [], isLoading: artistsLoading } = useLiveQuery({ query: (q) => q.from({ artists: artistCollection }) });
+  const { data: genres = [], isLoading: genresLoading } = useLiveQuery({ query: (q) => q.from({ genres: genreCollection }) });
+  const ready = !tracksLoading && !albumsLoading && !artistsLoading && !genresLoading;
 
   return useMemo(() => {
     const trackMap = new Map(tracks.map((track) => [track.id, track as Track]));
@@ -41,6 +43,7 @@ export function useEncoreLibrary(): EncoreLibrary {
     };
 
     return {
+      ready,
       track: (id) => trackMap.get(id),
       album: (id) => albumMap.get(id),
       artist: (id) => artistMap.get(id),
@@ -54,5 +57,5 @@ export function useEncoreLibrary(): EncoreLibrary {
         return artist ? getArtistCoverUrl(artist) : undefined;
       },
     };
-  }, [tracks, albums, artists, genres]);
+  }, [ready, tracks, albums, artists, genres]);
 }

@@ -1065,6 +1065,7 @@
       "days_other": "Soit {{count}} jours sans t'arrêter.",
       "hours_one": "Soit environ une heure de musique.",
       "hours_other": "Soit environ {{count}} heures de musique.",
+      "short": "Juste un échauffement : le meilleur reste à venir.",
       "plays_one": "écoute",
       "plays_other": "écoutes",
       "tracks_one": "morceau",

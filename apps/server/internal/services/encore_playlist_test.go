@@ -124,12 +124,15 @@ func TestASaveStartedWhileTheEncorePlaylistIsBeingCreatedFindsIt(t *testing.T) {
 	var once sync.Once
 	var second sync.WaitGroup
 	var secondErr error
+	entering := make(chan struct{})
+	t.Cleanup(func() { beforeEncorePlaylistTransaction = func() {} })
 	app.OnRecordCreate("playlists").BindFunc(func(e *core.RecordEvent) error {
 		once.Do(func() {
+			beforeEncorePlaylistTransaction = func() { close(entering) }
 			second.Go(func() {
 				_, secondErr = SaveEncorePlaylist(app, alice, 0, time.UTC, "Encore", "")
 			})
-			time.Sleep(200 * time.Millisecond)
+			<-entering
 		})
 		return e.Next()
 	})

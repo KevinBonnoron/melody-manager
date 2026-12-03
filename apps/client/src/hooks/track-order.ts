@@ -35,6 +35,11 @@ export function byPosition(a: Track, b: Track) {
 }
 
 export function inListOrder(tracks: Track[], ids: string[]) {
-  const position = new Map(ids.map((id, index) => [id, index]));
+  const position = new Map<string, number>();
+  for (const [index, id] of ids.entries()) {
+    if (!position.has(id)) {
+      position.set(id, index);
+    }
+  }
   return [...tracks].sort((a, b) => (position.get(a.id) ?? ids.length) - (position.get(b.id) ?? ids.length));
 }
