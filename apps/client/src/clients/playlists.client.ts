@@ -1,6 +1,7 @@
 import { universalClient, withMethods } from 'universal-client';
 import { withHttpDelegate } from '@/lib/client';
 import { config } from '@/lib/config';
+import { pb } from '@/lib/pocketbase';
 import type { Playlist } from '@/shared';
 
 export const playlistsClient = universalClient(
@@ -16,3 +17,12 @@ export const playlistsClient = universalClient(
     };
   }),
 );
+
+export async function uploadPlaylistCover(id: string, cover: Blob) {
+  const form = new FormData();
+  form.append('cover', cover, 'cover.png');
+  const response = await fetch(`${config.server.url}/playlists/${id}/cover`, { method: 'PUT', headers: { Authorization: `Bearer ${pb.authStore.token}` }, body: form });
+  if (!response.ok) {
+    throw new Error(`cover upload failed: ${response.status}`);
+  }
+}

@@ -139,6 +139,7 @@ func TestPlaylistOwnerControlsWritesAndVisibility(t *testing.T) {
 		{http.MethodDelete, "", ""},
 		{http.MethodPost, "/tracks", `{"trackIds":["` + track.Id + `"]}`},
 		{http.MethodDelete, "/tracks/" + track.Id, ""},
+		{http.MethodPut, "/cover", ""},
 	} {
 		request(mutation.method, path+mutation.suffix, bobToken, mutation.body, http.StatusNotFound)
 		request(mutation.method, "/api/playlists/doesnotexist000"+mutation.suffix, bobToken, mutation.body, http.StatusNotFound)
@@ -170,6 +171,7 @@ func TestPlaylistOwnerControlsWritesAndVisibility(t *testing.T) {
 			{http.MethodDelete, "", ""},
 			{http.MethodPost, "/tracks", `{"trackIds":["` + track.Id + `"]}`},
 			{http.MethodDelete, "/tracks/" + track.Id, ""},
+			{http.MethodPut, "/cover", ""},
 		} {
 			request(mutation.method, importedPath+mutation.suffix, token, mutation.body, http.StatusForbidden)
 		}

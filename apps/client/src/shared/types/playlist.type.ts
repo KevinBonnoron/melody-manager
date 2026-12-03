@@ -9,6 +9,7 @@ export interface PlaylistMetadata {
   genreId?: string;
   artistId?: string;
   limit?: number;
+  encoreYear?: number;
 }
 
 export interface Playlist extends PocketBaseRecord {

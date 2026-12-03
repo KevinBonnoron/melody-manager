@@ -606,6 +606,22 @@ func Register(se *core.ServeEvent, deps *app.Deps) {
 		return e.NoContent(http.StatusNoContent)
 	})
 
+	g.PUT("/playlists/{id}/cover", func(e *core.RequestEvent) error {
+		rec, errResp := ownedPlaylist(e)
+		if errResp != nil {
+			return errResp
+		}
+		files, err := e.FindUploadedFiles("cover")
+		if err != nil || len(files) != 1 {
+			return e.BadRequestError("missing cover", err)
+		}
+		rec.Set("cover", files[0])
+		if err := e.App.Save(rec); err != nil {
+			return e.BadRequestError("invalid cover", err)
+		}
+		return e.JSON(http.StatusOK, rec)
+	})
+
 	g.GET("/stats/overview", func(e *core.RequestEvent) error {
 		return e.JSON(http.StatusOK, services.Overview(e.App, userID(e)))
 	})
@@ -624,6 +640,37 @@ func Register(se *core.ServeEvent, deps *app.Deps) {
 			return e.InternalServerError("encore failed", err)
 		}
 		return e.JSON(http.StatusOK, encore)
+	})
+	g.POST("/encore/playlist", func(e *core.RequestEvent) error {
+		uid := userID(e)
+		if uid == "" {
+			return e.UnauthorizedError("authentication required", nil)
+		}
+		var body struct {
+			Year        int    `json:"year"`
+			TZ          string `json:"tz"`
+			Name        string `json:"name"`
+			Description string `json:"description"`
+		}
+		if err := e.BindBody(&body); err != nil {
+			return e.BadRequestError("invalid body", err)
+		}
+		name := strings.TrimSpace(body.Name)
+		if name == "" {
+			return e.BadRequestError("missing name", nil)
+		}
+		loc, err := time.LoadLocation(body.TZ)
+		if err != nil {
+			loc = time.UTC
+		}
+		playlist, err := services.SaveEncorePlaylist(e.App, uid, body.Year, loc, name, strings.TrimSpace(body.Description))
+		if errors.Is(err, services.ErrEncoreEmpty) {
+			return e.BadRequestError("nothing to save", err)
+		}
+		if err != nil {
+			return e.InternalServerError("save failed", err)
+		}
+		return e.JSON(http.StatusOK, playlist)
 	})
 	g.GET("/playlists", func(e *core.RequestEvent) error {
 		uid := userID(e)
