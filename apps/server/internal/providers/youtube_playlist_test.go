@@ -3,11 +3,49 @@ package providers
 import (
 	"context"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/KevinBonnoron/melody-manager/api/internal/domain"
 	"github.com/KevinBonnoron/melody-manager/api/internal/ytdlp"
 )
+
+func TestChannelAvatarIsLookedUpOncePerChannel(t *testing.T) {
+	var calls atomic.Int32
+	release := make(chan struct{})
+	avatars := newChannelAvatars(func(_ context.Context, channelURL string) string {
+		calls.Add(1)
+		<-release
+		return channelURL + "/avatar.jpg"
+	})
+
+	const workers = 8
+	var started, done sync.WaitGroup
+	got := make([]string, workers)
+	for i := range workers {
+		started.Add(1)
+		done.Go(func() {
+			started.Done()
+			got[i] = avatars.of(context.Background(), "https://youtube.com/@one")
+		})
+	}
+	started.Wait()
+	close(release)
+	done.Wait()
+
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("%d lookups for one channel, want 1", n)
+	}
+	for _, avatar := range got {
+		if avatar != "https://youtube.com/@one/avatar.jpg" {
+			t.Fatalf("avatars = %v, want every worker to get the one lookup's answer", got)
+		}
+	}
+	if avatars.of(context.Background(), "https://youtube.com/@two"); calls.Load() != 2 {
+		t.Fatalf("another channel was not looked up: %d lookups", calls.Load())
+	}
+}
 
 func TestYouTubeLinkNamesTheListOrTheVideo(t *testing.T) {
 	for _, tc := range []struct {
