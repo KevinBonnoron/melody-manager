@@ -62,11 +62,10 @@ export function EncoreStory({ encore, lib, onClose, onYear }: { encore: Encore; 
   const { play, togglePlayPause, isPlaying, currentTrack } = useMusicPlayer();
   const user = useAuthUser();
   const { data: manualPlaylists = [] } = useManualPlaylists();
-  const existing = (manualPlaylists as unknown as Playlist[]).some((playlist) => playlist.owner === user?.id && playlist.metadata?.encoreYear === encore.year);
+  const yearPlaylist = (manualPlaylists as unknown as Playlist[]).find((playlist) => playlist.owner === user?.id && playlist.metadata?.encoreYear === encore.year);
   const [index, setIndex] = useState(0);
   const [paused, setPaused] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
   const [sharing, setSharing] = useState(false);
   const holdTimer = useRef<number | undefined>(undefined);
   const held = useRef(false);
@@ -81,6 +80,8 @@ export function EncoreStory({ encore, lib, onClose, onYear }: { encore: Encore; 
     discovery: encore.newArtists > 0,
   };
 
+  const openPlaylist = (playlistId: string) => navigate({ to: '/playlists/$playlistId', params: { playlistId } });
+
   const save = async () => {
     setSaving(true);
     try {
@@ -90,8 +91,7 @@ export function EncoreStory({ encore, lib, onClose, onYear }: { encore: Encore; 
       } catch {
         toast.error(t('Encore.summary.coverError'));
       }
-      setSaved(true);
-      toast.success(existing ? t('Encore.summary.updatedToast') : t('Encore.summary.savedToast'), { action: { label: t('Encore.summary.open'), onClick: () => navigate({ to: '/playlists/$playlistId', params: { playlistId: playlist.id } }) } });
+      openPlaylist(playlist.id);
     } catch {
       toast.error(t('Encore.summary.saveError'));
     } finally {
@@ -154,7 +154,7 @@ export function EncoreStory({ encore, lib, onClose, onYear }: { encore: Encore; 
     { id: 'clock', hue: 265, duration: 7000, content: <ClockSlide encore={encore} lib={lib} /> },
     { id: 'rhythm', hue: 310, duration: 8000, content: <RhythmSlide encore={encore} lib={lib} /> },
     { id: 'persona', hue: 20, duration: 8000, content: <PersonaSlide encore={encore} lib={lib} /> },
-    { id: 'summary', hue: null, duration: null, content: <SummarySlide encore={encore} lib={lib} existing={existing} saving={saving} saved={saved} sharing={sharing} onSave={save} onShare={share} onReplay={() => setIndex(1)} /> },
+    { id: 'summary', hue: null, duration: null, content: <SummarySlide encore={encore} lib={lib} hasPlaylist={yearPlaylist !== undefined} saving={saving} sharing={sharing} onPlaylist={yearPlaylist ? () => openPlaylist(yearPlaylist.id) : save} onShare={share} onReplay={() => setIndex(1)} /> },
   ];
   const slides = candidates.filter((slide): slide is Slide => slide !== false);
 

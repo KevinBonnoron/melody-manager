@@ -1151,15 +1151,11 @@
       "minutes": "Minutes",
       "genre": "Top genre",
       "save": "Save my top songs as a playlist",
-      "update": "Update my Encore playlist",
-      "saved": "Saved to your playlists",
-      "savedToast": "Playlist created",
-      "open": "Open",
+      "view": "See the playlist",
       "saveError": "The playlist could not be created.",
       "share": "Share",
       "shareError": "The image could not be created.",
       "replay": "Replay",
-      "updatedToast": "Playlist updated",
       "coverError": "The playlist was saved, but its cover could not be created."
     },
     "banner": {
