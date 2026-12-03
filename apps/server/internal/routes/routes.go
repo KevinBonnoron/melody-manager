@@ -11,6 +11,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -607,6 +608,22 @@ func Register(se *core.ServeEvent, deps *app.Deps) {
 
 	g.GET("/stats/overview", func(e *core.RequestEvent) error {
 		return e.JSON(http.StatusOK, services.Overview(e.App, userID(e)))
+	})
+	g.GET("/encore", func(e *core.RequestEvent) error {
+		uid := userID(e)
+		if uid == "" {
+			return e.UnauthorizedError("authentication required", nil)
+		}
+		year, _ := strconv.Atoi(e.Request.URL.Query().Get("year"))
+		loc, err := time.LoadLocation(e.Request.URL.Query().Get("tz"))
+		if err != nil {
+			loc = time.UTC
+		}
+		encore, err := services.EncoreFor(e.App, uid, year, loc)
+		if err != nil {
+			return e.InternalServerError("encore failed", err)
+		}
+		return e.JSON(http.StatusOK, encore)
 	})
 	g.GET("/playlists", func(e *core.RequestEvent) error {
 		uid := userID(e)

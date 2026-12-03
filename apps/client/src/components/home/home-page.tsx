@@ -1,9 +1,12 @@
+import { useLiveQuery } from '@tanstack/react-db';
 import { ChevronRight } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { trackPlayCollection } from '@/collections/track-play.collection';
 import { AlbumCard } from '@/components/albums/album-card';
 import { ArtistCard } from '@/components/artists/artist-card';
 import { CardSkeletonGrid } from '@/components/atoms/card-skeleton';
+import { EncoreBanner } from '@/components/encore/encore-banner';
 import { PlaylistCard } from '@/components/playlists/playlist-card';
 import { Button } from '@/components/ui/button';
 import { useAlbums } from '@/hooks/use-album';
@@ -26,9 +29,14 @@ export function HomePage() {
   const sortedArtists = useMemo(() => sortByCreatedDesc(allArtists), [allArtists]);
   const sortedAlbums = useMemo(() => sortByCreatedDesc(allAlbums), [allAlbums]);
   const sortedSmartPlaylists = useMemo(() => sortByCreatedDesc(smartPlaylists), [smartPlaylists]);
+  const { data: plays = [] } = useLiveQuery({ query: (q) => q.from({ plays: trackPlayCollection }) });
+  const today = new Date();
+  const encoreYear = today.getMonth() === 11 ? today.getFullYear() : today.getMonth() === 0 ? today.getFullYear() - 1 : undefined;
+  const showEncore = encoreYear !== undefined && plays.some((play) => new Date(play.created).getFullYear() === encoreYear);
 
   return (
     <div className="space-y-10">
+      {showEncore && <EncoreBanner year={encoreYear} />}
       <RecentSection<Playlist> title={t('HomePage.smartPlaylists')} items={sortedSmartPlaylists} isLoading={isLoadingPlaylists} gridClassName="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-3" renderItem={(playlist) => <PlaylistCard key={playlist.id} playlist={playlist} />} />
 
       <RecentSection<Artist>

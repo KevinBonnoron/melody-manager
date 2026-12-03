@@ -8,6 +8,7 @@ import { albumCollection } from '@/collections/album.collection';
 import { artistCollection } from '@/collections/artist.collection';
 import { genreCollection } from '@/collections/genre.collection';
 import { trackCollection } from '@/collections/track.collection';
+import { EncoreBanner } from '@/components/encore/encore-banner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -90,6 +91,7 @@ export function StatsPage() {
 
   return (
     <div className="space-y-6">
+      <EncoreBanner />
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard icon={Headphones} label={t('StatsPage.totalPlays')} value={stats.totalPlays.toLocaleString()} />
         <StatCard icon={Clock} label={t('StatsPage.listeningTime')} value={formattedTime} />
