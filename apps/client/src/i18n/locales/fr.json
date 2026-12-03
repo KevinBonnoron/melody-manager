@@ -1151,15 +1151,11 @@
       "minutes": "Minutes",
       "genre": "Genre favori",
       "save": "Enregistrer mon top en playlist",
-      "update": "Mettre à jour ma playlist Encore",
-      "saved": "Ajoutée à tes playlists",
-      "savedToast": "Playlist créée",
-      "open": "Ouvrir",
+      "view": "Voir la playlist",
       "saveError": "Impossible de créer la playlist.",
       "share": "Partager",
       "shareError": "Impossible de créer l'image.",
       "replay": "Revoir",
-      "updatedToast": "Playlist mise à jour",
       "coverError": "La playlist est enregistrée, mais sa pochette n'a pas pu être créée."
     },
     "banner": {
