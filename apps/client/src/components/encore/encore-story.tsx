@@ -3,10 +3,13 @@ import { Pause, Play, Volume2, VolumeX, X } from 'lucide-react';
 import { type PointerEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
-import { playlistsClient } from '@/clients/playlists.client';
+import { encoreClient } from '@/clients/encore.client';
+import { uploadPlaylistCover } from '@/clients/playlists.client';
 import { useMusicPlayer } from '@/contexts/music-player-context';
-import type { Encore, Track } from '@/shared';
-import { renderEncoreImage, shareEncoreImage } from './encore-image';
+import { useAuthUser } from '@/hooks/use-auth-user';
+import { useManualPlaylists } from '@/hooks/use-playlists';
+import type { Encore, Playlist, Track } from '@/shared';
+import { renderEncoreCover, renderEncoreImage, shareEncoreImage } from './encore-image';
 import { ClockSlide, DiscoverySlide, FirstPlaySlide, GenresSlide, IntroSlide, MinutesSlide, PersonaSlide, RhythmSlide, SummarySlide, TopAlbumSlide, TopArtistSlide, TopTrackSlide } from './encore-slides';
 import type { EncoreLibrary } from './use-encore-library';
 
@@ -57,6 +60,9 @@ export function EncoreStory({ encore, lib, onClose, onYear }: { encore: Encore; 
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const { play, togglePlayPause, isPlaying, currentTrack } = useMusicPlayer();
+  const user = useAuthUser();
+  const { data: manualPlaylists = [] } = useManualPlaylists();
+  const existing = (manualPlaylists as unknown as Playlist[]).some((playlist) => playlist.owner === user?.id && playlist.metadata?.encoreYear === encore.year);
   const [index, setIndex] = useState(0);
   const [paused, setPaused] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -78,9 +84,14 @@ export function EncoreStory({ encore, lib, onClose, onYear }: { encore: Encore; 
   const save = async () => {
     setSaving(true);
     try {
-      const playlist = await playlistsClient.create({ name: t('Encore.playlistName', { year: encore.year }), description: t('Encore.playlistDescription', { year: encore.year }), trackIds: topTracks.map((track) => track.id) });
+      const playlist = await encoreClient.savePlaylist({ year: encore.year, name: t('Encore.playlistName', { year: encore.year }), description: t('Encore.playlistDescription', { year: encore.year }) });
+      try {
+        await uploadPlaylistCover(playlist.id, await renderEncoreCover({ brand: t('Encore.brand'), year: encore.year, caption: t('Encore.coverCaption') }));
+      } catch {
+        toast.error(t('Encore.summary.coverError'));
+      }
       setSaved(true);
-      toast.success(t('Encore.summary.savedToast'), { action: { label: t('Encore.summary.open'), onClick: () => navigate({ to: '/playlists/$playlistId', params: { playlistId: playlist.id } }) } });
+      toast.success(existing ? t('Encore.summary.updatedToast') : t('Encore.summary.savedToast'), { action: { label: t('Encore.summary.open'), onClick: () => navigate({ to: '/playlists/$playlistId', params: { playlistId: playlist.id } }) } });
     } catch {
       toast.error(t('Encore.summary.saveError'));
     } finally {
@@ -143,7 +154,7 @@ export function EncoreStory({ encore, lib, onClose, onYear }: { encore: Encore; 
     { id: 'clock', hue: 265, duration: 7000, content: <ClockSlide encore={encore} lib={lib} /> },
     { id: 'rhythm', hue: 310, duration: 8000, content: <RhythmSlide encore={encore} lib={lib} /> },
     { id: 'persona', hue: 20, duration: 8000, content: <PersonaSlide encore={encore} lib={lib} /> },
-    { id: 'summary', hue: null, duration: null, content: <SummarySlide encore={encore} lib={lib} saving={saving} saved={saved} sharing={sharing} onSave={save} onShare={share} onReplay={() => setIndex(1)} /> },
+    { id: 'summary', hue: null, duration: null, content: <SummarySlide encore={encore} lib={lib} existing={existing} saving={saving} saved={saved} sharing={sharing} onSave={save} onShare={share} onReplay={() => setIndex(1)} /> },
   ];
   const slides = candidates.filter((slide): slide is Slide => slide !== false);
 
@@ -207,15 +218,17 @@ export function EncoreStory({ encore, lib, onClose, onYear }: { encore: Encore; 
 
   return (
     <EncoreStage hue={current.hue} onClose={onClose} label={t('Encore.title', { year: encore.year })}>
-      <div className="absolute inset-x-0 top-0 z-20 flex gap-1 px-3 pt-3">
+      <div className="absolute inset-x-0 top-0 z-20 flex gap-1 px-3 pt-1">
         {slides.map((slide, i) => (
-          <div key={slide.id} className="h-1 flex-1 overflow-hidden rounded-full bg-white/25">
-            <div
-              className="h-full origin-left bg-white"
-              style={i < index || (i === index && slide.duration === null) ? undefined : i === index ? { animation: `encore-progress ${slide.duration}ms linear forwards`, animationPlayState: paused ? 'paused' : 'running' } : { transform: 'scaleX(0)' }}
-              onAnimationEnd={i === index ? next : undefined}
-            />
-          </div>
+          <button key={slide.id} type="button" onClick={() => setIndex(i)} aria-label={t('Encore.goTo', { number: i + 1, total: slides.length })} aria-current={i === index ? 'step' : undefined} className="group flex-1 cursor-pointer py-2">
+            <div className="h-1 overflow-hidden rounded-full bg-white/25 transition-[height] group-hover:h-1.5">
+              <div
+                className="h-full origin-left bg-white"
+                style={i < index || (i === index && slide.duration === null) ? undefined : i === index ? { animation: `encore-progress ${slide.duration}ms linear forwards`, animationPlayState: paused ? 'paused' : 'running' } : { transform: 'scaleX(0)' }}
+                onAnimationEnd={i === index ? next : undefined}
+              />
+            </div>
+          </button>
         ))}
       </div>
       <div className="absolute top-6 left-4 z-30 flex items-center gap-1">

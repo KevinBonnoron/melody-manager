@@ -1039,6 +1039,7 @@
     "brand": "Encore",
     "title": "Your {{year}} Encore",
     "close": "Close",
+    "goTo": "Go to slide {{number}} of {{total}}",
     "pause": "Pause",
     "resume": "Resume",
     "mute": "Pause the music",
@@ -1050,6 +1051,7 @@
     "playlistName": "Encore {{year}}",
     "playlistDescription": "Your most played tracks of {{year}}.",
     "shareTitle": "My {{year}} Encore",
+    "coverCaption": "My top songs",
     "intro": {
       "title": "Your year, once more",
       "subtitle": "The show is over. Here is the encore: everything you played this year.",
@@ -1149,13 +1151,16 @@
       "minutes": "Minutes",
       "genre": "Top genre",
       "save": "Save my top songs as a playlist",
+      "update": "Update my Encore playlist",
       "saved": "Saved to your playlists",
       "savedToast": "Playlist created",
       "open": "Open",
       "saveError": "The playlist could not be created.",
       "share": "Share",
       "shareError": "The image could not be created.",
-      "replay": "Replay"
+      "replay": "Replay",
+      "updatedToast": "Playlist updated",
+      "coverError": "The playlist was saved, but its cover could not be created."
     },
     "banner": {
       "title": "Replay your year in music",

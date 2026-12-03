@@ -30,10 +30,10 @@ function fit(ctx: CanvasRenderingContext2D, text: string, maxWidth: number) {
   return `${text.slice(0, end)}…`;
 }
 
-export async function renderEncoreImage(card: EncoreCard): Promise<Blob> {
+async function prepareCanvas(width: number, height: number) {
   const canvas = document.createElement('canvas');
-  canvas.width = WIDTH;
-  canvas.height = HEIGHT;
+  canvas.width = width;
+  canvas.height = height;
   const ctx = canvas.getContext('2d');
   if (!ctx) {
     throw new Error('canvas unavailable');
@@ -44,21 +44,98 @@ export async function renderEncoreImage(card: EncoreCard): Promise<Blob> {
   const family = getComputedStyle(document.body).fontFamily;
   const font = (weight: number, size: number) => `${weight} ${size}px ${family}`;
 
-  const background = ctx.createLinearGradient(0, 0, WIDTH * 0.4, HEIGHT);
+  const background = ctx.createLinearGradient(0, 0, width * 0.4, height);
   background.addColorStop(0, `oklch(0.34 0.15 ${hue})`);
   background.addColorStop(1, `oklch(0.14 0.07 ${hue + 60})`);
   ctx.fillStyle = background;
-  ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  ctx.fillRect(0, 0, width, height);
   for (const [x, y, r, shift] of [
-    [WIDTH * 0.1, HEIGHT * 0.12, 620, 30],
-    [WIDTH * 0.95, HEIGHT * 0.8, 700, 90],
+    [width * 0.1, height * 0.12, Math.max(width, height) * 0.32, 30],
+    [width * 0.95, height * 0.8, Math.max(width, height) * 0.36, 90],
   ]) {
     const glow = ctx.createRadialGradient(x, y, 0, x, y, r);
     glow.addColorStop(0, `oklch(0.62 0.22 ${hue + shift} / 0.55)`);
     glow.addColorStop(1, `oklch(0.62 0.22 ${hue + shift} / 0)`);
     ctx.fillStyle = glow;
-    ctx.fillRect(0, 0, WIDTH, HEIGHT);
+    ctx.fillRect(0, 0, width, height);
   }
+
+  return { canvas, ctx, hue, font };
+}
+
+function toPng(canvas: HTMLCanvasElement): Promise<Blob> {
+  return new Promise((resolve, reject) => canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('image encoding failed'))), 'image/png'));
+}
+
+const COVER = 1000;
+
+export async function renderEncoreCover({ brand, year, caption }: { brand: string; year: number; caption: string }): Promise<Blob> {
+  const { canvas, ctx, hue, font } = await prepareCanvas(COVER, COVER);
+
+  const [cx, cy, radius] = [COVER * 0.8, COVER * 0.27, COVER * 0.36];
+  ctx.save();
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.5)';
+  ctx.shadowBlur = 60;
+  ctx.fillStyle = '#0d0d0f';
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
+  ctx.lineWidth = 2;
+  for (let r = radius * 0.4; r < radius - 6; r += 9) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  const sheen = ctx.createLinearGradient(cx - radius, cy - radius, cx + radius, cy + radius);
+  sheen.addColorStop(0.35, 'rgba(255, 255, 255, 0)');
+  sheen.addColorStop(0.5, 'rgba(255, 255, 255, 0.12)');
+  sheen.addColorStop(0.65, 'rgba(255, 255, 255, 0)');
+  ctx.fillStyle = sheen;
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = `oklch(0.66 0.22 ${hue + 40})`;
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius * 0.34, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#0d0d0f';
+  ctx.beginPath();
+  ctx.arc(cx, cy, 12, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = 'white';
+  ctx.globalAlpha = 0.8;
+  ctx.font = font(700, 40);
+  ctx.letterSpacing = '14px';
+  ctx.fillText(brand.toUpperCase(), 124, 180);
+  ctx.letterSpacing = '0px';
+  ctx.globalAlpha = 1;
+
+  ctx.font = font(900, 300);
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = 'white';
+  for (const [baseline, alpha] of [
+    [470, 0.18],
+    [595, 0.4],
+  ]) {
+    ctx.globalAlpha = alpha;
+    ctx.strokeText(String(year), 112, baseline);
+  }
+  ctx.globalAlpha = 1;
+  ctx.fillText(String(year), 112, 720);
+
+  ctx.globalAlpha = 0.8;
+  ctx.font = font(600, 40);
+  ctx.fillText(caption, 124, 800);
+  ctx.globalAlpha = 1;
+
+  return toPng(canvas);
+}
+
+export async function renderEncoreImage(card: EncoreCard): Promise<Blob> {
+  const { canvas, ctx, font } = await prepareCanvas(WIDTH, HEIGHT);
 
   const width = WIDTH - MARGIN * 2;
   ctx.fillStyle = 'white';
@@ -138,7 +215,7 @@ export async function renderEncoreImage(card: EncoreCard): Promise<Blob> {
   ctx.fillText(card.footer, MARGIN, HEIGHT - 70);
   ctx.globalAlpha = 1;
 
-  return new Promise((resolve, reject) => canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('image encoding failed'))), 'image/png'));
+  return toPng(canvas);
 }
 
 export async function shareEncoreImage(blob: Blob, filename: string, title: string) {

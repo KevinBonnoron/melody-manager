@@ -458,7 +458,7 @@ export function PersonaSlide({ encore }: SlideProps) {
   );
 }
 
-export function SummarySlide({ encore, lib, saving, saved, sharing, onSave, onShare, onReplay }: SlideProps & { saving: boolean; saved: boolean; sharing: boolean; onSave: () => void; onShare: () => void; onReplay: () => void }) {
+export function SummarySlide({ encore, lib, existing, saving, saved, sharing, onSave, onShare, onReplay }: SlideProps & { existing: boolean; saving: boolean; saved: boolean; sharing: boolean; onSave: () => void; onShare: () => void; onReplay: () => void }) {
   const { t, i18n } = useTranslation();
   const Icon = PERSONA_ICONS[encore.persona];
   const artists = (encore.topArtists ?? []).map((a) => lib.artist(a.id)?.name).filter(Boolean) as string[];
@@ -520,7 +520,7 @@ export function SummarySlide({ encore, lib, saving, saved, sharing, onSave, onSh
         {tracks.length > 0 && (
           <button type="button" onClick={onSave} disabled={saving || saved} className="flex items-center justify-center gap-2 rounded-full bg-white px-5 py-3 font-semibold text-black transition-transform enabled:hover:scale-[1.02] disabled:opacity-70">
             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <ListMusic className="h-4 w-4" />}
-            {saved ? t('Encore.summary.saved') : t('Encore.summary.save')}
+            {saved ? t('Encore.summary.saved') : existing ? t('Encore.summary.update') : t('Encore.summary.save')}
           </button>
         )}
         <div className="grid grid-cols-2 gap-2">

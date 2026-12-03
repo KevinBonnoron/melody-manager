@@ -1039,6 +1039,7 @@
     "brand": "Encore",
     "title": "Ton Encore {{year}}",
     "close": "Fermer",
+    "goTo": "Aller à l'écran {{number}} sur {{total}}",
     "pause": "Pause",
     "resume": "Reprendre",
     "mute": "Mettre la musique en pause",
@@ -1050,6 +1051,7 @@
     "playlistName": "Encore {{year}}",
     "playlistDescription": "Tes morceaux les plus écoutés en {{year}}.",
     "shareTitle": "Mon Encore {{year}}",
+    "coverCaption": "Mes morceaux phares",
     "intro": {
       "title": "Ton année, encore une fois",
       "subtitle": "Le concert est fini. Voici le rappel : tout ce que tu as écouté cette année.",
@@ -1149,13 +1151,16 @@
       "minutes": "Minutes",
       "genre": "Genre favori",
       "save": "Enregistrer mon top en playlist",
+      "update": "Mettre à jour ma playlist Encore",
       "saved": "Ajoutée à tes playlists",
       "savedToast": "Playlist créée",
       "open": "Ouvrir",
       "saveError": "Impossible de créer la playlist.",
       "share": "Partager",
       "shareError": "Impossible de créer l'image.",
-      "replay": "Revoir"
+      "replay": "Revoir",
+      "updatedToast": "Playlist mise à jour",
+      "coverError": "La playlist est enregistrée, mais sa pochette n'a pas pu être créée."
     },
     "banner": {
       "title": "Revis ton année en musique",

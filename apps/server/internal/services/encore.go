@@ -3,6 +3,7 @@ package services
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"slices"
 	"time"
 	_ "time/tzdata"
@@ -113,6 +114,41 @@ func EncoreFor(app core.App, userID string, year int, loc *time.Location) (Encor
 		})
 	}
 	return buildEncore(plays, year, loc, time.Now()), nil
+}
+
+var ErrEncoreEmpty = errors.New("no plays to save for this year")
+
+func SaveEncorePlaylist(app core.App, userID string, year int, loc *time.Location, name, description string) (*core.Record, error) {
+	encore, err := EncoreFor(app, userID, year, loc)
+	if err != nil {
+		return nil, err
+	}
+	trackIDs := make([]string, 0, len(encore.TopTracks))
+	for _, track := range encore.TopTracks {
+		trackIDs = append(trackIDs, track.ID)
+	}
+	if len(trackIDs) == 0 {
+		return nil, ErrEncoreEmpty
+	}
+
+	existing, err := app.FindFirstRecordByFilter("playlists", "owner = {:u} && metadata.encoreYear = {:y}", dbx.Params{"u": userID, "y": encore.Year})
+	if err == nil {
+		existing.Set("tracks", trackIDs)
+		if err := app.Save(existing); err != nil {
+			return nil, err
+		}
+		return existing, nil
+	}
+
+	playlist, err := CreatePlaylist(app, userID, name, description, trackIDs)
+	if err != nil {
+		return nil, err
+	}
+	playlist.Set("metadata", map[string]any{"encoreYear": encore.Year})
+	if err := app.Save(playlist); err != nil {
+		return nil, err
+	}
+	return playlist, nil
 }
 
 func relationIDs(raw string) []string {
