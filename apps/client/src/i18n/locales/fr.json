@@ -1034,5 +1034,133 @@
     "configureDiscovered": "Configurer",
     "undecided_one": "Une enceinte découverte attend une décision",
     "undecided_other": "{{count}} enceintes découvertes attendent une décision"
+  },
+  "Encore": {
+    "brand": "Encore",
+    "title": "Ton Encore {{year}}",
+    "close": "Fermer",
+    "pause": "Pause",
+    "resume": "Reprendre",
+    "mute": "Mettre la musique en pause",
+    "unmute": "Relancer la musique",
+    "error": "Impossible de charger ton Encore.",
+    "empty": "Aucune écoute enregistrée pour cette année. Lance de la musique et reviens plus tard.",
+    "plays_one": "{{count}} écoute",
+    "plays_other": "{{count}} écoutes",
+    "playlistName": "Encore {{year}}",
+    "playlistDescription": "Tes morceaux les plus écoutés en {{year}}.",
+    "shareTitle": "Mon Encore {{year}}",
+    "intro": {
+      "title": "Ton année, encore une fois",
+      "subtitle": "Le concert est fini. Voici le rappel : tout ce que tu as écouté cette année.",
+      "withSound": "Lancer avec ma bande-son",
+      "silent": "Lancer sans le son"
+    },
+    "minutes": {
+      "eyebrow": "Cette année, tu as écouté",
+      "unit": "minutes de musique",
+      "days_one": "Soit une journée entière sans t'arrêter.",
+      "days_other": "Soit {{count}} jours sans t'arrêter.",
+      "hours_one": "Soit environ une heure de musique.",
+      "hours_other": "Soit environ {{count}} heures de musique.",
+      "plays_one": "écoute",
+      "plays_other": "écoutes",
+      "tracks_one": "morceau",
+      "tracks_other": "morceaux",
+      "artists_one": "artiste",
+      "artists_other": "artistes"
+    },
+    "first": {
+      "eyebrow": "Là où tout a commencé",
+      "title": "Le {{date}} à {{time}}, ton année a commencé avec…",
+      "footer": "Tu t'en souviens ?"
+    },
+    "genres": {
+      "eyebrow": "La couleur de ton année"
+    },
+    "artist": {
+      "eyebrow": "Ton artiste de l'année",
+      "together": "{{plays}} · {{time}} ensemble"
+    },
+    "track": {
+      "eyebrow": "Ton morceau de l'année",
+      "play": "Écouter tes morceaux préférés",
+      "since": "{{plays}}, découvert le {{date}}"
+    },
+    "album": {
+      "eyebrow": "L'album qui n'a jamais quitté la platine"
+    },
+    "discovery": {
+      "eyebrow": "Nouveau dans tes oreilles",
+      "unit_one": "artiste découvert cette année",
+      "unit_other": "artistes découverts cette année",
+      "best": "Ta plus belle découverte"
+    },
+    "clock": {
+      "eyebrow": "Ton heure",
+      "aria": "Écoutes par heure de la journée",
+      "night": "La nuit t'appartient.",
+      "morning": "Tu commences la journée en musique.",
+      "afternoon": "Tes après-midi ont une bande-son.",
+      "evening": "Les soirées sont faites pour la musique."
+    },
+    "rhythm": {
+      "eyebrow": "Ta journée la plus intense",
+      "busiest": "{{plays}}, {{time}} de musique",
+      "streak_one": "{{count}} jour d'affilée",
+      "streak_other": "{{count}} jours d'affilée",
+      "streakRange": "Du {{start}} au {{end}}, pas un seul jour sans musique."
+    },
+    "persona": {
+      "eyebrow": "Ton profil d'auditeur",
+      "youAre": "Cette année, tu étais…",
+      "nightOwl": {
+        "name": "Oiseau de nuit",
+        "description": "Tes meilleures sessions commencent quand tout le monde va se coucher."
+      },
+      "earlyBird": {
+        "name": "Lève-tôt",
+        "description": "Un café, de la musique : tes matins sont pris."
+      },
+      "loyal": {
+        "name": "Fidèle",
+        "description": "Un artiste au-dessus de tous, et tu n'as jamais regardé ailleurs bien longtemps."
+      },
+      "repeater": {
+        "name": "Boucle infinie",
+        "description": "Quand un morceau te plaît, tu l'écoutes jusqu'à l'usure."
+      },
+      "explorer": {
+        "name": "Explorateur",
+        "description": "Toujours ailleurs : ta bibliothèque a poussé dans tous les sens."
+      },
+      "devoted": {
+        "name": "Inarrêtable",
+        "description": "Jour après jour, la musique était toujours là."
+      },
+      "eclectic": {
+        "name": "Éclectique",
+        "description": "Un peu de tout, à toute heure : aucune case ne te va."
+      }
+    },
+    "summary": {
+      "artists": "Top artistes",
+      "tracks": "Top morceaux",
+      "minutes": "Minutes",
+      "genre": "Genre favori",
+      "save": "Enregistrer mon top en playlist",
+      "saved": "Ajoutée à tes playlists",
+      "savedToast": "Playlist créée",
+      "open": "Ouvrir",
+      "saveError": "Impossible de créer la playlist.",
+      "share": "Partager",
+      "shareError": "Impossible de créer l'image.",
+      "replay": "Revoir"
+    },
+    "banner": {
+      "title": "Revis ton année en musique",
+      "titleYear": "Ton Encore {{year}} est prêt",
+      "subtitle": "Tes artistes, tes morceaux, tes heures, et l'auditeur que tu as été."
+    }
   }
 }

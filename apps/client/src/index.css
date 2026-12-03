@@ -445,6 +445,116 @@
   animation: marquee 10s linear infinite;
 }
 
+@keyframes encore-rise {
+  from {
+    opacity: 0;
+    transform: translateY(1.5rem);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes encore-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes encore-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes encore-drift {
+  0%,
+  100% {
+    transform: translate(0, 0) scale(1);
+  }
+  50% {
+    transform: translate(12%, 8%) scale(1.15);
+  }
+}
+
+@keyframes encore-progress {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes encore-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes encore-slide-out {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(38%);
+  }
+}
+
+.encore-rise {
+  animation: encore-rise 0.7s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.encore-pop {
+  animation: encore-pop 0.8s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.encore-fade {
+  animation: encore-fade 0.6s ease-out both;
+}
+
+.encore-blob {
+  position: absolute;
+  width: 75%;
+  aspect-ratio: 1;
+  border-radius: 9999px;
+  filter: blur(70px);
+  opacity: 0.55;
+  animation: encore-drift 14s ease-in-out infinite;
+}
+
+.encore-vinyl {
+  animation: encore-slide-out 0.9s 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.encore-spin {
+  animation: encore-spin 4s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .encore-rise,
+  .encore-pop,
+  .encore-fade,
+  .encore-blob,
+  .encore-spin {
+    animation: none;
+  }
+
+  .encore-vinyl {
+    animation: none;
+    transform: translateX(38%);
+  }
+}
+
 /* Active nav row: 3px accent bar on the sidebar edge (.sb-item.active::before in
    the design). Written as plain CSS because the Tailwind variant it needs :
    :has() on a descendant's data attribute, does not compile. */

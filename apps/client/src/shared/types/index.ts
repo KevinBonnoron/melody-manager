@@ -2,6 +2,7 @@ export * from './album.type';
 export * from './artist.type';
 export * from './device.type';
 export * from './dto.type';
+export * from './encore.type';
 export * from './genre.type';
 export * from './playback-state.type';
 export * from './playlist.type';

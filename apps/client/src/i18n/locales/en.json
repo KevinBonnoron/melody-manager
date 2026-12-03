@@ -1034,5 +1034,133 @@
     "configureDiscovered": "Configure",
     "undecided_one": "A discovered speaker is waiting on a decision",
     "undecided_other": "{{count}} discovered speakers are waiting on a decision"
+  },
+  "Encore": {
+    "brand": "Encore",
+    "title": "Your {{year}} Encore",
+    "close": "Close",
+    "pause": "Pause",
+    "resume": "Resume",
+    "mute": "Pause the music",
+    "unmute": "Play the music",
+    "error": "Your Encore could not be loaded.",
+    "empty": "No listening recorded for this year yet. Play some music and come back.",
+    "plays_one": "{{count}} play",
+    "plays_other": "{{count}} plays",
+    "playlistName": "Encore {{year}}",
+    "playlistDescription": "Your most played tracks of {{year}}.",
+    "shareTitle": "My {{year}} Encore",
+    "intro": {
+      "title": "Your year, once more",
+      "subtitle": "The show is over. Here is the encore: everything you played this year.",
+      "withSound": "Start with my soundtrack",
+      "silent": "Start without sound"
+    },
+    "minutes": {
+      "eyebrow": "This year you listened to",
+      "unit": "minutes of music",
+      "days_one": "That's a whole day without stopping.",
+      "days_other": "That's {{count}} days without stopping.",
+      "hours_one": "That's about an hour of music.",
+      "hours_other": "That's about {{count}} hours of music.",
+      "plays_one": "play",
+      "plays_other": "plays",
+      "tracks_one": "track",
+      "tracks_other": "tracks",
+      "artists_one": "artist",
+      "artists_other": "artists"
+    },
+    "first": {
+      "eyebrow": "Where it all started",
+      "title": "On {{date}} at {{time}}, your year began with…",
+      "footer": "Remember?"
+    },
+    "genres": {
+      "eyebrow": "The colour of your year"
+    },
+    "artist": {
+      "eyebrow": "Your artist of the year",
+      "together": "{{plays}} · {{time}} together"
+    },
+    "track": {
+      "eyebrow": "Your song of the year",
+      "play": "Play your top songs",
+      "since": "{{plays}}, first heard on {{date}}"
+    },
+    "album": {
+      "eyebrow": "The album that never left the turntable"
+    },
+    "discovery": {
+      "eyebrow": "New in your ears",
+      "unit_one": "artist discovered this year",
+      "unit_other": "artists discovered this year",
+      "best": "Your best discovery"
+    },
+    "clock": {
+      "eyebrow": "Your hour",
+      "aria": "Plays by hour of the day",
+      "night": "The night belongs to you.",
+      "morning": "You start the day with music.",
+      "afternoon": "Your afternoons have a soundtrack.",
+      "evening": "Evenings are for music."
+    },
+    "rhythm": {
+      "eyebrow": "Your most intense day",
+      "busiest": "{{plays}}, {{time}} of music",
+      "streak_one": "{{count}} day in a row",
+      "streak_other": "{{count}} days in a row",
+      "streakRange": "From {{start}} to {{end}}, not a single day without music."
+    },
+    "persona": {
+      "eyebrow": "Your listener profile",
+      "youAre": "This year, you were…",
+      "nightOwl": {
+        "name": "A Night Owl",
+        "description": "Your best sessions start when everyone else goes to sleep."
+      },
+      "earlyBird": {
+        "name": "An Early Bird",
+        "description": "Coffee and music: your mornings are taken."
+      },
+      "loyal": {
+        "name": "A Loyalist",
+        "description": "One artist above all, and you never looked elsewhere for long."
+      },
+      "repeater": {
+        "name": "On Repeat",
+        "description": "When a song gets you, you play it until it can't take any more."
+      },
+      "explorer": {
+        "name": "An Explorer",
+        "description": "Always somewhere new: your library grew in every direction."
+      },
+      "devoted": {
+        "name": "Unstoppable",
+        "description": "Day after day, music was always there."
+      },
+      "eclectic": {
+        "name": "Eclectic",
+        "description": "A bit of everything, at any hour: no box fits you."
+      }
+    },
+    "summary": {
+      "artists": "Top artists",
+      "tracks": "Top songs",
+      "minutes": "Minutes",
+      "genre": "Top genre",
+      "save": "Save my top songs as a playlist",
+      "saved": "Saved to your playlists",
+      "savedToast": "Playlist created",
+      "open": "Open",
+      "saveError": "The playlist could not be created.",
+      "share": "Share",
+      "shareError": "The image could not be created.",
+      "replay": "Replay"
+    },
+    "banner": {
+      "title": "Replay your year in music",
+      "titleYear": "Your {{year}} Encore is ready",
+      "subtitle": "Your top artists, your songs, your hours, and who you were as a listener."
+    }
   }
 }
