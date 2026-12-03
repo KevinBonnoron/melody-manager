@@ -2,6 +2,7 @@ package services
 
 import (
 	"cmp"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -131,21 +132,27 @@ func SaveEncorePlaylist(app core.App, userID string, year int, loc *time.Locatio
 		return nil, ErrEncoreEmpty
 	}
 
-	existing, err := app.FindFirstRecordByFilter("playlists", "owner = {:u} && metadata.encoreYear = {:y}", dbx.Params{"u": userID, "y": encore.Year})
-	if err == nil {
-		existing.Set("tracks", trackIDs)
-		if err := app.Save(existing); err != nil {
-			return nil, err
+	var playlist *core.Record
+	err = app.RunInTransaction(func(txApp core.App) error {
+		existing, err := txApp.FindFirstRecordByFilter("playlists", "owner = {:u} && metadata.encoreYear = {:y}", dbx.Params{"u": userID, "y": encore.Year})
+		if err == nil {
+			existing.Set("tracks", trackIDs)
+			playlist = existing
+			return txApp.Save(existing)
 		}
-		return existing, nil
-	}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 
-	playlist, err := CreatePlaylist(app, userID, name, description, trackIDs)
+		created, err := CreatePlaylist(txApp, userID, name, description, trackIDs)
+		if err != nil {
+			return err
+		}
+		created.Set("metadata", map[string]any{"encoreYear": encore.Year})
+		playlist = created
+		return txApp.Save(created)
+	})
 	if err != nil {
-		return nil, err
-	}
-	playlist.Set("metadata", map[string]any{"encoreYear": encore.Year})
-	if err := app.Save(playlist); err != nil {
 		return nil, err
 	}
 	return playlist, nil
