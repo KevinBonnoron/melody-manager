@@ -4,6 +4,7 @@ import { ListMusic } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { trackCollection } from '@/collections/track.collection';
 import { PlaylistPage } from '@/components/playlists/playlist-page';
+import { inListOrder } from '@/hooks/track-order';
 import { usePlaylist } from '@/hooks/use-playlists';
 import { authGuard } from '@/lib/auth-guard';
 import type { Playlist, Track } from '@/shared';
@@ -29,7 +30,7 @@ function RouteComponent() {
           <div className="h-8 w-64 rounded bg-muted" />
         </div>
       ) : playlist ? (
-        <PlaylistPage playlist={playlist as unknown as Playlist} tracks={tracks as unknown as Track[]} />
+        <PlaylistPage playlist={playlist as unknown as Playlist} tracks={inListOrder(tracks as unknown as Track[], trackIds)} />
       ) : (
         <div className="flex flex-col items-center justify-center h-64 text-muted-foreground">
           <ListMusic className="h-16 w-16 mb-4 opacity-20" />

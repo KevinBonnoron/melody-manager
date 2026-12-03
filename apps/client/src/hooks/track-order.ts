@@ -33,3 +33,8 @@ export function byPosition(a: Track, b: Track) {
 
   return a.title.localeCompare(b.title);
 }
+
+export function inListOrder(tracks: Track[], ids: string[]) {
+  const position = new Map(ids.map((id, index) => [id, index]));
+  return [...tracks].sort((a, b) => (position.get(a.id) ?? ids.length) - (position.get(b.id) ?? ids.length));
+}
