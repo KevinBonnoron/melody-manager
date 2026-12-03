@@ -119,6 +119,8 @@ func EncoreFor(app core.App, userID string, year int, loc *time.Location) (Encor
 
 var ErrEncoreEmpty = errors.New("no plays to save for this year")
 
+var beforeEncorePlaylistTransaction = func() {}
+
 func SaveEncorePlaylist(app core.App, userID string, year int, loc *time.Location, name, description string) (*core.Record, error) {
 	encore, err := EncoreFor(app, userID, year, loc)
 	if err != nil {
@@ -133,6 +135,7 @@ func SaveEncorePlaylist(app core.App, userID string, year int, loc *time.Locatio
 	}
 
 	var playlist *core.Record
+	beforeEncorePlaylistTransaction()
 	err = app.RunInTransaction(func(txApp core.App) error {
 		existing, err := txApp.FindFirstRecordByFilter("playlists", "owner = {:u} && metadata.encoreYear = {:y}", dbx.Params{"u": userID, "y": encore.Year})
 		if err == nil {

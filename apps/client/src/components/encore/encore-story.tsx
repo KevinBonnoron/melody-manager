@@ -1,13 +1,12 @@
 import { useNavigate } from '@tanstack/react-router';
 import { Pause, Play, Volume2, VolumeX, X } from 'lucide-react';
 import { type PointerEvent, type ReactNode, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { encoreClient } from '@/clients/encore.client';
 import { uploadPlaylistCover } from '@/clients/playlists.client';
 import { useMusicPlayer } from '@/contexts/music-player-context';
-import { useAuthUser } from '@/hooks/use-auth-user';
-import { useManualPlaylists } from '@/hooks/use-playlists';
 import type { Encore, Playlist, Track } from '@/shared';
 import { renderEncoreCover, renderEncoreImage, shareEncoreImage } from './encore-image';
 import { ClockSlide, DiscoverySlide, FirstPlaySlide, GenresSlide, IntroSlide, MinutesSlide, PersonaSlide, RhythmSlide, SummarySlide, TopAlbumSlide, TopArtistSlide, TopTrackSlide } from './encore-slides';
@@ -24,17 +23,26 @@ const HOLD_TO_PAUSE_MS = 180;
 
 export function EncoreStage({ hue, children, onClose, label }: { hue: number | null; children: ReactNode; onClose: () => void; label: string }) {
   const { t } = useTranslation();
+  const dialog = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const root = document.documentElement;
+    const app = document.getElementById('root');
     const previousOverflow = root.style.overflow;
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     root.style.overflow = 'hidden';
+    app?.setAttribute('inert', '');
+    dialog.current?.focus();
     return () => {
       root.style.overflow = previousOverflow;
+      app?.removeAttribute('inert');
+      if (previousFocus?.isConnected) {
+        previousFocus.focus();
+      }
     };
   }, []);
 
-  return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/85 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label={label}>
+  return createPortal(
+    <div ref={dialog} tabIndex={-1} className="fixed inset-0 z-[60] flex items-center justify-center bg-black/85 outline-none backdrop-blur-sm" role="dialog" aria-modal="true" aria-label={label}>
       <div className="relative h-dvh w-full overflow-hidden text-white sm:aspect-[9/16] sm:h-[min(92dvh,860px)] sm:w-auto sm:rounded-3xl sm:shadow-2xl">
         <EncoreBackdrop hue={hue} />
         <button type="button" onClick={onClose} aria-label={t('Encore.close')} className="absolute top-6 right-4 z-30 rounded-full p-2 text-white/80 transition-colors hover:bg-white/15 hover:text-white">
@@ -42,7 +50,8 @@ export function EncoreStage({ hue, children, onClose, label }: { hue: number | n
         </button>
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -56,19 +65,17 @@ function EncoreBackdrop({ hue }: { hue: number | null }) {
   );
 }
 
-export function EncoreStory({ encore, lib, onClose, onYear }: { encore: Encore; lib: EncoreLibrary; onClose: () => void; onYear: (year: number) => void }) {
+export function EncoreStory({ encore, lib, yearPlaylist, onClose, onYear }: { encore: Encore; lib: EncoreLibrary; yearPlaylist: Playlist | undefined; onClose: () => void; onYear: (year: number) => void }) {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const { play, togglePlayPause, isPlaying, currentTrack } = useMusicPlayer();
-  const user = useAuthUser();
-  const { data: manualPlaylists = [] } = useManualPlaylists();
-  const yearPlaylist = (manualPlaylists as unknown as Playlist[]).find((playlist) => playlist.owner === user?.id && playlist.metadata?.encoreYear === encore.year);
   const [index, setIndex] = useState(0);
   const [paused, setPaused] = useState(false);
   const [saving, setSaving] = useState(false);
   const [sharing, setSharing] = useState(false);
   const holdTimer = useRef<number | undefined>(undefined);
   const held = useRef(false);
+  const pausedBeforeHold = useRef(false);
 
   const topTracks = (encore.topTracks ?? []).map((entry) => lib.track(entry.id)).filter((track): track is Track => track !== undefined);
   const has = {
@@ -192,19 +199,24 @@ export function EncoreStory({ encore, lib, onClose, onYear }: { encore: Encore; 
     held.current = false;
     holdTimer.current = window.setTimeout(() => {
       held.current = true;
+      pausedBeforeHold.current = paused;
       setPaused(true);
     }, HOLD_TO_PAUSE_MS);
   };
 
-  const onPointerUp = (event: PointerEvent<HTMLDivElement>) => {
+  const endHold = () => {
     window.clearTimeout(holdTimer.current);
-    if (event.target instanceof Element && event.target.closest('button, a')) {
-      return;
+    if (!held.current) {
+      return false;
     }
 
-    if (held.current) {
-      held.current = false;
-      setPaused(false);
+    held.current = false;
+    setPaused(pausedBeforeHold.current);
+    return true;
+  };
+
+  const onPointerUp = (event: PointerEvent<HTMLDivElement>) => {
+    if (endHold() || (event.target instanceof Element && event.target.closest('button, a'))) {
       return;
     }
 
@@ -243,7 +255,7 @@ export function EncoreStory({ encore, lib, onClose, onYear }: { encore: Encore; 
           </button>
         )}
       </div>
-      <div key={current.id} className="relative z-10 flex h-full select-none flex-col justify-center overflow-y-auto px-7 pt-20 pb-10" onPointerDown={onPointerDown} onPointerUp={onPointerUp} onPointerCancel={() => window.clearTimeout(holdTimer.current)}>
+      <div key={current.id} className="relative z-10 flex h-full select-none flex-col justify-center overflow-y-auto px-7 pt-20 pb-10" onPointerDown={onPointerDown} onPointerUp={onPointerUp} onPointerCancel={endHold}>
         {current.content}
       </div>
     </EncoreStage>

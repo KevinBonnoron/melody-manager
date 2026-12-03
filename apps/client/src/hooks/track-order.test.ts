@@ -56,4 +56,13 @@ describe('inListOrder', () => {
 
     expect(inListOrder(loaded, ['a', 'b', 'c']).map((t) => t.title)).toEqual(['First', 'Second', 'Third']);
   });
+
+  it('places a track saved twice at its first place in the playlist', () => {
+    const loaded = [
+      { id: 'b', title: 'Second' },
+      { id: 'a', title: 'First' },
+    ] as Track[];
+
+    expect(inListOrder(loaded, ['a', 'b', 'a']).map((t) => t.title)).toEqual(['First', 'Second']);
+  });
 });
