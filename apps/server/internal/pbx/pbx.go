@@ -11,15 +11,10 @@ import (
 )
 
 // EffectiveConfig resolves a provider's effective config for a user: the server-level
-// provider_settings.config overlaid with the user's connections.config (per
+// provider_config.config overlaid with the user's connections.config (per
 // apps/website/guide/configuration.md).
 func EffectiveConfig(app core.App, userID, providerType string) providers.Config {
-	cfg := providers.Config{}
-
-	if rec, err := app.FindFirstRecordByFilter("provider_config",
-		"type = {:t}", dbx.Params{"t": providerType}); err == nil {
-		merge(cfg, recordConfig(rec))
-	}
+	cfg := providers.Config(ServerConfig(app, providerType))
 
 	if userID != "" {
 		if rec, err := app.FindFirstRecordByFilter("connections",
@@ -37,12 +32,12 @@ func EffectiveConfig(app core.App, userID, providerType string) providers.Config
 
 // ProviderEnabled reports whether the provider is enabled server-wide.
 func ProviderEnabled(app core.App, providerType string) bool {
-	rec, err := app.FindFirstRecordByFilter("provider_settings",
-		"type = {:t}", dbx.Params{"t": providerType})
-	if err != nil {
-		return false
+	if app.IsTransactional() {
+		enabled, err := loadEnabled(app)
+		return err == nil && enabled[providerType]
 	}
-	return rec.GetBool("enabled")
+	enabled, _ := providerCacheFor(app).enabled.get(app)
+	return enabled[providerType]
 }
 
 // ProviderUsable reports whether a user may start a new remote operation with a provider.
@@ -88,11 +83,7 @@ func MissingConfig(app core.App, providerType string) map[string][]string {
 		return nil
 	}
 
-	cfg := providers.Config{}
-	if rec, err := app.FindFirstRecordByFilter("provider_config",
-		"type = {:t}", dbx.Params{"t": providerType}); err == nil {
-		merge(cfg, recordConfig(rec))
-	}
+	cfg := providers.Config(ServerConfig(app, providerType))
 
 	out := map[string][]string{}
 	for capability, fields := range mf.Requires {
