@@ -41,7 +41,7 @@ func TestKnownFileDurationRefreshesAlbumType(t *testing.T) {
 			album.Set("typeLocked", locked)
 			f.save(album)
 
-			if err := remeasureChanged(t.Context(), f.app, path, track.GetString("origin")); err != nil {
+			if err := remeasureChanged(t.Context(), f.app, path, []*core.Record{track}); err != nil {
 				t.Fatal(err)
 			}
 			fresh, err := f.app.FindRecordById("albums", album.Id)
@@ -66,7 +66,7 @@ func TestKnownFileTrackCountRefreshesAlbumType(t *testing.T) {
 	album.Set("type", "single")
 	f.save(album)
 
-	if err := numberKnownTrack(f.app, path, track.GetString("origin")); err != nil {
+	if err := numberKnownTrack(f.app, path, []*core.Record{track}); err != nil {
 		t.Fatal(err)
 	}
 	fresh, err := f.app.FindRecordById("albums", album.Id)
