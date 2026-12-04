@@ -2,6 +2,7 @@ package routes
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -17,6 +18,12 @@ var errBadBody = errors.New("invalid body")
 func registerPlayer(se *core.ServeEvent, g *router.RouterGroup[*core.RequestEvent], deps *app.Deps) {
 	service := player.NewService(player.NewStore(se.App), newPlayout(se.App, deps), player.NewLibrary(se.App))
 	deps.Player = service
+	se.App.OnTerminate().BindFunc(func(e *core.TerminateEvent) error {
+		if err := service.Flush(); err != nil {
+			slog.Warn("the playback was not written down on shutdown", "error", err)
+		}
+		return e.Next()
+	})
 
 	g.GET("/time", func(e *core.RequestEvent) error {
 		return e.JSON(http.StatusOK, map[string]any{"now": moment(time.Now())})

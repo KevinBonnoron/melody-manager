@@ -302,6 +302,13 @@ type Command struct {
 	Action   string `json:"action"`
 }
 
+type Playhead struct {
+	Track      string  `json:"track"`
+	Position   float64 `json:"position"`
+	PositionAt string  `json:"positionAt"`
+	BeganAt    string  `json:"beganAt"`
+}
+
 // PlaybackStore records where a user's playback got to.
 type PlaybackStore interface {
 	SavePosition(owner, trackID string, position float64, cycle int64) error
@@ -334,9 +341,10 @@ type Service struct {
 }
 
 type subscriber struct {
-	owner    string
-	devices  chan []Device
-	commands chan Command
+	owner     string
+	devices   chan []Device
+	commands  chan Command
+	playheads chan Playhead
 }
 
 // New creates a device service.
@@ -732,21 +740,44 @@ func (s *Service) Get(id string) (Device, bool) {
 }
 
 // Subscribe returns the streams a single user's client listens on.
-func (s *Service) Subscribe(owner string) (<-chan []Device, <-chan Command, func()) {
+func (s *Service) Subscribe(owner string) (<-chan []Device, <-chan Command, <-chan Playhead, func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	id := s.nextSub
 	s.nextSub++
-	sub := subscriber{owner: owner, devices: make(chan []Device, 8), commands: make(chan Command, 8)}
+	sub := subscriber{owner: owner, devices: make(chan []Device, 8), commands: make(chan Command, 8), playheads: make(chan Playhead, 8)}
 	s.subs[id] = sub
 	sub.devices <- forOwner(s.listLocked(), owner)
-	return sub.devices, sub.commands, func() {
+	return sub.devices, sub.commands, sub.playheads, func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if c, ok := s.subs[id]; ok {
 			close(c.devices)
 			close(c.commands)
+			close(c.playheads)
 			delete(s.subs, id)
+		}
+	}
+}
+
+func (s *Service) PublishPlayhead(owner string, playhead Playhead) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, sub := range s.subs {
+		if sub.owner != owner {
+			continue
+		}
+		for range 2 {
+			select {
+			case sub.playheads <- playhead:
+			default:
+				select {
+				case <-sub.playheads:
+				default:
+				}
+				continue
+			}
+			break
 		}
 	}
 }

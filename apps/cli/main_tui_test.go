@@ -103,6 +103,77 @@ func TestRemotePlaybackStillLoadingDoesNotAdvance(t *testing.T) {
 	}
 }
 
+func TestPlayheadReanchorsTheRunItNames(t *testing.T) {
+	now := time.Now()
+	exact := now.Add(-30 * time.Second).Truncate(time.Millisecond).Add(456789 * time.Nanosecond)
+	began := sharedTime{Time: exact.Truncate(time.Millisecond)}
+	m := &playerModel{}
+	m.applySharedState(sharedState{
+		Track: "track", Position: 20, PositionAt: sharedTime{Time: now.Add(-10 * time.Second)}, Began: began,
+		Now: sharedTime{Time: now}, List: []string{"track"}, Playing: true,
+	})
+	m.Update(libraryLoaded{library: &Library{
+		Tracks: []libraryTrack{{track: track{ID: "track", Title: "Song", Duration: 100}}},
+	}})
+
+	m.handleSharedEvent(sharedEvent{kind: sharedPlayhead, state: sharedState{
+		Track: "track", Position: 50, PositionAt: sharedTime{Time: now}, Began: sharedTime{Time: exact},
+	}})
+	if m.position < 50 || m.position > 51 {
+		t.Fatalf("position after a matching playhead = %v, want about 50", m.position)
+	}
+	if m.progressTarget < 0.5 || m.progressTarget > 0.51 {
+		t.Fatalf("progress target = %v, want about 0.5", m.progressTarget)
+	}
+	if m.shared.Position != 50 || !m.shared.Began.Equal(began.Time) || !m.shared.Playing || m.shared.Waiting {
+		t.Fatalf("playhead changed more than the anchor: %+v", m.shared)
+	}
+}
+
+func TestPlayheadOfAnotherRunIsIgnored(t *testing.T) {
+	now := time.Now()
+	began := sharedTime{Time: now.Add(-30 * time.Second)}
+	m := &playerModel{}
+	m.applySharedState(sharedState{
+		Track: "track", Position: 20, PositionAt: sharedTime{Time: now}, Began: began,
+		Now: sharedTime{Time: now}, List: []string{"track"}, Playing: true,
+	})
+	position := m.position
+
+	for name, playhead := range map[string]sharedState{
+		"another track": {Track: "other", Position: 70, PositionAt: sharedTime{Time: now}, Began: began},
+		"another run":   {Track: "track", Position: 70, PositionAt: sharedTime{Time: now}, Began: sharedTime{Time: began.Add(time.Second)}},
+		"no run":        {Track: "track", Position: 70, PositionAt: sharedTime{Time: now}},
+		"no moment":     {Track: "track", Position: 70, Began: began},
+	} {
+		m.handleSharedEvent(sharedEvent{kind: sharedPlayhead, state: playhead})
+		if m.position != position || m.shared.Position != 20 || !m.shared.PositionAt.Equal(now) {
+			t.Fatalf("%s moved the playhead: position %v shared %+v", name, m.position, m.shared)
+		}
+	}
+}
+
+func TestPlayheadLeavesTheLocalRendererAlone(t *testing.T) {
+	now := time.Now()
+	began := sharedTime{Time: now.Add(-30 * time.Second)}
+	m := &playerModel{cancelTrack: func() {}}
+	m.applySharedState(sharedState{
+		Track: "track", Position: 20, PositionAt: sharedTime{Time: now}, Began: began,
+		Now: sharedTime{Time: now}, List: []string{"track"}, Playing: true,
+	})
+	m.position = 33
+
+	m.handleSharedEvent(sharedEvent{kind: sharedPlayhead, state: sharedState{
+		Track: "track", Position: 50, PositionAt: sharedTime{Time: now}, Began: began,
+	}})
+	if m.position != 33 || m.cancelTrack == nil {
+		t.Fatalf("playhead touched local playback: position %v", m.position)
+	}
+	if m.shared.Position != 50 {
+		t.Fatalf("shared anchor = %v, want 50", m.shared.Position)
+	}
+}
+
 func TestPlayerControlsAndProgress(t *testing.T) {
 	state := sharedState{Track: "a", Playing: true, Devices: []string{"cli"}, List: []string{"a"}, Repeat: "none"}
 	var orders []string
