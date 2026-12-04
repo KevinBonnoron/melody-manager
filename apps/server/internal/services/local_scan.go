@@ -62,9 +62,16 @@ func ScanLocal(ctx context.Context, app core.App) (ScanResult, error) {
 	added := 0
 	restored := 0
 	albumIDs := map[string]bool{}
-	downloaded := downloadedDirs(app)
+	downloaded, err := downloadedDirs(app)
+	if err != nil {
+		return ScanResult{}, err
+	}
+	known, err := localTracksByOrigin(app)
+	if err != nil {
+		return ScanResult{}, err
+	}
 	var firstErr error
-	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+	err = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return nil
 		}
@@ -73,14 +80,14 @@ func ScanLocal(ctx context.Context, app core.App) (ScanResult, error) {
 		}
 		abs, _ := filepath.Abs(path)
 		sourceURL := "file://" + abs
-		if n, _ := app.CountRecords("tracks", dbx.NewExp("origin = {:u}", dbx.Params{"u": sourceURL})); n > 0 {
-			if merr := remeasureChanged(ctx, app, abs, sourceURL); merr != nil && firstErr == nil {
+		if recs := known[sourceURL]; len(recs) > 0 {
+			if merr := remeasureChanged(ctx, app, abs, recs); merr != nil && firstErr == nil {
 				firstErr = merr
 			}
-			if nerr := numberKnownTrack(app, abs, sourceURL); nerr != nil && firstErr == nil {
+			if nerr := numberKnownTrack(app, abs, recs); nerr != nil && firstErr == nil {
 				firstErr = nerr
 			}
-			back, serr := SetLocalFilePresence(app, abs, true)
+			back, serr := setLocalPresence(app, recs, true)
 			restored += back
 			if serr != nil && firstErr == nil {
 				firstErr = serr
@@ -132,12 +139,21 @@ func placeOf(m tag.Metadata) trackPlace {
 	return place
 }
 
-func numberKnownTrack(app core.App, abs, sourceURL string) error {
-	recs, err := app.FindRecordsByFilter("tracks", "origin = {:u}", "", 0, 0, dbx.Params{"u": sourceURL})
-	if err != nil {
-		return nil
+func localTracksByOrigin(app core.App) (map[string][]*core.Record, error) {
+	var recs []*core.Record
+	if err := app.RecordQuery("tracks").AndWhere(dbx.Like("origin", "file://").Match(false, true)).All(&recs); err != nil {
+		return nil, err
 	}
+	byOrigin := make(map[string][]*core.Record, len(recs))
+	for _, rec := range recs {
+		rec.IgnoreUnchangedFields(true)
+		origin := rec.GetString("origin")
+		byOrigin[origin] = append(byOrigin[origin], rec)
+	}
+	return byOrigin, nil
+}
 
+func numberKnownTrack(app core.App, abs string, recs []*core.Record) error {
 	metas := make([]domain.TrackMetadata, 0, len(recs))
 	wanting := make([]*core.Record, 0, len(recs))
 	for _, rec := range recs {
@@ -172,26 +188,24 @@ func numberKnownTrack(app core.App, abs, sourceURL string) error {
 	for i, rec := range wanting {
 		meta := metas[i]
 		meta.TrackNumber, meta.TotalTracks, meta.DiscNumber = place.number, place.total, place.disc
+		previousMeta := rec.Get("metadata")
 		rec.Set("metadata", meta)
 		if err := app.Save(rec); err != nil {
+			rec.Set("metadata", previousMeta)
 			if firstErr == nil {
 				firstErr = err
 			}
 			continue
 		}
-		if err := RefreshAlbumType(app, rec.GetString("album")); err != nil && firstErr == nil {
+		if err := refreshTrackAlbum(app, rec.Id); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
 	return firstErr
 }
 
-func remeasureChanged(ctx context.Context, app core.App, abs, sourceURL string) error {
+func remeasureChanged(ctx context.Context, app core.App, abs string, recs []*core.Record) error {
 	info, err := os.Stat(abs)
-	if err != nil {
-		return nil
-	}
-	recs, err := app.FindRecordsByFilter("tracks", "origin = {:u}", "", 0, 0, dbx.Params{"u": sourceURL})
 	if err != nil {
 		return nil
 	}
@@ -215,20 +229,31 @@ func remeasureChanged(ctx context.Context, app core.App, abs, sourceURL string) 
 			seconds, measured = read, true
 		}
 
+		previousDuration, previousMeta := rec.Get("duration"), rec.Get("metadata")
 		meta.MeasuredFrom = &mtime
 		rec.Set("duration", int(seconds))
 		rec.Set("metadata", meta)
 		if err := app.Save(rec); err != nil {
+			rec.Set("duration", previousDuration)
+			rec.Set("metadata", previousMeta)
 			if firstErr == nil {
 				firstErr = err
 			}
 			continue
 		}
-		if err := RefreshAlbumType(app, rec.GetString("album")); err != nil && firstErr == nil {
+		if err := refreshTrackAlbum(app, rec.Id); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
 	return firstErr
+}
+
+func refreshTrackAlbum(app core.App, trackID string) error {
+	var album string
+	if err := app.DB().Select("album").From("tracks").Where(dbx.HashExp{"id": trackID}).Row(&album); err != nil {
+		return err
+	}
+	return RefreshAlbumType(app, album)
 }
 
 func fileMovedOn(rec *core.Record, meta domain.TrackMetadata, info os.FileInfo, mtime int64) bool {
@@ -238,42 +263,54 @@ func fileMovedOn(rec *core.Record, meta domain.TrackMetadata, info os.FileInfo, 
 	return info.ModTime().After(rec.GetDateTime("updated").Time())
 }
 
-func downloadedDirs(app core.App) map[string]bool {
+const artistBatch = 500
+
+func downloadedDirs(app core.App) (map[string]bool, error) {
 	dirs := map[string]bool{}
-	albums, err := app.FindAllRecords("albums")
+	var albums []*core.Record
+	err := app.RecordQuery("albums").
+		AndWhere(dbx.NewExp("albums.id IN (SELECT tracks.album FROM tracks WHERE tracks.source != {:s})", dbx.Params{"s": localSource})).
+		All(&albums)
 	if err != nil {
-		return dirs
+		return nil, err
+	}
+
+	var artistIDs []string
+	for _, album := range albums {
+		if credited := album.GetStringSlice("artists"); len(credited) > 0 {
+			artistIDs = append(artistIDs, credited[0])
+		}
+	}
+	names := make(map[string]string, len(artistIDs))
+	for start := 0; start < len(artistIDs); start += artistBatch {
+		artists, err := app.FindRecordsByIds("artists", artistIDs[start:min(start+artistBatch, len(artistIDs))])
+		if err != nil {
+			return nil, err
+		}
+		for _, artist := range artists {
+			names[artist.Id] = artist.GetString("name")
+		}
 	}
 
 	roots := localRoots(app)
 	for _, album := range albums {
-		downloads, err := app.FindRecordsByFilter("tracks", "album = {:a} && source != {:s}", "", 1, 0, dbx.Params{"a": album.Id, "s": localSource})
-		if err != nil || len(downloads) == 0 {
+		credited := album.GetStringSlice("artists")
+		if len(credited) == 0 {
 			continue
 		}
-
-		artistIDs := album.GetStringSlice("artists")
-		if len(artistIDs) == 0 {
+		name, ok := names[credited[0]]
+		if !ok {
 			continue
 		}
-		artist, err := app.FindRecordById("artists", artistIDs[0])
-		if err != nil {
-			continue
-		}
-
 		for _, root := range roots {
 			if root == "" {
 				continue
 			}
-			dirs[filepath.Join(root, sanitizeFilename(artist.GetString("name")), AlbumDirectoryName(album))] = true
+			dirs[filepath.Join(root, sanitizeFilename(name), AlbumDirectoryName(album))] = true
 		}
 	}
 
-	return dirs
-}
-
-func fileClaimed(app core.App, abs string) bool {
-	return downloadedDirs(app)[filepath.Dir(abs)]
+	return dirs, nil
 }
 
 func resolveAlbumCover(ctx context.Context, app core.App, albumID string) {
@@ -320,10 +357,14 @@ func ImportLocalPath(ctx context.Context, app core.App, path string) error {
 	abs, _ := filepath.Abs(path)
 	sourceURL := "file://" + abs
 	if known, err := app.FindRecordsByFilter("tracks", "origin = {:u}", "", 0, 0, dbx.Params{"u": sourceURL}); err == nil && len(known) > 0 {
-		_, serr := SetLocalFilePresence(app, path, true)
+		_, serr := setLocalPresence(app, known, true)
 		return serr
 	}
-	if fileClaimed(app, abs) {
+	downloaded, err := downloadedDirs(app)
+	if err != nil {
+		return err
+	}
+	if downloaded[filepath.Dir(abs)] {
 		return nil
 	}
 	albumID, err := persistLocalFile(ctx, app, abs, sourceURL)
@@ -342,7 +383,10 @@ func SetLocalFilePresence(app core.App, path string, present bool) (int, error) 
 	if err != nil {
 		return 0, err
 	}
+	return setLocalPresence(app, recs, present)
+}
 
+func setLocalPresence(app core.App, recs []*core.Record, present bool) (int, error) {
 	changed := 0
 	var firstErr error
 	for _, r := range recs {
