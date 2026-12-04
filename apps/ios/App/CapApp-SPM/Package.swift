@@ -4,23 +4,22 @@ import PackageDescription
 // DO NOT MODIFY THIS FILE - managed by Capacitor CLI commands
 let package = Package(
     name: "CapApp-SPM",
-    platforms: [.iOS(.v15)],
+    platforms: [.iOS(.v16)],
     products: [
         .library(
             name: "CapApp-SPM",
             targets: ["CapApp-SPM"])
     ],
     dependencies: [
-        .package(url: "https://github.com/ionic-team/capacitor-swift-pm.git", exact: "8.3.4"),
-        .package(name: "CapacitorApp", path: "../../../../node_modules/.bun/@capacitor+app@8.1.2+1b808583819c2ac6/node_modules/@capacitor/app"),
-        .package(name: "CapacitorPreferences", path: "../../../../node_modules/.bun/@capacitor+preferences@8.0.1+1b808583819c2ac6/node_modules/@capacitor/preferences")
+        .package(name: "capacitor-ios", path: "../../../client/node_modules/@capacitor/ios"),
+        .package(name: "CapacitorApp", path: "../../../../node_modules/.bun/@capacitor+app@9.0.2+2e013bd82127cb03/node_modules/@capacitor/app"),
+        .package(name: "CapacitorPreferences", path: "../../../../node_modules/.bun/@capacitor+preferences@9.0.2+2e013bd82127cb03/node_modules/@capacitor/preferences")
     ],
     targets: [
         .target(
             name: "CapApp-SPM",
             dependencies: [
-                .product(name: "Capacitor", package: "capacitor-swift-pm"),
-                .product(name: "Cordova", package: "capacitor-swift-pm"),
+                .product(name: "Capacitor", package: "capacitor-ios"),
                 .product(name: "CapacitorApp", package: "CapacitorApp"),
                 .product(name: "CapacitorPreferences", package: "CapacitorPreferences")
             ]

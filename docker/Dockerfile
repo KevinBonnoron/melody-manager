@@ -3,6 +3,7 @@
 FROM --platform=$BUILDPLATFORM oven/bun:1.4.5 AS client
 WORKDIR /app
 COPY package.json bun.lock ./
+COPY patches ./patches
 COPY apps/client/package.json apps/client/
 COPY apps/website/package.json apps/website/
 RUN bun install --frozen-lockfile
