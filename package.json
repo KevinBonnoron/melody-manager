@@ -29,5 +29,8 @@
   "devDependencies": {
     "@biomejs/biome": "2.6.9",
     "typescript": "7.0.2"
+  },
+  "patchedDependencies": {
+    "@jofr/capacitor-media-session@4.0.0": "patches/@jofr%2Fcapacitor-media-session@4.0.0.patch"
   }
 }
