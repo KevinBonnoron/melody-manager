@@ -5,8 +5,9 @@ import (
 	"net"
 	"strings"
 
-	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
+
+	"github.com/KevinBonnoron/melody-manager/api/internal/pbx"
 )
 
 // SpeakerField is where speakers live: the Sonos source's own configuration, beside the music
@@ -67,24 +68,11 @@ func (s *SpeakerAddresses) SpeakerUsable(kind, address string) bool {
 }
 
 func (s *SpeakerAddresses) enabled(kind string) bool {
-	rec, err := s.app.FindFirstRecordByFilter("provider_settings", "type = {:t}", dbx.Params{"t": kind})
-	if err != nil {
-		return false
-	}
-	return rec.GetBool("enabled")
+	return pbx.ProviderEnabled(s.app, kind)
 }
 
 func (s *SpeakerAddresses) list(kind string) []Speaker {
-	rec, err := s.app.FindFirstRecordByFilter("provider_config", "type = {:t}", dbx.Params{"t": kind})
-	if err != nil {
-		return nil
-	}
-
-	var cfg map[string]any
-	if err := rec.UnmarshalJSONField("config", &cfg); err != nil {
-		return nil
-	}
-	raw, err := json.Marshal(cfg[SpeakerField])
+	raw, err := json.Marshal(pbx.ServerConfig(s.app, kind)[SpeakerField])
 	if err != nil {
 		return nil
 	}

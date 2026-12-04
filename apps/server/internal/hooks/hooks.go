@@ -212,6 +212,7 @@ func Register(app core.App, settings *config.Store) {
 		return e.Next()
 	})
 	app.OnRecordAfterDeleteSuccess("provider_config").BindFunc(func(e *core.RecordEvent) error {
+		watcher.Nudge()
 		devices.Nudge()
 		return e.Next()
 	})

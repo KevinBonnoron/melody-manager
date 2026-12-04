@@ -27,7 +27,13 @@ func Start(app core.App, taskSvc *tasks.Service) {
 		stop    chan struct{}
 	)
 	for {
-		dir := pbx.EffectiveConfig(app, "", "local").String("path")
+		cfg, err := pbx.ReadServerConfig(app, "local")
+		if err != nil {
+			slog.Warn("the local folder setting could not be read, trying again", "error", err)
+			waitForChange(configRetryDelay)
+			continue
+		}
+		dir, _ := cfg["path"].(string)
 		if dir != current {
 			if watch != nil {
 				close(stop)
@@ -46,11 +52,11 @@ func Start(app core.App, taskSvc *tasks.Service) {
 				services.ScanLocalTask(context.Background(), app, taskSvc)
 			}
 		}
-		waitForChange()
+		waitForChange(0)
 	}
 }
 
-const configPollInterval = 30 * time.Second
+const configRetryDelay = 30 * time.Second
 
 var configChanged = make(chan struct{}, 1)
 
@@ -62,8 +68,12 @@ func Nudge() {
 	}
 }
 
-func waitForChange() {
-	timer := time.NewTimer(configPollInterval)
+func waitForChange(timeout time.Duration) {
+	if timeout <= 0 {
+		<-configChanged
+		return
+	}
+	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
 	case <-configChanged:
