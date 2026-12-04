@@ -1,4 +1,4 @@
-import { type ColumnDef, flexRender, getCoreRowModel, useReactTable } from '@tanstack/react-table';
+import { type ColumnDef, columnSizingFeature, metaHelper, tableFeatures, useTable } from '@tanstack/react-table';
 import { Clock, Headphones } from 'lucide-react';
 import { useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -16,12 +16,13 @@ import { TrackDurationCell } from '../albums/table/track-duration-cell';
 import { TrackIndexButton } from '../albums/table/track-index-button';
 import { TrackTitleCell } from '../albums/table/track-title-cell';
 
-type TrackColumnDef = ColumnDef<Track> & {
-  meta?: {
+const features = tableFeatures({
+  columnSizingFeature,
+  columnMeta: metaHelper<{
     className?: string;
     grow?: boolean;
-  };
-};
+  }>(),
+});
 
 interface Props {
   tracks: Track[];
@@ -50,7 +51,7 @@ export function TrackTable({ tracks }: Props) {
     [currentTrackId, togglePlayPause, queueableTracks, play, isDisliked],
   );
 
-  const columns: TrackColumnDef[] = useMemo(
+  const columns = useMemo<Array<ColumnDef<typeof features, Track>>>(
     () => [
       {
         id: 'index',
@@ -60,7 +61,6 @@ export function TrackTable({ tracks }: Props) {
           className: 'justify-center',
         },
         size: 48,
-        enableSorting: false,
       },
       {
         accessorKey: 'title',
@@ -69,7 +69,6 @@ export function TrackTable({ tracks }: Props) {
         meta: {
           grow: true,
         },
-        enableSorting: false,
       },
       {
         id: 'artists',
@@ -79,7 +78,6 @@ export function TrackTable({ tracks }: Props) {
           className: 'hidden lg:flex',
         },
         size: 200,
-        enableSorting: false,
       },
       {
         accessorKey: 'duration',
@@ -94,7 +92,6 @@ export function TrackTable({ tracks }: Props) {
           className: 'justify-center',
         },
         size: 96,
-        enableSorting: false,
       },
       {
         id: 'playCount',
@@ -112,7 +109,6 @@ export function TrackTable({ tracks }: Props) {
           className: 'justify-center hidden sm:flex',
         },
         size: 72,
-        enableSorting: false,
       },
       {
         id: 'actions',
@@ -122,16 +118,15 @@ export function TrackTable({ tracks }: Props) {
           className: 'justify-center',
         },
         size: 128,
-        enableSorting: false,
       },
     ],
     [queueableTracks, t, getPlayCount],
   );
 
-  const table = useReactTable({
+  const table = useTable({
+    features,
     data: tracks,
     columns,
-    getCoreRowModel: getCoreRowModel(),
   });
 
   const { rows } = table.getRowModel();
@@ -143,12 +138,11 @@ export function TrackTable({ tracks }: Props) {
           {table.getHeaderGroups().map((headerGroup) => (
             <TableRow key={headerGroup.id} className="flex w-full items-center">
               {headerGroup.headers.map((header) => {
-                const columnDef = header.column.columnDef as TrackColumnDef;
-                const isGrow = columnDef.meta?.grow;
+                const isGrow = header.column.columnDef.meta?.grow;
                 const style = isGrow ? { flex: '1 1 0%', minWidth: 0 } : { width: header.column.getSize(), flex: 'none' };
                 return (
-                  <TableHead key={header.id} className={cn('flex items-center', columnDef.meta?.className)} style={style}>
-                    {header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())}
+                  <TableHead key={header.id} className={cn('flex items-center', header.column.columnDef.meta?.className)} style={style}>
+                    {header.isPlaceholder ? null : <table.FlexRender header={header} />}
                   </TableHead>
                 );
               })}
@@ -178,13 +172,12 @@ export function TrackTable({ tracks }: Props) {
                   handleTrackClick(track);
                 }}
               >
-                {row.getVisibleCells().map((cell) => {
-                  const columnDef = cell.column.columnDef as TrackColumnDef;
-                  const isGrow = columnDef.meta?.grow;
+                {row.getAllCells().map((cell) => {
+                  const isGrow = cell.column.columnDef.meta?.grow;
                   const style = isGrow ? { flex: '1 1 0%', minWidth: 0 } : { width: cell.column.getSize(), flex: 'none' };
                   return (
-                    <TableCell key={cell.id} className={cn('flex items-center', columnDef.meta?.className)} style={style}>
-                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                    <TableCell key={cell.id} className={cn('flex items-center', cell.column.columnDef.meta?.className)} style={style}>
+                      <table.FlexRender cell={cell} />
                     </TableCell>
                   );
                 })}
