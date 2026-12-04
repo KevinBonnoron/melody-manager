@@ -309,8 +309,8 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 
   // A page that has just loaded is making no sound, whatever the record says it
   // is doing here. Reloading in the middle of a track leaves the record playing
-  // on a device that no longer exists, and nothing else finds out: a browser
-  // never reports where it has got to, so the record goes on working the
+  // on a device that no longer exists, and nothing else finds out: the record
+  // only hears from a browser that is making sound, so it goes on working the
   // position out from how long it has supposedly been playing.
   //
   // So it says so, by leaving. On its own that stops the playback where it had

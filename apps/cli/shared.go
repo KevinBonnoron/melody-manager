@@ -77,6 +77,7 @@ type sharedStreamMsg struct{ event sharedEvent }
 const (
 	sharedRegistered   = "registered"
 	sharedCommand      = "command"
+	sharedPlayhead     = "playhead"
 	sharedStateChanged = "stateChanged"
 	sharedFailed       = "failed"
 )
@@ -124,6 +125,12 @@ func watchDevicePresence(ctx context.Context, c *client, session, name string, o
 					deviceID: command.DeviceID,
 					action:   command.Action,
 				})
+			case "playhead":
+				var playhead sharedState
+				if err := json.Unmarshal([]byte(data), &playhead); err != nil {
+					return
+				}
+				emitShared(ctx, out, sharedEvent{kind: sharedPlayhead, state: playhead})
 			}
 		})
 		if ctx.Err() != nil {

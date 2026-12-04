@@ -145,6 +145,15 @@ func (p *playout) command(dev devices.Device, action string) error {
 	return nil
 }
 
+func (p *playout) Playhead(owner string, state player.State) {
+	p.deps.Devices.PublishPlayhead(owner, devices.Playhead{
+		Track:      state.Track,
+		Position:   state.Position,
+		PositionAt: moment(state.PositionAt),
+		BeganAt:    moment(state.Began),
+	})
+}
+
 func (p *playout) holdsStream(ctx context.Context, speaker players.Player, dev devices.Device, trackID string) bool {
 	raw := speaker.CurrentURL(ctx, dev.IPAddress)
 	if raw == "" {

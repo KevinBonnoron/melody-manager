@@ -4,7 +4,7 @@ import { handleRevokedSession } from '@/lib/auth-session';
 import { pb } from '@/lib/pocketbase';
 import { getDeviceLabel, getDeviceType, getSessionId } from '@/lib/session-device';
 import { storedVolume } from '@/lib/volume';
-import type { Device, DeviceCommand, Task } from '@/shared';
+import type { Device, DeviceCommand, PlayheadEvent, Task } from '@/shared';
 
 let devices: Device[] = [];
 let myDeviceId: string | null = null;
@@ -15,6 +15,7 @@ const listeners = new Set<() => void>();
 const commandHandlers = new Set<(command: DeviceCommand) => void>();
 const registrationHandlers = new Set<() => void>();
 const taskHandlers = new Set<(task: Task) => void>();
+const playheadHandlers = new Set<(event: PlayheadEvent) => void>();
 // How long to wait before trying the stream again, doubling while it keeps
 // refusing and reset once one is up. A connection is refused for a moment far
 // more often than for good, so the first retry comes quickly; a server that is
@@ -95,6 +96,12 @@ function start() {
           handler(task);
         }
       },
+      playhead: (event) => {
+        noteAlive();
+        for (const handler of playheadHandlers) {
+          handler(event);
+        }
+      },
       'auth-revoked': handleRevokedSession,
     },
     streamBroken,
@@ -144,6 +151,13 @@ export function subscribeRegistration(handler: () => void): () => void {
   registrationHandlers.add(handler);
   return () => {
     registrationHandlers.delete(handler);
+  };
+}
+
+export function subscribePlayhead(handler: (event: PlayheadEvent) => void): () => void {
+  playheadHandlers.add(handler);
+  return () => {
+    playheadHandlers.delete(handler);
   };
 }
 

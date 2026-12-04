@@ -1,4 +1,6 @@
 import { playerClient } from '@/clients/player.client';
+import { subscribePlayhead } from '@/lib/device-presence';
+import { withPlayhead } from '@/lib/playhead-merge';
 import { pb } from '@/lib/pocketbase';
 import { measure } from '@/lib/server-clock';
 import type { PlaybackState, PlayerState } from '@/shared';
@@ -79,6 +81,13 @@ async function watch(): Promise<() => void> {
   }
   void measure();
 
+  const offPlayhead = subscribePlayhead((event) => {
+    const next = withPlayhead(state, event);
+    if (next !== state) {
+      apply(next);
+    }
+  });
+
   const off = await pb.collection<PlaybackState>('playback_state').subscribe('*', (event) => {
     if (event.action === 'delete') {
       apply(nothing);
@@ -100,6 +109,7 @@ async function watch(): Promise<() => void> {
   void refresh();
 
   return () => {
+    offPlayhead();
     off();
   };
 }

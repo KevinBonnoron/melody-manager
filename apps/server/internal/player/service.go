@@ -30,6 +30,7 @@ const lead = 700 * time.Millisecond
 type Records interface {
 	Load(owner string) (State, error)
 	Save(owner string, state State) error
+	Report(owner string, state State) error
 }
 
 // Output carries an order to one device. Play and Resume both name the track
@@ -49,6 +50,7 @@ type Output interface {
 	// and are then out of step by the difference for the rest of the track.
 	Pause(ctx context.Context, owner, device string, at time.Time) error
 	Seek(ctx context.Context, owner, device, trackID string, position float64, cycle int64) error
+	Playhead(owner string, state State)
 }
 
 // Continuation chooses what follows the tracks already in a list, so that
@@ -65,8 +67,15 @@ type Service struct {
 	shuffle Shuffler
 	now     func() time.Time
 
-	mu    sync.Mutex
-	locks map[string]*sync.Mutex
+	mu     sync.Mutex
+	owners map[string]*owned
+}
+
+type owned struct {
+	mu        sync.Mutex
+	state     State
+	loaded    bool
+	unwritten bool
 }
 
 func NewService(store Records, out Output, more Continuation) *Service {
@@ -76,7 +85,7 @@ func NewService(store Records, out Output, more Continuation) *Service {
 		more:    more,
 		shuffle: rand.Shuffle,
 		now:     time.Now,
-		locks:   map[string]*sync.Mutex{},
+		owners:  map[string]*owned{},
 	}
 }
 
@@ -86,8 +95,9 @@ func NewService(store Records, out Output, more Continuation) *Service {
 // sweep is usually about to be found again. One that is truly gone drops out
 // when an order reaches for it, which is the moment it matters.
 func (s *Service) State(owner string) (State, error) {
-	defer s.hold(owner)()
-	return s.store.Load(owner)
+	h, release := s.hold(owner)
+	defer release()
+	return s.load(h, owner)
 }
 
 // Start begins playback on the tracks handed over, the first of them first.
@@ -265,9 +275,10 @@ func (s *Service) Finished(owner, trackID string, cycle int64) error {
 // It is not an order: it reaches no device, and it does not begin a run, so
 // the end of the run the devices were given is still recognised afterwards.
 func (s *Service) SavePosition(owner, trackID string, position float64, cycle int64) error {
-	defer s.hold(owner)()
+	h, release := s.hold(owner)
+	defer release()
 
-	state, err := s.store.Load(owner)
+	state, err := s.load(h, owner)
 	if err != nil {
 		return err
 	}
@@ -275,7 +286,40 @@ func (s *Service) SavePosition(owner, trackID string, position float64, cycle in
 		return nil
 	}
 
-	return s.store.Save(owner, state.Reached(position, s.now()))
+	next := state.Reached(position, s.now())
+	if state.Waiting {
+		if err := s.store.Report(owner, next); err != nil {
+			return err
+		}
+		h.state, h.loaded, h.unwritten = next, true, false
+		return nil
+	}
+
+	h.state = next
+	h.unwritten = true
+	s.out.Playhead(owner, next)
+	return nil
+}
+
+func (s *Service) Flush() error {
+	s.mu.Lock()
+	owners := make(map[string]*owned, len(s.owners))
+	for owner, h := range s.owners {
+		owners[owner] = h
+	}
+	s.mu.Unlock()
+
+	var failed []error
+	for owner, h := range owners {
+		h.mu.Lock()
+		if h.unwritten {
+			if err := s.write(h, owner, h.state); err != nil {
+				failed = append(failed, err)
+			}
+		}
+		h.mu.Unlock()
+	}
+	return errors.Join(failed...)
 }
 
 func (s *Service) playing(owner string) drive {
@@ -347,9 +391,10 @@ type change func(State, time.Time) State
 type drive func(ctx context.Context, before, after State, at time.Time) (gone []string, err error)
 
 func (s *Service) order(ctx context.Context, owner string, apply change, send drive) (State, error) {
-	defer s.hold(owner)()
+	h, release := s.hold(owner)
+	defer release()
 
-	state, err := s.store.Load(owner)
+	state, err := s.load(h, owner)
 	if err != nil {
 		return State{}, err
 	}
@@ -366,7 +411,7 @@ func (s *Service) order(ctx context.Context, owner string, apply change, send dr
 	if next.Identical(state) {
 		return state, nil
 	}
-	if err := s.store.Save(owner, next); err != nil {
+	if err := s.write(h, owner, next); err != nil {
 		return State{}, err
 	}
 
@@ -392,7 +437,7 @@ func (s *Service) order(ctx context.Context, owner string, apply change, send dr
 	}
 
 	if next.Playing != sent.Playing || len(next.Devices) != len(sent.Devices) {
-		if err := s.store.Save(owner, next); err != nil {
+		if err := s.write(h, owner, next); err != nil {
 			return State{}, err
 		}
 	}
@@ -420,15 +465,16 @@ func (s *Service) move(ctx context.Context, owner string, apply change) (State, 
 }
 
 func (s *Service) quiet(ctx context.Context, owner string, apply change) (State, error) {
-	defer s.hold(owner)()
+	h, release := s.hold(owner)
+	defer release()
 
-	state, err := s.store.Load(owner)
+	state, err := s.load(h, owner)
 	if err != nil {
 		return State{}, err
 	}
 
 	next := s.stock(ctx, owner, apply(state, s.now()))
-	if err := s.store.Save(owner, next); err != nil {
+	if err := s.write(h, owner, next); err != nil {
 		return State{}, err
 	}
 	return next, nil
@@ -454,16 +500,41 @@ func (s *Service) stock(ctx context.Context, owner string, state State) State {
 }
 
 // hold serialises the orders of one user, so that two arriving together do not
-// each read the record before the other writes it.
-func (s *Service) hold(owner string) func() {
+// each read the state before the other changes it.
+func (s *Service) hold(owner string) (*owned, func()) {
 	s.mu.Lock()
-	lock, ok := s.locks[owner]
+	h, ok := s.owners[owner]
 	if !ok {
-		lock = &sync.Mutex{}
-		s.locks[owner] = lock
+		h = &owned{}
+		s.owners[owner] = h
 	}
 	s.mu.Unlock()
 
-	lock.Lock()
-	return lock.Unlock
+	h.mu.Lock()
+	return h, h.mu.Unlock
+}
+
+func (s *Service) load(h *owned, owner string) (State, error) {
+	if !h.loaded {
+		state, err := s.store.Load(owner)
+		if err != nil {
+			return State{}, err
+		}
+		h.state = state
+		h.loaded = true
+	}
+	return h.state, nil
+}
+
+func (s *Service) write(h *owned, owner string, state State) error {
+	if err := s.store.Save(owner, state); err != nil {
+		return err
+	}
+	if state.Track == "" && len(state.Devices) == 0 {
+		state = State{}
+	}
+	h.state = state
+	h.loaded = true
+	h.unwritten = false
+	return nil
 }

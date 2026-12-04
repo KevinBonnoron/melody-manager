@@ -380,15 +380,19 @@ func (m *playerModel) applySharedState(state sharedState) {
 	if previousTrack != state.Track {
 		m.ready = false
 	}
-	position := state.Position
-	if state.Playing && !state.Waiting && !state.PositionAt.IsZero() {
-		position += m.serverNow().Sub(state.PositionAt.Time).Seconds()
-	}
-	m.position = max(position, 0)
+	m.position = max(m.sharedPosition(), 0)
 	if m.deviceID != "" && m.cancelTrack != nil && !containsString(state.Devices, m.deviceID) {
 		m.stopLocal()
 	}
 	m.syncProgressTarget()
+}
+
+func (m *playerModel) sharedPosition() float64 {
+	position := m.shared.Position
+	if m.shared.Playing && !m.shared.Waiting && !m.shared.PositionAt.IsZero() {
+		position += m.serverNow().Sub(m.shared.PositionAt.Time).Seconds()
+	}
+	return position
 }
 
 func containsString(values []string, wanted string) bool {
@@ -441,6 +445,20 @@ func (m *playerModel) handleSharedEvent(event sharedEvent) tea.Cmd {
 			}
 		}
 		return tea.Batch(m.progress.SetPercent(m.progressTarget), m.requestCover())
+	case sharedPlayhead:
+		playhead := event.state
+		if playhead.Track == "" || playhead.Began.IsZero() || playhead.PositionAt.IsZero() ||
+			playhead.Track != m.shared.Track || playhead.Began.UnixMilli() != m.shared.Began.UnixMilli() {
+			return nil
+		}
+		m.shared.Position = playhead.Position
+		m.shared.PositionAt = playhead.PositionAt
+		if m.cancelTrack != nil {
+			return nil
+		}
+		m.position = max(m.sharedPosition(), 0)
+		m.syncProgressTarget()
+		return m.progress.SetPercent(m.progressTarget)
 	case sharedCommand:
 		if event.deviceID != m.deviceID {
 			return nil

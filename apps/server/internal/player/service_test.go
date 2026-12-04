@@ -14,6 +14,7 @@ type records struct {
 	mu      sync.Mutex
 	state   State
 	saves   int
+	loads   int
 	loadErr error
 	saveErr error
 	onSave  func(State)
@@ -22,6 +23,7 @@ type records struct {
 func (r *records) Load(string) (State, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.loads++
 	return r.state, r.loadErr
 }
 
@@ -39,6 +41,17 @@ func (r *records) Save(_ string, state State) error {
 	return nil
 }
 
+func (r *records) Report(_ string, state State) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.saveErr != nil {
+		return r.saveErr
+	}
+	r.state.Position, r.state.PositionAt, r.state.Waiting = state.Position, state.PositionAt, state.Waiting
+	r.saves++
+	return nil
+}
+
 type call struct {
 	kind     string
 	device   string
@@ -47,10 +60,16 @@ type call struct {
 	start    time.Time
 }
 
+type head struct {
+	owner string
+	state State
+}
+
 type output struct {
 	mu       sync.Mutex
 	calls    []call
 	runs     []int64
+	heads    []head
 	errs     map[string]error
 	delay    time.Duration
 	inFlight int
@@ -105,6 +124,18 @@ func (o *output) Pause(_ context.Context, _, device string, stop time.Time) erro
 func (o *output) Seek(_ context.Context, _, device, _ string, position float64, cycle int64) error {
 	o.run(cycle)
 	return o.record(call{kind: "seek", device: device, position: position})
+}
+
+func (o *output) Playhead(owner string, state State) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.heads = append(o.heads, head{owner: owner, state: state})
+}
+
+func (o *output) playheads() []head {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return append([]head(nil), o.heads...)
 }
 
 func (o *output) seen() []call {
@@ -419,8 +450,9 @@ func TestAPositionReportedForTheTrackBeingPlayedMovesThePlayhead(t *testing.T) {
 	if err := svc.SavePosition("u1", "a", 61, store.state.Cycle()); err != nil {
 		t.Fatal(err)
 	}
-	if store.state.Position != 61 || !store.state.PositionAt.Equal(epoch) {
-		t.Fatalf("stored = %+v", store.state)
+	state, _ := svc.State("u1")
+	if state.Position != 61 || !state.PositionAt.Equal(epoch) {
+		t.Fatalf("state = %+v", state)
 	}
 }
 
@@ -448,15 +480,19 @@ func TestARunWaitsForItsFirstSoundBeforeItsPlayheadMoves(t *testing.T) {
 }
 
 func TestTheFirstReportOfARunEndsTheWaitWhereTheDeviceIs(t *testing.T) {
-	svc, store, _, _ := service(State{Devices: []string{"browser"}, List: []string{"a", "b"}, Track: "a"})
+	svc, store, out, _ := service(State{Devices: []string{"browser"}, List: []string{"a", "b"}, Track: "a"})
 	if _, err := svc.Skip(context.Background(), "u1", "b"); err != nil {
 		t.Fatal(err)
 	}
 	run := store.state.Cycle()
+	saves := store.saves
 
 	svc.now = func() time.Time { return epoch.Add(3 * time.Second) }
 	if err := svc.SavePosition("u1", "b", 0.4, run); err != nil {
 		t.Fatal(err)
+	}
+	if store.saves != saves+1 {
+		t.Fatalf("the first report of a run was not written down: %d saves, was %d", store.saves, saves)
 	}
 	if store.state.Waiting || store.state.Position != 0.4 || store.state.Cycle() != run {
 		t.Fatalf("after the first report = %+v", store.state)
@@ -464,20 +500,25 @@ func TestTheFirstReportOfARunEndsTheWaitWhereTheDeviceIs(t *testing.T) {
 	if got := store.state.PositionAtTime(epoch.Add(5 * time.Second)); got != 2.4 {
 		t.Fatalf("playhead two seconds after the report = %v, want 2.4", got)
 	}
+	if heard := out.playheads(); len(heard) != 0 {
+		t.Fatalf("a report that is written down was also published: %+v", heard)
+	}
 }
 
 func TestAReportFromAnEarlierRunDoesNotEndTheWait(t *testing.T) {
-	svc, store, _, _ := service(State{Devices: []string{"browser"}, List: []string{"a"}, Track: "a", Playing: true, Began: epoch.Add(-time.Minute)})
+	svc, store, out, _ := service(State{Devices: []string{"browser"}, List: []string{"a"}, Track: "a", Playing: true, Began: epoch.Add(-time.Minute)})
 	before := store.state.Cycle()
 	if _, err := svc.Seek(context.Background(), "u1", 90); err != nil {
 		t.Fatal(err)
 	}
+	saves := store.saves
 
 	if err := svc.SavePosition("u1", "a", 61, before); err != nil {
 		t.Fatal(err)
 	}
-	if !store.state.Waiting || store.state.Position != 90 {
-		t.Fatalf("a report of the run before the seek ended its wait: %+v", store.state)
+	state, _ := svc.State("u1")
+	if !state.Waiting || state.Position != 90 || store.saves != saves || len(out.playheads()) != 0 {
+		t.Fatalf("a report of the run before the seek ended its wait: %+v", state)
 	}
 }
 
@@ -489,8 +530,8 @@ func TestAPositionReportedDoesNotEndTheRunTheDevicesWereGiven(t *testing.T) {
 	if err := svc.SavePosition("u1", "a", 30, run); err != nil {
 		t.Fatal(err)
 	}
-	if store.state.Cycle() != run {
-		t.Fatalf("run = %d, want %d", store.state.Cycle(), run)
+	if state, _ := svc.State("u1"); state.Cycle() != run {
+		t.Fatalf("run = %d, want %d", state.Cycle(), run)
 	}
 
 	if _, err := svc.Ended(context.Background(), "u1", "a", run); err != nil {
@@ -502,12 +543,13 @@ func TestAPositionReportedDoesNotEndTheRunTheDevicesWereGiven(t *testing.T) {
 }
 
 func TestAPositionReportedForAnotherTrackIsIgnored(t *testing.T) {
-	svc, store, _, _ := service(State{List: []string{"a"}, Track: "a", Position: 5, Playing: true, Began: epoch.Add(-time.Second)})
-	if err := svc.SavePosition("u1", "b", 61, store.state.Cycle()); err != nil {
+	svc, store, out, _ := service(State{List: []string{"a"}, Track: "a", Position: 5, Playing: true, Began: epoch.Add(-time.Second)})
+	if err := svc.SavePosition("u1", "b", 61, epoch.Add(-time.Second).UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
-	if store.state.Position != 5 || store.saves != 0 {
-		t.Fatalf("stored = %+v after %d saves", store.state, store.saves)
+	state, _ := svc.State("u1")
+	if state.Position != 5 || store.saves != 0 || len(out.playheads()) != 0 {
+		t.Fatalf("kept %+v after %d saves and %d playheads", state, store.saves, len(out.playheads()))
 	}
 }
 
@@ -574,17 +616,235 @@ func TestPositionReportsMustMatchThePlayingRun(t *testing.T) {
 					t.Fatalf("resumed report ignored: %+v", store.state)
 				}
 			}
+			if heard := out.playheads(); len(heard) != 0 {
+				t.Fatalf("playheads published for reports that were stale or first of their run: %+v", heard)
+			}
 		})
 	}
 }
 
 func TestPositionReportsWithoutARunAreIgnored(t *testing.T) {
-	svc, store, _, _ := service(State{Track: "a", Position: 5, Playing: true, Began: epoch})
+	svc, store, out, _ := service(State{Track: "a", Position: 5, Playing: true, Began: epoch})
 	if err := svc.SavePosition("u1", "a", 42, 0); err != nil {
 		t.Fatal(err)
 	}
-	if store.saves != 0 || store.state.Position != 5 {
-		t.Fatalf("unidentified report saved: %+v", store.state)
+	state, _ := svc.State("u1")
+	if store.saves != 0 || state.Position != 5 || len(out.playheads()) != 0 {
+		t.Fatalf("unidentified report kept: %+v, %d saves, %d playheads", state, store.saves, len(out.playheads()))
+	}
+}
+
+func after(seconds int) func() time.Time {
+	return func() time.Time { return epoch.Add(time.Duration(seconds) * time.Second) }
+}
+
+func heard(t *testing.T) (*Service, *records, *output, int64) {
+	t.Helper()
+	svc, store, out, _ := service(State{Devices: []string{"browser"}, List: []string{"a", "b"}, Track: "a"})
+	if _, err := svc.Skip(context.Background(), "u1", "b"); err != nil {
+		t.Fatal(err)
+	}
+	run := store.state.Cycle()
+	svc.now = after(1)
+	if err := svc.SavePosition("u1", "b", 0.5, run); err != nil {
+		t.Fatal(err)
+	}
+	return svc, store, out, run
+}
+
+func TestLaterReportsOfARunStayInMemoryAndAreSaidToTheDevices(t *testing.T) {
+	svc, store, out, run := heard(t)
+	saves, loads := store.saves, store.loads
+
+	for _, report := range []struct {
+		second   int
+		position float64
+	}{{11, 10.5}, {21, 20.5}} {
+		svc.now = after(report.second)
+		if err := svc.SavePosition("u1", "b", report.position, run); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if store.saves != saves || store.loads != loads {
+		t.Fatalf("later reports reached the store: %d saves (was %d), %d loads (was %d)", store.saves, saves, store.loads, loads)
+	}
+	got := out.playheads()
+	if len(got) != 2 {
+		t.Fatalf("playheads = %+v", got)
+	}
+	last := got[1]
+	if last.owner != "u1" || last.state.Track != "b" || last.state.Position != 20.5 || !last.state.PositionAt.Equal(epoch.Add(21*time.Second)) || last.state.Cycle() != run || last.state.Waiting {
+		t.Fatalf("last playhead = %+v", last)
+	}
+}
+
+func TestPausingAfterAReportFreezesWhereTheDeviceSaidItWas(t *testing.T) {
+	svc, store, _, run := heard(t)
+	svc.now = after(11)
+	if err := svc.SavePosition("u1", "b", 12, run); err != nil {
+		t.Fatal(err)
+	}
+
+	svc.now = after(15)
+	paused, err := svc.Pause(context.Background(), "u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if paused.Position != 16 || store.state.Position != 16 {
+		t.Fatalf("paused at %v, stored %v, want 16 (12 reported plus 4 seconds), not %v from the first sound", paused.Position, store.state.Position, 0.5+14)
+	}
+}
+
+func TestAQuietOrderWritesTheFreshestAnchor(t *testing.T) {
+	svc, store, _, run := heard(t)
+	svc.now = after(11)
+	if err := svc.SavePosition("u1", "b", 12, run); err != nil {
+		t.Fatal(err)
+	}
+
+	svc.now = after(15)
+	if _, err := svc.SetRepeat(context.Background(), "u1", RepeatAll); err != nil {
+		t.Fatal(err)
+	}
+	if store.state.Position != 12 || !store.state.PositionAt.Equal(epoch.Add(11*time.Second)) || store.state.Repeat != RepeatAll {
+		t.Fatalf("stored = %+v", store.state)
+	}
+	if store.state.Cycle() != run {
+		t.Fatalf("the run changed: %d, want %d", store.state.Cycle(), run)
+	}
+}
+
+func TestStateReadsTheAnchorKeptInMemory(t *testing.T) {
+	svc, store, _, run := heard(t)
+	svc.now = after(11)
+	if err := svc.SavePosition("u1", "b", 12, run); err != nil {
+		t.Fatal(err)
+	}
+	saves, loads := store.saves, store.loads
+
+	state, err := svc.State("u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Position != 12 || !state.PositionAt.Equal(epoch.Add(11*time.Second)) || state.Cycle() != run {
+		t.Fatalf("state = %+v", state)
+	}
+	if store.state.Position == 12 || store.saves != saves || store.loads != loads {
+		t.Fatalf("reading went to the store: %+v, %d saves, %d loads", store.state, store.saves, store.loads)
+	}
+}
+
+func TestFlushWritesWhatOnlyMemoryHolds(t *testing.T) {
+	svc, store, _, run := heard(t)
+	if err := svc.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	saves := store.saves
+
+	svc.now = after(11)
+	if err := svc.SavePosition("u1", "b", 12, run); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if store.saves != saves+1 || store.state.Position != 12 || !store.state.PositionAt.Equal(epoch.Add(11*time.Second)) {
+		t.Fatalf("flushed = %+v after %d saves, was %d", store.state, store.saves, saves)
+	}
+
+	if err := svc.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if store.saves != saves+1 {
+		t.Fatalf("a state already written was written again: %d saves", store.saves)
+	}
+}
+
+func TestFlushHasNothingToWriteWhenEveryEventWasWritten(t *testing.T) {
+	svc, store, _, run := heard(t)
+	svc.now = after(11)
+	if err := svc.SavePosition("u1", "b", 12, run); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AddNext(context.Background(), "u1", "c"); err != nil {
+		t.Fatal(err)
+	}
+	saves := store.saves
+
+	if err := svc.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if store.saves != saves {
+		t.Fatalf("flush wrote %d times with nothing outstanding", store.saves-saves)
+	}
+
+	idle, idleStore, _, _ := service(State{List: []string{"a"}, Track: "a"})
+	if err := idle.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := idle.State("u1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := idle.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if idleStore.saves != 0 {
+		t.Fatalf("flush wrote a state that was only read: %d saves", idleStore.saves)
+	}
+}
+
+func TestAStaleReportChangesNothingAndSaysNothing(t *testing.T) {
+	svc, store, out, run := heard(t)
+	before, _ := svc.State("u1")
+	saves, loads, said := store.saves, store.loads, len(out.playheads())
+
+	svc.now = after(11)
+	for _, stale := range []struct {
+		track string
+		run   int64
+	}{{"a", run}, {"b", run + 1}, {"b", 0}} {
+		if err := svc.SavePosition("u1", stale.track, 99, stale.run); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	unchanged, _ := svc.State("u1")
+	if !reflect.DeepEqual(unchanged, before) || store.saves != saves || store.loads != loads || len(out.playheads()) != said {
+		t.Fatalf("a stale report changed %+v into %+v, %d saves, %d playheads", before, unchanged, store.saves, len(out.playheads()))
+	}
+}
+
+func TestARecordThatWentAwayIsTheEmptyState(t *testing.T) {
+	svc, _, _, _ := service(State{List: []string{"a"}, Track: "a"})
+	if _, err := svc.Remove(context.Background(), "u1", "a"); err != nil {
+		t.Fatal(err)
+	}
+	state, err := svc.State("u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(state, State{}) {
+		t.Fatalf("state = %+v", state)
+	}
+}
+
+func TestAnOrderThatCouldNotBeWrittenLeavesWhatWasThere(t *testing.T) {
+	svc, store, _, _ := service(State{Devices: []string{"sonos"}, List: []string{"a"}, Track: "a"})
+	if _, err := svc.State("u1"); err != nil {
+		t.Fatal(err)
+	}
+
+	store.saveErr = errors.New("database is away")
+	if _, err := svc.Start(context.Background(), "u1", []string{"b"}); err == nil {
+		t.Fatal("expected an error")
+	}
+	state, err := svc.State("u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Track != "a" {
+		t.Fatalf("state = %+v", state)
 	}
 }
 
@@ -741,12 +1001,14 @@ func TestPlayingNowhereOnPurposeIsStoppingRatherThanFailing(t *testing.T) {
 }
 
 func TestAPositionReportedFromBeforeTheStartIsNotKept(t *testing.T) {
-	svc, store, _, _ := service(State{List: []string{"a"}, Track: "a", Position: 30, Playing: true, Began: epoch.Add(-time.Second)})
-	if err := svc.SavePosition("u1", "a", -12, store.state.Cycle()); err != nil {
+	svc, _, _, _ := service(State{List: []string{"a"}, Track: "a", Position: 30, Playing: true, Began: epoch.Add(-time.Second)})
+	run := epoch.Add(-time.Second).UnixMilli()
+	if err := svc.SavePosition("u1", "a", -12, run); err != nil {
 		t.Fatal(err)
 	}
-	if store.state.Position != 0 {
-		t.Fatalf("stored = %v", store.state.Position)
+	state, _ := svc.State("u1")
+	if state.Position != 0 {
+		t.Fatalf("kept = %v", state.Position)
 	}
 }
 

@@ -95,6 +95,21 @@ func (s *Store) Save(owner string, state State) error {
 	return s.app.Save(record)
 }
 
+func (s *Store) Report(owner string, state State) error {
+	record, err := s.find(owner)
+	if err != nil {
+		return err
+	}
+	if record == nil {
+		return s.Save(owner, state)
+	}
+	record.IgnoreUnchangedFields(true)
+	record.Set("position", state.Position)
+	record.Set("positionAt", stamp(state.PositionAt))
+	record.Set("waiting", state.Waiting)
+	return s.app.SaveNoValidate(record)
+}
+
 func (s *Store) find(owner string) (*core.Record, error) {
 	record, err := s.app.FindFirstRecordByFilter("playback_state", "user = {:user}", dbx.Params{"user": owner})
 	if err == nil {

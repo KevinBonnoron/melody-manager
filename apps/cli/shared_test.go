@@ -158,6 +158,47 @@ func TestWatchDevicePresence(t *testing.T) {
 	}
 }
 
+func TestWatchDevicePresenceDeliversPlayheadAndSurvivesMalformedOnes(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/events" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "event: playhead\ndata: not json\n\n"+
+			"event: playhead\ndata: {\"track\":\"t\",\"position\":\"x\"}\n\n"+
+			"event: playhead\ndata: {\"track\":\"t\",\"position\":4.5,\"positionAt\":\"later\",\"beganAt\":\"\"}\n\n"+
+			"event: playhead\ndata: {\"track\":\"t\",\"position\":61.5,\"positionAt\":\"2026-11-02T10:01:00.25Z\",\"beganAt\":\"2026-11-02T09:59:00Z\"}\n\n"+
+			"event: command\ndata: {\"deviceId\":\"d\",\"action\":\"stop\"}\n\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	out := make(chan sharedEvent, 8)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		watchDevicePresence(ctx, newClient(&Session{Server: server.URL}), "session", "Terminal", out)
+	}()
+	defer stopSharedWatcher(t, cancel, done)
+
+	playhead := receiveSharedEvent(t, out)
+	if playhead.kind != sharedPlayhead || playhead.err != nil {
+		t.Fatalf("first event = %#v, want the well-formed playhead", playhead)
+	}
+	state := playhead.state
+	if state.Track != "t" || state.Position != 61.5 ||
+		!state.PositionAt.Equal(time.Date(2026, 11, 2, 10, 1, 0, 250000000, time.UTC)) ||
+		!state.Began.Equal(time.Date(2026, 11, 2, 9, 59, 0, 0, time.UTC)) {
+		t.Fatalf("playhead = %#v", state)
+	}
+	if command := receiveSharedEvent(t, out); command.kind != sharedCommand || command.action != "stop" {
+		t.Fatalf("stream did not continue after malformed playheads: %#v", command)
+	}
+}
+
 func TestWatchDevicePresenceFallsBackForServerWithoutCLI(t *testing.T) {
 	registrations := make(chan string, 2)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

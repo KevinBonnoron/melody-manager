@@ -2,7 +2,9 @@ package player
 
 import (
 	"testing"
+	"time"
 
+	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 	// The system schema (_collections among it) is created by PocketBase's own
 	// migrations, which register themselves on import.
@@ -32,6 +34,7 @@ func storeApp(t *testing.T) (core.App, *core.Collection) {
 		&core.RelationField{Name: "track", MaxSelect: 1, CollectionId: tracks.Id},
 		&core.NumberField{Name: "position"},
 		&core.BoolField{Name: "playing"},
+		&core.BoolField{Name: "waiting"},
 		&core.JSONField{Name: "list", MaxSize: 1 << 20},
 		&core.JSONField{Name: "devices", MaxSize: 1 << 16},
 		&core.JSONField{Name: "order", MaxSize: 1 << 20},
@@ -86,5 +89,45 @@ func TestSaveWithoutTrackOrDevicesLeavesNoRecord(t *testing.T) {
 
 	if record, _ := store.find("u1"); record != nil {
 		t.Fatal("a record with nothing playing and nowhere to play it was kept")
+	}
+}
+
+func TestAReportWritesOnlyWhereThePlayheadIsAndIsStillBroadcast(t *testing.T) {
+	app, _ := storeApp(t)
+	store := NewStore(app)
+	tracks, err := app.FindCollectionByNameOrId("tracks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	track := core.NewRecord(tracks)
+	if err := app.Save(track); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	if err := store.Save("u1", State{Track: track.Id, List: []string{track.Id}, Devices: []string{"browser"}, Playing: true, Waiting: true, Repeat: RepeatAll, PositionAt: began, Began: began}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.DB().Delete("tracks", dbx.HashExp{"id": track.Id}).Execute(); err != nil {
+		t.Fatal(err)
+	}
+	broadcast := 0
+	app.OnRecordAfterUpdateSuccess("playback_state").BindFunc(func(e *core.RecordEvent) error {
+		broadcast++
+		return e.Next()
+	})
+
+	reported := began.Add(3 * time.Second)
+	if err := store.Report("u1", State{Track: track.Id, Position: 0.4, PositionAt: reported, Playing: true, Repeat: RepeatAll, Began: began}); err != nil {
+		t.Fatalf("a report was refused over a relation it does not touch: %v", err)
+	}
+	if broadcast != 1 {
+		t.Fatalf("update hooks ran %d times for the report, want 1", broadcast)
+	}
+	state, err := store.Load("u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Waiting || state.Position != 0.4 || !state.PositionAt.Equal(reported) || state.Track != track.Id || state.Repeat != RepeatAll || len(state.Devices) != 1 {
+		t.Fatalf("after the report = %+v", state)
 	}
 }

@@ -802,9 +802,10 @@ func writeKeepAlive(w io.Writer, flusher http.Flusher) {
 }
 
 const (
-	eventRegistered  = "registered"   // this client's own device, once, on connect
-	eventDevices     = "devices"      // the user's device list, whenever it changes
-	eventCommand     = "command"      // a transport action aimed at one device
+	eventRegistered  = "registered" // this client's own device, once, on connect
+	eventDevices     = "devices"    // the user's device list, whenever it changes
+	eventCommand     = "command"    // a transport action aimed at one device
+	eventPlayhead    = "playhead"
 	eventTask        = "task"         // progress of a background job
 	eventPing        = "ping"         // proof of life, on a fixed schedule
 	eventAuthRevoked = "auth-revoked" // this stream's authentication is no longer valid
@@ -891,7 +892,7 @@ func streamEvents(e *core.RequestEvent, deps *app.Deps) error {
 		write(eventTask, t)
 	}
 
-	deviceCh, commandCh, unsubDevices := deps.Devices.Subscribe(owner)
+	deviceCh, commandCh, playheadCh, unsubDevices := deps.Devices.Subscribe(owner)
 	defer unsubDevices()
 	taskCh, unsubTasks := deps.Tasks.Subscribe()
 	defer unsubTasks()
@@ -925,6 +926,11 @@ func streamEvents(e *core.RequestEvent, deps *app.Deps) error {
 				return nil
 			}
 			write(eventCommand, command)
+		case playhead, ok := <-playheadCh:
+			if !ok {
+				return nil
+			}
+			write(eventPlayhead, playhead)
 		case task, ok := <-taskCh:
 			if !ok {
 				return nil
