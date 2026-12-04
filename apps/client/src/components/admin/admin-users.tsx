@@ -1,4 +1,4 @@
-import { type ColumnDef, flexRender, getCoreRowModel, useReactTable } from '@tanstack/react-table';
+import { type ColumnDef, columnSizingFeature, tableFeatures, useTable } from '@tanstack/react-table';
 import { Pencil, Trash2, User as UserIcon, UserPlus } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -24,6 +24,8 @@ function getInitials(name: string): string {
     .slice(0, 2);
 }
 
+const features = tableFeatures({ columnSizingFeature });
+
 export function AdminUsers() {
   const { t, i18n } = useTranslation();
   const me = useAuthUser();
@@ -32,7 +34,7 @@ export function AdminUsers() {
   const [editing, setEditing] = useState<User | null>(null);
   const [creating, setCreating] = useState(false);
 
-  const columns = useMemo<Array<ColumnDef<User>>>(
+  const columns = useMemo<Array<ColumnDef<typeof features, User>>>(
     () => [
       {
         id: 'account',
@@ -93,7 +95,7 @@ export function AdminUsers() {
     [t, i18n.language, me.id],
   );
 
-  const table = useReactTable({ data: users, columns, getCoreRowModel: getCoreRowModel() });
+  const table = useTable({ features, data: users, columns });
 
   if (isLoading && users.length === 0) {
     return <p className="text-muted-foreground text-sm">{t('Admin.usersLoading')}</p>;
@@ -131,7 +133,7 @@ export function AdminUsers() {
               <TableRow key={headerGroup.id}>
                 {headerGroup.headers.map((header) => (
                   <TableHead key={header.id} style={header.column.columnDef.size ? { width: header.column.columnDef.size } : undefined} className={header.column.id === 'actions' ? 'text-right' : undefined}>
-                    {flexRender(header.column.columnDef.header, header.getContext())}
+                    <table.FlexRender header={header} />
                   </TableHead>
                 ))}
               </TableRow>
@@ -140,9 +142,9 @@ export function AdminUsers() {
           <TableBody>
             {table.getRowModel().rows.map((row) => (
               <TableRow key={row.id} className="h-16">
-                {row.getVisibleCells().map((cell) => (
+                {row.getAllCells().map((cell) => (
                   <TableCell key={cell.id} className={cell.column.id === 'account' ? 'min-w-0' : undefined}>
-                    {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                    <table.FlexRender cell={cell} />
                   </TableCell>
                 ))}
               </TableRow>
