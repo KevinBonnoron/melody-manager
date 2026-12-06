@@ -32,7 +32,7 @@ func TestMoveRefusesAmbiguousDownloadedAudio(t *testing.T) {
 				}
 			}
 
-			if err := MoveTracks(f.app, []string{second.Id}, target.Id); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+			if err := f.moveTo(target.Id, second); err == nil || !strings.Contains(err.Error(), "ambiguous") {
 				t.Fatalf("expected an ambiguity error, got %v", err)
 			}
 			for _, id := range []string{first.Id, second.Id} {
@@ -83,7 +83,7 @@ func TestMoveSelectsCompleteDownloadedTitle(t *testing.T) {
 				t.Fatalf("playback selected %q, want %q", got, wantLocal)
 			}
 
-			err := MoveTracks(f.app, []string{theme.Id}, target.Id)
+			err := f.moveTo(target.Id, theme)
 			wantAlbum := source.Id
 			destination := filepath.Join(f.root, "Channel", "Target", "01 - Theme.m4a")
 			if ownFile {

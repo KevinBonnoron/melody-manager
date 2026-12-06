@@ -9,6 +9,7 @@ import { connectionCollection } from '@/collections/connection.collection';
 import { providerCollection } from '@/collections/provider.collection';
 import { providerConfigCollection } from '@/collections/provider-config.collection';
 import { trackCollection } from '@/collections/track.collection';
+import { FetchMissingArtworkButton } from '@/components/artwork/fetch-missing-artwork-button';
 import { DisconnectSourceDialog } from '@/components/providers/disconnect-source-dialog';
 import { ProviderConfigDialog } from '@/components/providers/provider-config-dialog';
 import { ProviderConnectDialog } from '@/components/providers/provider-connect-dialog';
@@ -78,7 +79,8 @@ export function SourcesPage() {
       <div className="mb-7 flex flex-wrap items-center gap-x-8 gap-y-4 rounded-[20px] border bg-card px-6 py-[22px]">
         <SummaryStat value={activeProviders.length} label={t('ProvidersPage.activeSources')} />
         <SummaryStat value={tracks.length} label={t('ProvidersPage.aggregatedTracks')} />
-        <div className="ml-auto flex gap-2">
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {isAdmin && <FetchMissingArtworkButton />}
           {activeProviders.map((p) => {
             const Icon = providerInfo[p.type]?.icon ?? Music2;
             return (

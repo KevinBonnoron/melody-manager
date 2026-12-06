@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -575,21 +577,125 @@ func localFileCached(app core.App, track *core.Record, roots []string, cache *lo
 	return path
 }
 
-// lookupLocalFile matches the complete downloaded title after the track-number
-// prefix. Moves also require a unique file and reject suffix-only candidates.
+type foundFile struct {
+	path, root string
+	link       bool
+}
+
+// Sidecars (lyrics, artwork) share the audio's name, and yt-dlp may deliver a bare container.
+func isTrackFile(name string) bool {
+	ext := strings.ToLower(filepath.Ext(name))
+	return audioExts[ext] || ext == ".webm" || ext == ".weba" || ext == ".mka" || ext == ".mp4"
+}
+
+func titleOfFile(name string) (string, bool) {
+	_, title, ok := strings.Cut(strings.TrimSuffix(name, filepath.Ext(name)), " - ")
+	return title, ok
+}
+
+type playable struct {
+	name, title string
+	link        bool
+}
+
+func asPlayable(name string) (playable, bool) {
+	title, ok := titleOfFile(name)
+	return playable{name: name, title: title}, ok && isTrackFile(name)
+}
+
+// A link counts for a regular file behind it only, and only relevant ones are looked into, so an unreadable stray cannot hide the wanted one.
+func playableFiles(dir string, relevant func(playable) bool) ([]playable, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+
+	var files []playable
+	for _, entry := range entries {
+		file, ok := asPlayable(entry.Name())
+		if !ok || entry.IsDir() || !relevant(file) {
+			continue
+		}
+		if entry.Type()&fs.ModeSymlink != 0 {
+			info, err := os.Stat(filepath.Join(dir, entry.Name()))
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if !info.Mode().IsRegular() {
+				continue
+			}
+			file.link = true
+		}
+		files = append(files, file)
+	}
+
+	return files, nil
+}
+
+func playTitle(title string) string {
+	return sanitizeFilename(title)
+}
+
+func (f playable) matches(want string) bool {
+	return f.title == want
+}
+
+func playbackDir(root, artist, albumDir string) string {
+	return filepath.Join(root, sanitizeFilename(artist), albumDir)
+}
+
+// dir is physical so that folders reached through a symlink collide.
+type playKey struct{ dir, title string }
+
+func trackKeys(roots []string, artist, albumDir, title string) []playKey {
+	var keys []playKey
+	for _, root := range roots {
+		if root == "" {
+			continue
+		}
+		key := playKey{dir: physicalPath(playbackDir(root, artist, albumDir)), title: playTitle(title)}
+		if !slices.Contains(keys, key) {
+			keys = append(keys, key)
+		}
+	}
+
+	return keys
+}
+
+func (f playable) key(dir string) playKey {
+	return playKey{dir: physicalPath(dir), title: f.title}
+}
+
 func lookupLocalFile(app core.App, track *core.Record, roots []string, cache *localLookupCache, unique bool) (string, error) {
+	found, err := findLocalFile(app, track, roots, cache, unique)
+	return found.path, err
+}
+
+// Moves also require a unique file and reject suffix-only candidates; a folder that cannot be read is an error only when no root held the file.
+func findLocalFile(app core.App, track *core.Record, roots []string, cache *localLookupCache, unique bool) (foundFile, error) {
 	if origin := track.GetString("origin"); strings.HasPrefix(origin, "file://") {
 		path := strings.TrimPrefix(origin, "file://")
+		var inspectErr error
 		for _, root := range roots {
-			if p, ok := withinRoot(root, path); ok && fileExists(p) {
-				return p, nil
+			p, ok := withinRoot(root, path)
+			if !ok {
+				continue
+			}
+			switch exists, err := regularFile(p); {
+			case exists:
+				return foundFile{path: p, root: physicalPath(root), link: isLink(path)}, nil
+			case err != nil && inspectErr == nil:
+				inspectErr = err
 			}
 		}
-		return "", nil
+		return foundFile{}, inspectErr
 	}
 
 	if len(roots) == 0 {
-		return "", nil
+		return foundFile{}, nil
 	}
 
 	albumID := track.GetString("album")
@@ -601,7 +707,7 @@ func lookupLocalFile(app core.App, track *core.Record, roots []string, cache *lo
 		var err error
 		album, err = app.FindRecordById("albums", albumID)
 		if err != nil {
-			return "", err
+			return foundFile{}, err
 		}
 		if cache != nil {
 			if cache.albums == nil {
@@ -620,51 +726,55 @@ func lookupLocalFile(app core.App, track *core.Record, roots []string, cache *lo
 	}
 	artist := artistNameCached(app, track, album, artists)
 
-	title := sanitizeFilename(track.GetString("title"))
-	var found, suffixMatch string
+	title := playTitle(track.GetString("title"))
+	var found foundFile
+	var suffixMatch string
+	var inspectErr error
 	for _, root := range roots {
 		if root == "" {
 			continue
 		}
 
-		dir := filepath.Join(root, sanitizeFilename(artist), AlbumDirectoryName(album))
-		entries, err := os.ReadDir(dir)
+		dir := playbackDir(root, artist, AlbumDirectoryName(album))
+		files, err := playableFiles(dir, func(f playable) bool {
+			return f.matches(title) || (unique && strings.HasSuffix(f.title, " - "+title))
+		})
 		if err != nil {
-			if unique && !errors.Is(err, os.ErrNotExist) {
-				return "", err
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if unique {
+				return foundFile{}, err
+			}
+			if inspectErr == nil {
+				inspectErr = err
 			}
 			continue
 		}
 
-		for _, entry := range entries {
-			if entry.IsDir() {
-				continue
-			}
-
-			name := entry.Name()
-			_, fileTitle, ok := strings.Cut(strings.TrimSuffix(name, filepath.Ext(name)), " - ")
-			if !ok {
-				continue
-			}
-			if fileTitle != title {
-				if unique && strings.HasSuffix(fileTitle, " - "+title) {
-					suffixMatch = filepath.Join(dir, name)
+		for _, file := range files {
+			if !file.matches(title) {
+				if unique && strings.HasSuffix(file.title, " - "+title) {
+					suffixMatch = filepath.Join(dir, file.name)
 				}
 				continue
 			}
-			if p, ok := withinRoot(root, filepath.Join(dir, name)); ok {
+			if p, ok := withinRoot(root, filepath.Join(dir, file.name)); ok {
 				if !unique {
-					return p, nil
+					return foundFile{path: p, root: physicalPath(root), link: file.link}, nil
 				}
-				if found != "" && found != p {
-					return "", fmt.Errorf("%w for track %s: %s and %s", errAmbiguousDownloadedFile, track.Id, found, p)
+				if found.path != "" && found.path != p {
+					return foundFile{}, fmt.Errorf("%w for track %s: %s and %s", errAmbiguousDownloadedFile, track.Id, found.path, p)
 				}
-				found = p
+				found = foundFile{path: p, root: physicalPath(root), link: file.link || (found.path == p && found.link)}
 			}
 		}
 	}
-	if found == "" && suffixMatch != "" {
-		return "", fmt.Errorf("%w for track %s: %s matches only a title suffix", errAmbiguousDownloadedFile, track.Id, suffixMatch)
+	if found.path == "" && inspectErr != nil {
+		return foundFile{}, inspectErr
+	}
+	if found.path == "" && suffixMatch != "" {
+		return foundFile{}, fmt.Errorf("%w for track %s: %s matches only a title suffix", errAmbiguousDownloadedFile, track.Id, suffixMatch)
 	}
 
 	return found, nil
@@ -674,30 +784,24 @@ func withinRoot(root, p string) (string, bool) {
 	if root == "" || p == "" {
 		return "", false
 	}
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		return "", false
-	}
-	if resolved, err := filepath.EvalSymlinks(absRoot); err == nil {
-		absRoot = resolved
-	}
-	abs, err := filepath.Abs(p)
-	if err != nil {
-		return "", false
-	}
-	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
-		abs = resolved
-	}
-	rel, err := filepath.Rel(absRoot, abs)
+	abs := physicalPath(p)
+	rel, err := filepath.Rel(physicalPath(root), abs)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", false
 	}
 	return abs, true
 }
 
-func fileExists(p string) bool {
+// regularFile tells a file from a missing path; any other failure to look is an error, not an absence.
+func regularFile(p string) (bool, error) {
 	info, err := os.Stat(p)
-	return err == nil && !info.IsDir()
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return !info.IsDir(), nil
 }
 
 func proxyURL(e *core.RequestEvent, url string) error {

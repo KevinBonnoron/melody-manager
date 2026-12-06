@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Format describes a transcode target (mirrors shared/configs/transcode.config).
@@ -75,11 +76,18 @@ func FormatFor(name string) (Format, bool) {
 	return f, ok
 }
 
+// probeTimeout bounds a probe, so a file on a stalled share cannot hold its caller for good.
+var probeTimeout = 30 * time.Second
+
 // ProbeDuration returns the media duration in seconds via ffprobe.
 func ProbeDuration(ctx context.Context, input string) (float64, error) {
-	out, err := exec.CommandContext(ctx, "ffprobe",
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ffprobe",
 		"-v", "error", "-show_entries", "format=duration",
-		"-of", "default=noprint_wrappers=1:nokey=1", input).Output()
+		"-of", "default=noprint_wrappers=1:nokey=1", input)
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
 	if err != nil {
 		return 0, err
 	}

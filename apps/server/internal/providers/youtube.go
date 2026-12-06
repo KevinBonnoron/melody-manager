@@ -44,7 +44,8 @@ func (YouTube) ResolvePlaylist(ctx context.Context, url string, cfg Config, whol
 	cookiesFile, cleanup := writeCookies(cfg)
 	defer cleanup()
 	avatars := newChannelAvatars(func(ctx context.Context, channelURL string) string {
-		return ytdlp.ChannelAvatar(ctx, channelURL, cookiesFile)
+		avatar, _ := ytdlp.ChannelAvatar(ctx, channelURL, cookiesFile)
+		return avatar
 	})
 
 	link := parseYouTubeLink(url)
@@ -145,7 +146,27 @@ func resolveEach(ctx context.Context, entries []ytdlp.TrackInfo, workers int, re
 	if len(tracks) == 0 {
 		return nil, skipped, fmt.Errorf("none of the playlist's %d entries could be resolved: %w", skipped, lastFailure)
 	}
+	numberSharedAlbums(tracks)
 	return tracks, skipped, nil
+}
+
+// Chapters number the album they land in, so videos landing in one uploader-named album count on from each other.
+func numberSharedAlbums(tracks []domain.ResolvedTrack) {
+	type album struct{ artist, name string }
+	at := map[album][]int{}
+	for i, t := range tracks {
+		if !t.AlbumOwn && t.Metadata.StartTime != nil && t.Metadata.TrackNumber != nil {
+			key := album{t.ArtistName, t.AlbumName}
+			at[key] = append(at[key], i)
+		}
+	}
+	for _, indexes := range at {
+		for n, i := range indexes {
+			number, total := n+1, len(indexes)
+			tracks[i].Metadata.TrackNumber = &number
+			tracks[i].Metadata.TotalTracks = &total
+		}
+	}
 }
 
 func resolveYouTubeVideo(ctx context.Context, url, cookiesFile string, avatars *channelAvatars) ([]domain.ResolvedTrack, error) {
@@ -207,13 +228,18 @@ func resolvedYouTubeTracks(info ytdlp.TrackInfo, base domain.ResolvedTrack) []do
 		}
 		tracks := make([]domain.ResolvedTrack, 0, len(info.Chapters))
 		seconds := 0
-		for _, ch := range info.Chapters {
+		total, disc := len(info.Chapters), 1
+		for i, ch := range info.Chapters {
 			t := base
 			st, et := ch.StartTime, ch.EndTime
+			number := i + 1
 			t.Title = ch.Title
 			t.Duration = int(et - st)
 			t.Metadata.StartTime = &st
 			t.Metadata.EndTime = &et
+			t.Metadata.TrackNumber = &number
+			t.Metadata.TotalTracks = &total
+			t.Metadata.DiscNumber = &disc
 			seconds += t.Duration
 			tracks = append(tracks, t)
 		}

@@ -10,6 +10,7 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/filesystem"
 
+	"github.com/KevinBonnoron/melody-manager/api/internal/covers"
 	"github.com/KevinBonnoron/melody-manager/api/internal/domain"
 	"github.com/KevinBonnoron/melody-manager/api/internal/pbx"
 	"github.com/KevinBonnoron/melody-manager/api/internal/providers"
@@ -200,11 +201,11 @@ func persistTrack(ctx context.Context, app core.App, rt domain.ResolvedTrack) (*
 		return nil, err
 	}
 	if rt.CoverURL != "" && album.GetString("cover") == "" {
-		setCoverFromURL(ctx, app, album, rt.CoverURL)
+		setImportCover(ctx, app, album, rt.CoverURL)
 	}
 
 	if rt.ArtistImageURL != "" && artist.GetString("cover") == "" {
-		setCoverFromURL(ctx, app, artist, rt.ArtistImageURL)
+		setImportCover(ctx, app, artist, rt.ArtistImageURL)
 	}
 
 	track, err := getOrCreate(app, "tracks", filter, params, func(r *core.Record) {
@@ -243,13 +244,54 @@ func getOrCreate(app core.App, collection, filter string, params dbx.Params, set
 	return rec, nil
 }
 
-func setCoverFromURL(ctx context.Context, app core.App, rec *core.Record, u string) {
-	f, err := filesystem.NewFileFromURL(ctx, u)
+func setCoverFromURL(ctx context.Context, app core.App, rec *core.Record, u string) error {
+	f, err := covers.Download(ctx, u)
 	if err != nil {
-		return
+		return err
 	}
+	return saveCover(app, rec, f)
+}
+
+func saveCover(app core.App, rec *core.Record, f *filesystem.File) error {
+	previous := rec.Get("cover")
 	rec.Set("cover", f)
-	_ = app.Save(rec)
+	rec.IgnoreUnchangedFields(true)
+	clearArtworkMissed(rec)
+	if err := app.Save(rec); err != nil {
+		rec.Set("cover", previous)
+		return fmt.Errorf("save cover: %w", err)
+	}
+	return nil
+}
+
+// Writes only if the record still has no cover inside the save transaction, so one set during the lookup survives.
+func fillCoverFromURL(ctx context.Context, app core.App, rec *core.Record, u string) (bool, error) {
+	f, err := covers.Download(ctx, u)
+	if err != nil {
+		return false, err
+	}
+	written := false
+	err = app.RunInTransaction(func(tx core.App) error {
+		fresh, err := tx.FindRecordById(rec.Collection().Name, rec.Id)
+		if err != nil {
+			return err
+		}
+		if fresh.GetString("cover") != "" {
+			return nil
+		}
+		if err := saveCover(tx, rec, f); err != nil {
+			return err
+		}
+		written = true
+		return nil
+	})
+	return written, err
+}
+
+func setImportCover(ctx context.Context, app core.App, rec *core.Record, u string) {
+	if _, err := fillCoverFromURL(ctx, app, rec, u); err != nil {
+		app.Logger().Warn("cover not set", "collection", rec.Collection().Name, "record", rec.Id, "url", u, "error", err)
+	}
 }
 
 const playbackProvider = "youtube"
@@ -290,6 +332,9 @@ func resolvePlayable(ctx context.Context, app core.App, reg *providers.Registry,
 		out.CoverURL = meta.CoverURL
 	}
 	out.Metadata.SpotifyID = meta.Metadata.SpotifyID
+	out.Metadata.TrackNumber = meta.Metadata.TrackNumber
+	out.Metadata.DiscNumber = meta.Metadata.DiscNumber
+	out.Metadata.TotalTracks = meta.Metadata.TotalTracks
 	out.Source = playbackProvider
 	return out, nil
 }

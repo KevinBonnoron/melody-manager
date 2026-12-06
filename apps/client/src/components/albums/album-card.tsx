@@ -10,8 +10,11 @@ import { useAlbumTracks } from '@/hooks/use-tracks';
 import { getAlbumDownloadStatus } from '@/lib/album-download-status';
 import { albumTypeLabelKey, distinctiveAlbumType } from '@/lib/album-type';
 import { getAlbumCoverUrl } from '@/lib/cover-url';
-import { getProviderColor } from '@/lib/utils';
+import { cn, getProviderColor } from '@/lib/utils';
 import type { Album } from '@/shared';
+import { SelectBox, SelectRing } from '../editor/select-mark';
+import { inSelectionMode, selection, useSelectionOrder } from '../editor/selection';
+import { useLongPressSelect } from '../editor/use-long-press-select';
 
 interface Props {
   album: Album;
@@ -34,8 +37,24 @@ export function AlbumCard({ album }: Props) {
   const playable = tracks.filter((track) => track.availability !== 'none');
   const coverUrl = getAlbumCoverUrl(album);
   const kind = distinctiveAlbumType(album);
+  const selectionOrder = useSelectionOrder();
+  const { swallowClick, ...longPress } = useLongPressSelect('album', album.id);
   return (
-    <Card className={`group transition-all overflow-hidden p-0 gap-0 relative ${unavailable ? 'opacity-45 saturate-0' : 'cursor-pointer hover:shadow-lg hover:shadow-primary/10'} ${isCurrentAlbum ? 'playing-ring' : ''}`} title={unavailable ? t('Album.unavailable') : undefined}>
+    <Card
+      className={cn('group transition-all overflow-hidden p-0 gap-0 relative pointer-coarse:select-none [-webkit-touch-callout:none]', unavailable ? 'opacity-45 saturate-0' : 'cursor-pointer hover:shadow-lg hover:shadow-primary/10', isCurrentAlbum && 'playing-ring')}
+      title={unavailable ? t('Album.unavailable') : undefined}
+      {...longPress}
+      onClickCapture={(event) => {
+        if (swallowClick(event)) {
+          return;
+        }
+        if (inSelectionMode()) {
+          event.preventDefault();
+          event.stopPropagation();
+          selection.pick('album', album.id, selectionOrder, event.shiftKey);
+        }
+      }}
+    >
       <Link to="/albums/$albumId" params={{ albumId: album.id }} className="relative flex aspect-square items-center justify-center overflow-hidden bg-gradient-to-br from-primary/20 to-accent/20">
         {coverUrl ? <img src={coverUrl} alt={album.name} className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105" /> : <Music2 className="h-1/3 w-1/3 text-primary/60" />}
 
@@ -57,7 +76,7 @@ export function AlbumCard({ album }: Props) {
             aria-pressed={playing}
             aria-busy={loading || undefined}
             disabled={loading}
-            className="absolute bottom-2 right-2 grid h-9 w-9 place-items-center rounded-full bg-primary text-primary-foreground shadow-lg transition-all duration-200 hover:scale-105 md:pointer-events-none md:translate-y-1 md:opacity-0 md:focus-visible:pointer-events-auto md:focus-visible:translate-y-0 md:focus-visible:opacity-100 md:group-hover:pointer-events-auto md:group-hover:translate-y-0 md:group-hover:opacity-100"
+            className="absolute bottom-2 right-2 grid h-9 w-9 place-items-center rounded-full bg-primary text-primary-foreground shadow-lg transition-all duration-200 hover:scale-105 md:pointer-events-none md:translate-y-1 md:opacity-0 md:focus-visible:pointer-events-auto md:focus-visible:translate-y-0 md:focus-visible:opacity-100 md:group-hover:pointer-events-auto md:group-hover:translate-y-0 md:group-hover:opacity-100 [[data-select-mode]_&]:hidden"
             onClick={(event) => {
               event.preventDefault();
               event.stopPropagation();
@@ -73,11 +92,12 @@ export function AlbumCard({ album }: Props) {
         )}
 
         {isCurrentAlbum && (
-          <div className="absolute top-2 left-2 bg-primary rounded-full p-1.5 shadow-md">
+          <div className="absolute top-2 left-2 bg-primary rounded-full p-1.5 shadow-md [[data-select-mode]_&]:hidden pointer-fine:[[data-can-select]_.group:hover_&]:hidden">
             <Volume2 className="h-3.5 w-3.5 text-primary-foreground" />
           </div>
         )}
       </Link>
+      <SelectBox kind="album" id={album.id} label={t('Selection.select', { name: album.name })} className="absolute top-2 left-2 size-5" />
       <CardContent className="px-1.5 py-1 sm:px-2 sm:py-1.5">
         <div className="flex flex-col gap-0 sm:gap-0.5">
           <Link to="/albums/$albumId" params={{ albumId: album.id }} className="font-semibold text-[11px] sm:text-xs line-clamp-1 hover:underline">
@@ -104,6 +124,7 @@ export function AlbumCard({ album }: Props) {
           </p>
         </div>
       </CardContent>
+      <SelectRing kind="album" id={album.id} className="ring-inset" />
     </Card>
   );
 }

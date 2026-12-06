@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -11,10 +12,11 @@ import (
 )
 
 type regroupFixture struct {
-	t      *testing.T
-	app    core.App
-	root   string
-	artist *core.Record
+	t         *testing.T
+	app       core.App
+	root      string
+	localRoot string
+	artist    *core.Record
 }
 
 func newRegroupFixture(t *testing.T) *regroupFixture {
@@ -33,7 +35,7 @@ func newRegroupFixture(t *testing.T) *regroupFixture {
 		return c
 	}
 	artists := core.NewBaseCollection("artists")
-	artists.Fields.Add(&core.TextField{Name: "name", Required: true})
+	artists.Fields.Add(&core.TextField{Name: "name", Required: true}, &core.TextField{Name: "bio"})
 	save(artists)
 	albums := core.NewBaseCollection("albums")
 	albums.Fields.Add(
@@ -46,6 +48,10 @@ func newRegroupFixture(t *testing.T) *regroupFixture {
 		&core.RelationField{Name: "artists", CollectionId: artists.Id, MaxSelect: 10},
 	)
 	save(albums)
+	genres := core.NewBaseCollection("genres")
+	genres.Fields.Add(&core.TextField{Name: "name", Required: true})
+	genres.AddIndex("idx_genres_name", true, "name", "")
+	save(genres)
 	tracks := core.NewBaseCollection("tracks")
 	tracks.Fields.Add(
 		&core.TextField{Name: "title", Required: true},
@@ -56,6 +62,7 @@ func newRegroupFixture(t *testing.T) *regroupFixture {
 		&core.JSONField{Name: "metadata"},
 		&core.RelationField{Name: "album", CollectionId: albums.Id, MaxSelect: 1, CascadeDelete: true},
 		&core.RelationField{Name: "artists", CollectionId: artists.Id, MaxSelect: 10},
+		&core.RelationField{Name: "genres", CollectionId: genres.Id, MaxSelect: 10},
 	)
 	save(tracks)
 	ratings := core.NewBaseCollection("album_ratings")
@@ -65,15 +72,26 @@ func newRegroupFixture(t *testing.T) *regroupFixture {
 		&core.RelationField{Name: "album", CollectionId: albums.Id, MaxSelect: 1, CascadeDelete: true},
 	)
 	save(ratings)
+	artistRatings := core.NewBaseCollection("artist_ratings")
+	artistRatings.Fields.Add(
+		&core.TextField{Name: "user"},
+		&core.TextField{Name: "value"},
+		&core.RelationField{Name: "artist", CollectionId: artists.Id, MaxSelect: 1, CascadeDelete: true},
+	)
+	save(artistRatings)
 	configs := core.NewBaseCollection("provider_config")
 	configs.Fields.Add(&core.TextField{Name: "type", Required: true}, &core.JSONField{Name: "config"})
 	save(configs)
 
-	f := &regroupFixture{t: t, app: app, root: t.TempDir()}
+	f := &regroupFixture{t: t, app: app, root: t.TempDir(), localRoot: t.TempDir()}
 	config := core.NewRecord(configs)
 	config.Set("type", "youtube")
 	config.Set("config", map[string]any{"downloadPath": f.root})
 	f.save(config)
+	local := core.NewRecord(configs)
+	local.Set("type", "local")
+	local.Set("config", map[string]any{"path": f.localRoot})
+	f.save(local)
 
 	f.artist = core.NewRecord(artists)
 	f.artist.Set("name", "Channel")
@@ -136,13 +154,69 @@ func (f *regroupFixture) albumsNamed(name string) []*core.Record {
 	return recs
 }
 
+func (f *regroupFixture) artistNamed(name string) *core.Record {
+	c, _ := f.app.FindCollectionByNameOrId("artists")
+	r := core.NewRecord(c)
+	r.Set("name", name)
+	return f.save(r)
+}
+
+func (f *regroupFixture) albumBy(name string, artists ...*core.Record) *core.Record {
+	c, _ := f.app.FindCollectionByNameOrId("albums")
+	r := core.NewRecord(c)
+	r.Set("name", name)
+	ids := make([]string, len(artists))
+	for i, a := range artists {
+		ids[i] = a.Id
+	}
+	r.Set("artists", ids)
+	return f.save(r)
+}
+
+func (f *regroupFixture) localTrack(album *core.Record, title, rel string) *core.Record {
+	path := filepath.Join(f.localRoot, rel)
+	writeFile(f.t, path)
+	c, _ := f.app.FindCollectionByNameOrId("tracks")
+	r := core.NewRecord(c)
+	r.Set("title", title)
+	r.Set("origin", "file://"+path)
+	r.Set("source", "local")
+	r.Set("availability", AvailabilityFile)
+	r.Set("duration", 200)
+	r.Set("album", album.Id)
+	r.Set("artists", album.GetStringSlice("artists"))
+	return f.save(r)
+}
+
+func (f *regroupFixture) reload(r *core.Record) *core.Record {
+	f.t.Helper()
+	fresh, err := f.app.FindRecordById(r.Collection().Name, r.Id)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return fresh
+}
+
+func (f *regroupFixture) moveTo(albumID string, tracks ...*core.Record) error {
+	ids := make([]string, len(tracks))
+	for i, track := range tracks {
+		ids[i] = track.Id
+	}
+	_, _, err := EditTracks(context.Background(), f.app, ids, TrackEdit{Album: &AlbumTarget{AlbumID: albumID}})
+	return err
+}
+
+func (f *regroupFixture) setType(album *core.Record, kind string) error {
+	return EditAlbums(f.app, []string{album.Id}, AlbumEdit{Type: &kind})
+}
+
 func TestMovingTheLastTrackOutRemovesTheAlbumAndCarriesTheFile(t *testing.T) {
 	f := newRegroupFixture(t)
 	from, into := f.album("Lonely"), f.album("Record")
 	track := f.track(from, "Song", nil)
 	f.track(into, "Other", nil)
 
-	if err := MoveTracks(f.app, []string{track.Id}, into.Id); err != nil {
+	if err := f.moveTo(into.Id, track); err != nil {
 		t.Fatal(err)
 	}
 
@@ -167,7 +241,7 @@ func TestMovingATrackOntoAFileAlreadyThereChangesNothing(t *testing.T) {
 	track := f.track(from, "Song", nil)
 	f.track(into, "Song", nil)
 
-	if err := MoveTracks(f.app, []string{track.Id}, into.Id); err == nil {
+	if err := f.moveTo(into.Id, track); err == nil {
 		t.Fatal("moved a track over another track's file")
 	}
 
@@ -182,11 +256,11 @@ func TestAChosenTypeSurvivesRegrouping(t *testing.T) {
 	from, into := f.album("From"), f.album("Into")
 	track := f.track(from, "Song", nil)
 	f.track(into, "Other", nil)
-	if err := SetAlbumType(f.app, into.Id, "album"); err != nil {
+	if err := f.setType(into, "album"); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := MoveTracks(f.app, []string{track.Id}, into.Id); err != nil {
+	if err := f.moveTo(into.Id, track); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := f.app.FindRecordById("albums", into.Id)
@@ -194,7 +268,7 @@ func TestAChosenTypeSurvivesRegrouping(t *testing.T) {
 		t.Fatalf("type = %q, want the chosen album", got.GetString("type"))
 	}
 
-	if err := SetAlbumType(f.app, into.Id, ""); err != nil {
+	if err := f.setType(into, ""); err != nil {
 		t.Fatal(err)
 	}
 	got, _ = f.app.FindRecordById("albums", into.Id)
@@ -283,7 +357,7 @@ func TestNewAlbumRejectsExistingEmptyAlbum(t *testing.T) {
 	f := newRegroupFixture(t)
 	existing, from := f.album("Existing"), f.album("From")
 	track := f.track(from, "Song", nil)
-	if _, err := NewAlbumFromTracks(context.Background(), f.app, []string{track.Id}, "Existing"); err == nil {
+	if _, _, err := EditTracks(context.Background(), f.app, []string{track.Id}, TrackEdit{Album: &AlbumTarget{Name: "Existing"}}); err == nil {
 		t.Fatal("accepted an existing album")
 	}
 	if _, err := f.app.FindRecordById("albums", existing.Id); err != nil {
@@ -301,10 +375,10 @@ func TestResetIncompleteAlbumPreservesUnknownType(t *testing.T) {
 	album.Set("typeIncomplete", true)
 	f.save(album)
 	f.track(album, "Song", nil)
-	if err := SetAlbumType(f.app, album.Id, "album"); err != nil {
+	if err := f.setType(album, "album"); err != nil {
 		t.Fatal(err)
 	}
-	if err := SetAlbumType(f.app, album.Id, ""); err != nil {
+	if err := f.setType(album, ""); err != nil {
 		t.Fatal(err)
 	}
 	got, err := f.app.FindRecordById("albums", album.Id)
@@ -372,5 +446,50 @@ func TestBackfillOnlyNamesAlbumsWhoseContentIsKnown(t *testing.T) {
 	got, _ = f.app.FindRecordById("albums", cut.Id)
 	if got.GetString("type") != "album" {
 		t.Fatalf("a seven-track cut video = %q, want album", got.GetString("type"))
+	}
+}
+
+func TestMovingADownloadedTrackWhoseFileIsMissingIsRefusedButAStreamedOneMoves(t *testing.T) {
+	f := newRegroupFixture(t)
+	from, into := f.album("From"), f.album("Into")
+	downloaded, streamed := f.track(from, "Downloaded", nil), f.track(from, "Streamed", nil)
+	streamed.Set("availability", AvailabilityStream)
+	f.save(streamed)
+	for _, title := range []string{"Downloaded", "Streamed"} {
+		if err := os.Remove(filepath.Join(f.root, "Channel", "From", "01 - "+title+".m4a")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := f.moveTo(into.Id, downloaded); !errors.Is(err, ErrInvalidEdit) {
+		t.Fatalf("got %v, want a refusal: the track says it has a file that cannot be found", err)
+	}
+	if f.reload(downloaded).GetString("album") != from.Id {
+		t.Fatal("a refused move rehomed the track")
+	}
+
+	if err := f.moveTo(into.Id, streamed); err != nil {
+		t.Fatalf("a streamed track has no file to move: %v", err)
+	}
+	if f.reload(streamed).GetString("album") != into.Id {
+		t.Fatal("the streamed track did not move")
+	}
+}
+
+func TestMovingATrackSharingATitleWithAnotherFolderIsAllowed(t *testing.T) {
+	f := newRegroupFixture(t)
+	guest := f.artistNamed("Guest")
+	from, into := f.album("Live"), f.album("Into")
+	mine := f.track(from, "Song", nil)
+	theirs := f.downloadedBy(from, guest, 1, "Song")
+
+	if err := f.moveTo(into.Id, mine); err != nil {
+		t.Fatalf("a track whose title another folder of its album shares was refused: %v", err)
+	}
+	if !f.file("Into", "Song") || !exists(filepath.Join(f.root, "Guest", "Live", "01 - Song.m4a")) {
+		t.Fatal("the file did not follow its track, or the other folder's file moved")
+	}
+	if f.reload(theirs).GetString("album") != from.Id {
+		t.Fatal("the other track left its album")
 	}
 }

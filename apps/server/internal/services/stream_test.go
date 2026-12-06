@@ -96,8 +96,10 @@ func TestWithinRootRejectsPathsOutside(t *testing.T) {
 
 func resolvesUnderAnyRoot(path string, roots []string) bool {
 	for _, root := range roots {
-		if p, ok := withinRoot(root, path); ok && fileExists(p) {
-			return true
+		if p, ok := withinRoot(root, path); ok {
+			if found, _ := regularFile(p); found {
+				return true
+			}
 		}
 	}
 	return false
@@ -312,6 +314,43 @@ func TestAFailureNeverAnswersInItsOwnWords(t *testing.T) {
 		}
 		if strings.Contains(code, secret) {
 			t.Fatalf("the answer carries %q", secret)
+		}
+	}
+}
+
+func TestALinkWithoutARegularFileBehindItIsNoRecording(t *testing.T) {
+	f := newRegroupFixture(t)
+	track := f.track(f.album("Album"), "Song", nil)
+	dir := filepath.Join(f.root, "Channel", "Album")
+	if err := os.Remove(filepath.Join(dir, "01 - Song.m4a")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "03 - Song.m4a"))
+	mkdirs(t, filepath.Join(dir, "folder"))
+	for name, target := range map[string]string{"01 - Song.m4a": "missing.m4a", "02 - Song.m4a": "folder"} {
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Skipf("no symlinks here: %v", err)
+		}
+	}
+
+	found, err := findLocalFile(f.app, track, localRoots(f.app), nil, true)
+	if err != nil || found.path != filepath.Join(dir, "03 - Song.m4a") || found.link {
+		t.Fatalf("found %+v (%v), want the one regular file", found, err)
+	}
+}
+
+func TestAnUnreadableLinkOfAnotherTitleDoesNotHideARecording(t *testing.T) {
+	f := newRegroupFixture(t)
+	track := f.track(f.album("Album"), "Song", nil)
+	dir := filepath.Join(f.root, "Channel", "Album")
+	if err := os.Symlink("05 - Other.m4a", filepath.Join(dir, "05 - Other.m4a")); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+
+	for _, unique := range []bool{false, true} {
+		found, err := findLocalFile(f.app, track, localRoots(f.app), nil, unique)
+		if err != nil || found.path != filepath.Join(dir, "01 - Song.m4a") {
+			t.Fatalf("unique=%v: found %+v (%v), want the recording the stray link has nothing to do with", unique, found, err)
 		}
 	}
 }

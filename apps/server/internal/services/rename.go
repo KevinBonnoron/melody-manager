@@ -6,10 +6,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
 	"github.com/pocketbase/pocketbase/core"
+
+	"github.com/KevinBonnoron/melody-manager/api/internal/pbx"
 )
 
 // ErrNameTaken is returned when a rename would land on a directory that is already someone
@@ -152,6 +155,17 @@ func exists(path string) bool {
 	return err == nil
 }
 
+func isLink(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode()&os.ModeSymlink != 0
+}
+
+func sameFile(a, b string) bool {
+	infoA, errA := os.Stat(a)
+	infoB, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
+}
+
 func pruneEmpty(dir string, stopAt string) {
 	for dir != stopAt && dir != string(filepath.Separator) && dir != "." {
 		entries, err := os.ReadDir(dir)
@@ -165,153 +179,109 @@ func pruneEmpty(dir string, stopAt string) {
 	}
 }
 
-// RenameAlbum renames an album and the folder holding it under every root.
-func RenameAlbum(app core.App, albumID, newName string) error {
-	newName = strings.TrimSpace(newName)
-	if newName == "" {
-		return errors.New("the name cannot be empty")
-	}
-
-	album, err := app.FindRecordById("albums", albumID)
-	if err != nil {
-		return err
-	}
-	if album.GetString("name") == newName {
-		return nil
-	}
-
-	artist := albumArtistName(app, album)
-	moves := planned(albumMoves(app, artist, AlbumDirectoryName(album), artist, albumDirectoryName(album, newName)))
-	if err := checkDestinations(moves); err != nil {
-		return err
-	}
-	if err := applyMoves(moves); err != nil {
-		return err
-	}
-
-	album.Set("name", newName)
-	if err := app.Save(album); err != nil {
-		return errors.Join(err, undoMoves(moves))
-	}
-
-	return nil
+func dirMove(root, fromArtist, fromAlbum, toArtist, toAlbum string) move {
+	return move{from: playbackDir(root, fromArtist, fromAlbum), to: playbackDir(root, toArtist, toAlbum)}
 }
 
-// RenameArtist renames an artist and the folder holding all of its albums.
-func RenameArtist(app core.App, artistID, newName string) error {
-	newName = strings.TrimSpace(newName)
-	if newName == "" {
-		return errors.New("the name cannot be empty")
-	}
-
-	artist, err := app.FindRecordById("artists", artistID)
-	if err != nil {
-		return err
-	}
-	oldName := artist.GetString("name")
-	if oldName == newName {
-		return nil
-	}
-
-	var moves []move
-	for _, root := range localRoots(app) {
-		if root == "" {
-			continue
-		}
-		moves = append(moves, move{
-			from: filepath.Join(root, sanitizeFilename(oldName)),
-			to:   filepath.Join(root, sanitizeFilename(newName)),
-		})
-	}
-
-	moves = planned(moves)
-	if err := checkDestinations(moves); err != nil {
-		return err
-	}
-	if err := applyMoves(moves); err != nil {
-		return err
-	}
-
-	artist.Set("name", newName)
-	if err := app.Save(artist); err != nil {
-		return errors.Join(err, undoMoves(moves))
-	}
-
-	return nil
-}
-
-// ReattachAlbum makes an album the work of another artist, folder included.
-func ReattachAlbum(app core.App, albumID, artistID string) error {
-	album, err := app.FindRecordById("albums", albumID)
-	if err != nil {
-		return err
-	}
-	artist, err := app.FindRecordById("artists", artistID)
-	if err != nil {
-		return err
-	}
-
-	credits := album.GetStringSlice("artists")
-	if len(credits) > 0 && credits[0] == artist.Id {
-		return nil
-	}
-
-	from := albumArtistName(app, album)
-	to := artist.GetString("name")
-	name := AlbumDirectoryName(album)
-
-	var moves []move
-	if from != to {
-		moves = planned(albumMoves(app, from, name, to, name))
-		if err := checkDestinations(moves); err != nil {
-			return err
-		}
-		if err := applyMoves(moves); err != nil {
-			return err
-		}
-	}
-
-	credited := []string{artist.Id}
-	for _, id := range credits {
-		if id != artist.Id {
-			credited = append(credited, id)
-		}
-	}
-	album.Set("artists", credited)
-	if err := app.Save(album); err != nil {
-		return errors.Join(err, undoMoves(moves))
-	}
-
-	for _, m := range moves {
-		pruneEmpty(filepath.Dir(m.from), rootOf(app, m.from))
-	}
-
-	return nil
-}
-
-func albumMoves(app core.App, fromArtist, fromAlbum, toArtist, toAlbum string) []move {
-	var moves []move
-	for _, root := range localRoots(app) {
-		if root == "" {
-			continue
-		}
-		moves = append(moves, move{
-			from: filepath.Join(root, sanitizeFilename(fromArtist), fromAlbum),
-			to:   filepath.Join(root, sanitizeFilename(toArtist), toAlbum),
-		})
-	}
-
-	return moves
-}
-
+// File lookups return absolute, symlink-resolved paths, so every spelling of a root is tried.
 func rootOf(app core.App, path string) string {
 	for _, root := range localRoots(app) {
-		if root != "" && strings.HasPrefix(path, root) {
-			return root
+		for _, spelling := range rootSpellings(root) {
+			if pathUnder(spelling, path) {
+				return spelling
+			}
 		}
 	}
 
 	return ""
+}
+
+const maxLinkDepth = 40
+
+// Equal physical paths name the same place; a dangling link leads where its target will be created.
+func physicalPath(path string) string {
+	if !filepath.IsAbs(path) {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return filepath.Clean(path)
+		}
+		path = cwd + string(filepath.Separator) + path
+	}
+
+	// The components are walked in order, so a `..` applies to where the links before it lead, not to their names.
+	pending := strings.Split(path, string(filepath.Separator))
+	resolved := string(filepath.Separator)
+	links := 0
+	for len(pending) > 0 {
+		name := pending[0]
+		pending = pending[1:]
+		switch name {
+		case "", ".":
+			continue
+		case "..":
+			resolved = filepath.Dir(resolved)
+			continue
+		}
+
+		next := filepath.Join(resolved, name)
+		// A component that is not there stays as written, and a `..` after it can lead back to places that are.
+		if info, err := os.Lstat(next); err != nil || info.Mode()&os.ModeSymlink == 0 {
+			resolved = next
+			continue
+		}
+		target, err := os.Readlink(next)
+		if links++; err != nil || links > maxLinkDepth {
+			return filepath.Join(append([]string{next}, pending...)...)
+		}
+		if filepath.IsAbs(target) {
+			resolved = string(filepath.Separator)
+		}
+		pending = append(strings.Split(target, string(filepath.Separator)), pending...)
+	}
+
+	return resolved
+}
+
+func rootSpellings(root string) []string {
+	if root == "" {
+		return nil
+	}
+	spellings := []string{root}
+	for _, spelling := range []string{absPath(root), physicalPath(root)} {
+		if !slices.Contains(spellings, spelling) {
+			spellings = append(spellings, spelling)
+		}
+	}
+
+	return spellings
+}
+
+func pathUnder(root, path string) bool {
+	if path == root {
+		return true
+	}
+	if !strings.HasSuffix(root, string(filepath.Separator)) {
+		root += string(filepath.Separator)
+	}
+
+	return strings.HasPrefix(path, root)
+}
+
+func localProviderRoot(app core.App) string {
+	path := pbx.EffectiveConfig(app, "", "local").String("path")
+	if path == "" {
+		return ""
+	}
+	return filepath.Clean(path)
+}
+
+func artistNameByID(app core.App, id string) string {
+	artist, err := app.FindRecordById("artists", id)
+	if err != nil || artist.GetString("name") == "" {
+		return "Unknown Artist"
+	}
+
+	return artist.GetString("name")
 }
 
 func albumArtistName(app core.App, album *core.Record) string {
@@ -319,10 +289,6 @@ func albumArtistName(app core.App, album *core.Record) string {
 	if len(ids) == 0 {
 		return "Unknown Artist"
 	}
-	artist, err := app.FindRecordById("artists", ids[0])
-	if err != nil {
-		return "Unknown Artist"
-	}
 
-	return artist.GetString("name")
+	return artistNameByID(app, ids[0])
 }

@@ -4,9 +4,11 @@ import { useTranslation } from 'react-i18next';
 import { useAlbumRatings } from '@/hooks/use-ratings';
 import { albumTypeLabelKey, distinctiveAlbumType } from '@/lib/album-type';
 import { getAlbumCoverUrl } from '@/lib/cover-url';
+import { httpOrigin } from '@/lib/http-origin';
 import { formatDuration } from '@/lib/utils';
 import type { Album, Artist, Track } from '@/shared';
 import { LibraryButton } from '../atoms/library-button';
+import { SourceLink } from '../atoms/source-link';
 import { PageHeader } from '../layout/page-header-block';
 import { PlayButton } from '../tracks/play-button';
 import { TrackTable } from '../tracks/track-table';
@@ -26,20 +28,10 @@ export function AlbumPage({ album, tracks, artists }: Props) {
   const coverUrl = getAlbumCoverUrl(album);
   const kind = distinctiveAlbumType(album);
   const totalDuration = tracks.reduce((sum, { duration }) => sum + duration, 0);
-  const origin = (() => {
-    const raw = tracks.find((t) => {
-      return t.origin;
-    })?.origin;
-    if (!raw) {
-      return null;
-    }
-
-    try {
-      const parsed = new URL(raw);
-      return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.toString() : null;
-    } catch {
-      return null;
-    }
+  const source = (() => {
+    const track = tracks.find((t) => t.origin);
+    const origin = httpOrigin(track?.origin);
+    return track && origin ? { origin, provider: track.source } : null;
   })();
 
   return (
@@ -79,17 +71,23 @@ export function AlbumPage({ album, tracks, artists }: Props) {
                 <span>·</span>
               </>
             )}
-            {album.year && (
+            {album.year ? (
               <>
                 <span>{album.year}</span>
                 <span>·</span>
               </>
-            )}
+            ) : null}
             <span>
               {tracks.length} {t('AlbumPage.tracks', { count: tracks.length })}
             </span>
             <span>·</span>
             <span>{formatDuration(totalDuration, 'long')}</span>
+            {source && (
+              <>
+                <span>·</span>
+                <SourceLink origin={source.origin} source={source.provider} />
+              </>
+            )}
           </>
         }
         actions={
@@ -98,7 +96,7 @@ export function AlbumPage({ album, tracks, artists }: Props) {
             <LibraryButton value={ratingOf(album.id)?.value} ready={ratingsReady} onLike={() => toggleLike(album.id)} onUndislike={() => toggleDislike(album.id)} />
           </>
         }
-        menu={<AlbumActionsMenu album={album} currentArtistId={artists[0]?.id} origin={origin ?? undefined} />}
+        menu={<AlbumActionsMenu album={album} />}
       />
 
       {tracks.length === 0 ? (

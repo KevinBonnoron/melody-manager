@@ -75,13 +75,30 @@ albumLoop:
 		}
 		// Inspect the entire legacy album before moving anything. Ambiguous
 		// ownership needs a person to resolve it, not a failed server start.
-		for _, track := range tracks {
-			if _, err := downloadedFileForMove(app, track, roots); errors.Is(err, errAmbiguousDownloadedFile) {
+		var vanished []*core.Record
+		folders := newPlaybackFolders(app, roots)
+		sources, err := downloadedFilesForMove(app, tracks, roots)
+		if err != nil {
+			return fmt.Errorf("split legacy album: checking the files of album %s: %w", old.Id, err)
+		}
+		for i, track := range tracks {
+			err := sources[i].err
+			if err == nil && sources[i].file.path != "" {
+				err = sharedKeyError(folders, track, old)
+			}
+			switch {
+			case errors.Is(err, errDownloadedFileMissing):
+				vanished = append(vanished, track)
+			case errors.Is(err, errAmbiguousDownloadedFile):
 				app.Logger().Warn("leaving ambiguous legacy album unsplit", "album", old.Id, "error", err)
 				continue albumLoop
-			} else if err != nil {
+			case err != nil:
 				return fmt.Errorf("split legacy album: checking track %s: %w", track.Id, err)
 			}
+		}
+		// A download that is gone is no download any more, so the tracks move as the streamed ones they are.
+		if _, err := setLocalPresence(app, vanished, false); err != nil {
+			return fmt.Errorf("split legacy album: marking the missing downloads of album %s: %w", old.Id, err)
 		}
 
 		for _, track := range tracks {
@@ -122,7 +139,7 @@ albumLoop:
 
 			if next.GetString("cover") == "" && meta.CoverArtURL != "" && failures < coverFetchFailures && coverCtx.Err() == nil {
 				fetch, cancel := context.WithTimeout(coverCtx, coverFetchTimeout)
-				setCoverFromURL(fetch, app, next, meta.CoverArtURL)
+				setImportCover(fetch, app, next, meta.CoverArtURL)
 				cancel()
 				if fresh, err := app.FindRecordById("albums", next.Id); err == nil && fresh.GetString("cover") != "" {
 					failures = 0

@@ -14,6 +14,7 @@ import { useNowPlaying } from '@/hooks/use-now-playing';
 import { config } from '@/lib/config';
 import { cn } from '@/lib/utils';
 import { TaskNotifications } from '../atoms/task-notifications';
+import { EditorHost } from '../editor/editor-host';
 import { AppSidebar } from './app-sidebar';
 import { BottomNav } from './bottom-nav';
 import { PageHeaderProvider, usePageHeaderValue } from './page-header';
@@ -45,7 +46,7 @@ export function AppLayout({ children }: AppLayoutProps) {
         <SidebarProvider>
           <PageHeaderProvider>
             <AppSidebar />
-            <SidebarInset className="px-3 md:px-4">
+            <SidebarInset className="min-w-0 px-3 md:px-4">
               <AppHeader />
               <div className={cn('flex-1 pt-3 md:pt-4', currentTrack || isRemote ? 'pb-36 md:pb-36' : 'pb-20 md:pb-8')}>{children}</div>
             </SidebarInset>
@@ -53,6 +54,7 @@ export function AppLayout({ children }: AppLayoutProps) {
             <MusicPlayer onExpand={() => setNowPlayingOpen(true)} />
             <GlobalSearchButton />
             <NowPlaying open={nowPlayingOpen} onClose={() => setNowPlayingOpen(false)} />
+            <EditorHost />
           </PageHeaderProvider>
         </SidebarProvider>
       </LibraryIndexProvider>

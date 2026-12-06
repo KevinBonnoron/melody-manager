@@ -220,15 +220,62 @@ marked present again if the walk finds them.
 
 Verify that what the library claims is still there.
 
-### `POST /api/albums/{id}/download` · `check` · `cover` · `resync`
+### `POST /api/albums/{id}/download` · `check` · `resync`
 
-Per-album operations: fetch the audio for a remote album, verify it, look the
-artwork up again, re-read it from the source.
+Per-album operations: fetch the audio for a remote album, verify it, re-read it
+from the source.
 
-### `PATCH /api/albums/{id}` · `PATCH /api/artists/{id}`
+### `GET /api/albums/{id}/artwork` · `GET /api/artists/{id}/artwork`
+
+Look artwork up for an album (by its name and first artist) or an artist, from
+the Cover Art Archive (through MusicBrainz), Deezer and, for artists, Wikimedia
+Commons (through MusicBrainz and Wikidata). Answers `{"candidates": [...]}`,
+best match first, except that the album's or artist's own artwork (a video's
+thumbnail, a channel's avatar), when it has any, comes before the catalogues'
+whatever the scores; each has `source`, `url`, `thumbUrl`, `title`, an optional
+`subtitle`, `width` and `height`, and a `score` from 0 to 100. A source that fails
+is left out. Administrators only.
+
+### `PUT /api/albums/{id}/cover` · `PUT /api/artists/{id}/cover` · `DELETE`
+
+Set the artwork from an uploaded file (`multipart/form-data`, field `cover`) or
+from a URL the server downloads (`{"url": "..."}`); only images up to 10 MB are
+accepted, and a failed download is an error. `DELETE` removes the artwork.
+Administrators only.
+
+### `POST /api/artwork/missing`
+
+Fill in missing artwork in the background. `{"albums": [...], "artists": [...]}`
+limits the run to those records. An empty body, or empty `albums` and `artists`
+lists, is a run over the whole library: a caller whose selection is empty must
+not send the request. Only
+records without artwork are looked at, and a candidate is applied only when it
+scores 90 or more. A record nothing was found for is marked (`artworkMissedAt`)
+and left out of whole-library runs for seven days; naming it retries it at once.
+A record is not marked when a lookup failed (a catalogue, a YouTube thumbnail or
+channel request that errored rather than answered no), so the next run tries it
+again. A cover set while the lookup ran is never overwritten by it.
+Returns a task of type `artwork` whose `count` is the artwork applied and
+`skipped` the records left without. New albums and artists found by a local scan
+get the same lookup. Administrators only.
+
+### `PATCH /api/albums` · `PATCH /api/artists/{id}`
 
 Edit the parts of an album or an artist that are not free for anyone to change
-through the collection API. An album takes `name`, `artist` and `type`.
+through the collection API. `PATCH /api/albums` takes `{"ids": [...], "set":
+{...}}` and edits every album given; only the keys present in `set` change:
+`name`, `artists` (the ordered credits, replaced exactly, the first being the album
+artist), `year` (a number, or `null` to clear) and `type`. Renaming an album moves
+its folder, under the local root and under each folder of the artists its
+downloaded tracks live in. Changing only its first artist moves the local folder
+to the new artist's folder; downloaded files stay where they are, under each
+track's own first artist. The `file://` origin of every local
+track in the album follows a move; if the new name and first artist belong to another album, the
+answer is `409` with `{"message", "code": "album_exists", "conflictId"}` and nothing
+changes. `PATCH /api/artists/{id}` takes `name` and `bio`; renaming onto the name of
+another artist answers `409` with `"code": "artist_exists"` and that artist as
+`conflictId`, and a rename moves the artist's folder under every root and rewrites
+the origins of its local tracks.
 
 An album's `type` is `single`, `ep`, `album` or `mix`. A video with no chapters
 and no source-listed album is imported as a release named after the track:
@@ -261,16 +308,26 @@ whole album is left unsplit, with its tracks, files and ratings still in place.
 The server logs the skipped album and completes the one-shot conversion rather
 than blocking startup or retrying the ambiguity on every restart.
 
-### `POST /api/tracks/move`
+### `PATCH /api/tracks`
 
-Put tracks in another album. The body is `{"trackIds": [...]}` and either
-`"albumId"` for an existing album or `"name"` for a new one, credited to the
-artist of the first track. A track downloaded to this server has its file moved
-to the new album's folder; the request is refused, and nothing changes, if a
-file is already there. An album left with no track is removed. Administrators
-only. Answers `{"albumId": "...", "removedAlbumIds": [...]}`; the latter lists
-source albums removed by this move so callers can leave a deleted album page.
-A new album name must not match an existing album by the same artist.
+Edit many tracks at once: `{"ids": [...], "set": {...}}`. Only the keys present
+in `set` change.
+
+| Key | Effect |
+|---|---|
+| `title` | A downloaded track's file is renamed after the title (keeping its number prefix), since it is found by title. A local track keeps its file name. |
+| `artists` | The ordered artist ids, not empty. A downloaded track's file moves to the new first artist's folder. |
+| `album` | `{"albumId": "..."}` for an existing album or `{"name": "..."}` for a new one, credited to `artists` of this edit, or else to the artists of the first track. Downloaded and local files move into the album's folder, and the `file://` origin of a local track follows. |
+| `trackNumber`, `discNumber`, `year` | A number, or `null` to clear. |
+| `genres` | Genre names; the ones that do not exist are created. `[]` clears them. |
+
+The request is refused, and nothing changes in the database or on disk, if any of
+it is invalid, if a file is already where a track would go, or if an album of
+that name by that artist already exists. An album left with no track is removed.
+Administrators only. Answers `{"success": true, "albumId": "...",
+"removedAlbumIds": [...]}`; `albumId` is there only when `album` was set, and
+`removedAlbumIds` lists the source albums removed so callers can leave a deleted
+album page.
 
 A downloaded file must be identified unambiguously: repeated on-disk titles
 or multiple matching files cause the move to be refused before changing album
@@ -292,6 +349,17 @@ inspect the reported paths before retrying the operation.
 Move every track of the album into the album named by `{"into": "..."}`, and
 remove it. Its likes carry over to the destination when the destination has none
 from the same person. Administrators only.
+
+### `POST /api/artists/{id}/merge`
+
+Make every credit of the artist, on albums and on tracks, a credit of the artist
+named by `{"into": "..."}`, and remove it. A credit list keeps its order, the
+destination taking the place of the earlier of the two and appearing once. Each
+folder of the artist, under every root, moves into the destination's folder
+(folders both have are merged; a file both have refuses the merge before
+anything moves), and the `file://` origin of every local track follows. The
+artist's likes and dislikes carry over where the destination has none from the
+same person. Administrators only.
 
 ## Playlists
 

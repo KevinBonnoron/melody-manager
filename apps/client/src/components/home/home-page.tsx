@@ -6,6 +6,7 @@ import { trackPlayCollection } from '@/collections/track-play.collection';
 import { AlbumCard } from '@/components/albums/album-card';
 import { ArtistCard } from '@/components/artists/artist-card';
 import { CardSkeletonGrid } from '@/components/atoms/card-skeleton';
+import { type SelectionKind, SelectionScope } from '@/components/editor/selection';
 import { EncoreBanner } from '@/components/encore/encore-banner';
 import { PlaylistCard } from '@/components/playlists/playlist-card';
 import { Button } from '@/components/ui/button';
@@ -45,10 +46,11 @@ export function HomePage() {
         isLoading={isLoadingArtists}
         gridClassName={`${CAROUSEL} [&>*]:w-[100px] md:grid-cols-[repeat(auto-fill,minmax(110px,1fr))] md:gap-4`}
         skeletonVariant="circular"
+        selectable="artist"
         renderItem={(artist) => <ArtistCard key={artist.id} artist={artist} />}
       />
 
-      <RecentSection<Album> title={t('HomePage.recentAlbums')} items={sortedAlbums} isLoading={isLoadingAlbums} gridClassName={`${CAROUSEL} [&>*]:w-[150px] md:grid-cols-[repeat(auto-fill,minmax(150px,1fr))]`} renderItem={(album) => <AlbumCard key={album.id} album={album} />} />
+      <RecentSection<Album> title={t('HomePage.recentAlbums')} items={sortedAlbums} isLoading={isLoadingAlbums} gridClassName={`${CAROUSEL} [&>*]:w-[150px] md:grid-cols-[repeat(auto-fill,minmax(150px,1fr))]`} selectable="album" renderItem={(album) => <AlbumCard key={album.id} album={album} />} />
     </div>
   );
 }
@@ -62,9 +64,10 @@ interface RecentSectionProps<T> {
   renderItem: (item: T) => React.ReactNode;
   gridClassName?: string;
   skeletonVariant?: 'default' | 'circular';
+  selectable?: SelectionKind;
 }
 
-function RecentSection<T>({ title, items, isLoading, renderItem, gridClassName, skeletonVariant }: RecentSectionProps<T>) {
+function RecentSection<T extends { id: string }>({ title, items, isLoading, renderItem, gridClassName, skeletonVariant, selectable }: RecentSectionProps<T>) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
   const [expanded, setExpanded] = useState(false);
@@ -74,6 +77,7 @@ function RecentSection<T>({ title, items, isLoading, renderItem, gridClassName, 
 
   const hasMore = !isMobile && items.length > RECENT_LIMIT;
   const displayItems = isMobile ? items.slice(0, MOBILE_LIMIT) : expanded ? items : items.slice(0, RECENT_LIMIT);
+  const grid = <div className={gridClassName ?? 'grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2 sm:gap-3'}>{displayItems.map(renderItem)}</div>;
   return (
     <section>
       <div className="flex items-center justify-between mb-4">
@@ -85,7 +89,15 @@ function RecentSection<T>({ title, items, isLoading, renderItem, gridClassName, 
           </Button>
         )}
       </div>
-      {isLoading ? <CardSkeletonGrid count={RECENT_LIMIT} gridClassName={gridClassName} variant={skeletonVariant} /> : <div className={gridClassName ?? 'grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2 sm:gap-3'}>{displayItems.map(renderItem)}</div>}
+      {isLoading ? (
+        <CardSkeletonGrid count={RECENT_LIMIT} gridClassName={gridClassName} variant={skeletonVariant} />
+      ) : selectable ? (
+        <SelectionScope kind={selectable} order={displayItems.map((item) => item.id)}>
+          {grid}
+        </SelectionScope>
+      ) : (
+        grid
+      )}
     </section>
   );
 }

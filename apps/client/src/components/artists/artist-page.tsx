@@ -14,6 +14,7 @@ import { useArtistTracks } from '@/hooks/use-tracks';
 import { getArtistCoverUrl } from '@/lib/cover-url';
 import { AlbumCard } from '../albums/album-card';
 import { LibraryButton } from '../atoms/library-button';
+import { SelectionScope } from '../editor/selection';
 import { PageHeader } from '../layout/page-header-block';
 import { Button } from '../ui/button';
 import { ArtistActionsMenu } from './artist-actions-menu';
@@ -89,25 +90,27 @@ export function ArtistPage({ artistId }: Props) {
                 <LibraryButton value={ratingOf(artist.id)?.value} ready={ratingsReady} onLike={() => toggleLike(artist.id)} onUndislike={() => toggleDislike(artist.id)} />
               </>
             }
-            menu={<ArtistActionsMenu artistId={artist.id} name={artist.name} onDelete={isAdmin ? () => setDeleteDialogOpen(true) : undefined} />}
+            menu={<ArtistActionsMenu artistId={artist.id} onDelete={isAdmin ? () => setDeleteDialogOpen(true) : undefined} />}
           />
 
-          {[
-            { key: 'albums', title: t('ArtistPage.albumsSectionTitle'), items: fullAlbums },
-            { key: 'singles', title: t('ArtistPage.singlesSectionTitle'), items: shortAlbums },
-          ].map(
-            ({ key, title, items }) =>
-              items.length > 0 && (
-                <div key={key} className="mb-8">
-                  <h2 className="text-2xl font-bold mb-4">{title}</h2>
-                  <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2 sm:gap-3">
-                    {items.map((album) => (
-                      <AlbumCard key={album.id} album={album} />
-                    ))}
+          <SelectionScope kind="album" order={[...fullAlbums, ...shortAlbums].map((album) => album.id)}>
+            {[
+              { key: 'albums', title: t('ArtistPage.albumsSectionTitle'), items: fullAlbums },
+              { key: 'singles', title: t('ArtistPage.singlesSectionTitle'), items: shortAlbums },
+            ].map(
+              ({ key, title, items }) =>
+                items.length > 0 && (
+                  <div key={key} className="mb-8">
+                    <h2 className="text-2xl font-bold mb-4">{title}</h2>
+                    <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2 sm:gap-3">
+                      {items.map((album) => (
+                        <AlbumCard key={album.id} album={album} />
+                      ))}
+                    </div>
                   </div>
-                </div>
-              ),
-          )}
+                ),
+            )}
+          </SelectionScope>
         </>
       ) : (
         <div className="flex flex-col items-center justify-center h-64 text-muted-foreground">
