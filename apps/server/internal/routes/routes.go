@@ -158,6 +158,7 @@ func Register(se *core.ServeEvent, deps *app.Deps) {
 	g.Bind(apis.RequireAuth())
 
 	registerPlayer(se, g, deps)
+	registerArtwork(g, deps)
 
 	g.DELETE("/sessions/current", signOutCurrentSession)
 	g.DELETE("/sessions/{id}", revokeAuthSession)
@@ -573,16 +574,6 @@ func Register(se *core.ServeEvent, deps *app.Deps) {
 			return e.InternalServerError("check album", err)
 		}
 		return e.JSON(http.StatusOK, result)
-	})
-
-	g.POST("/albums/{id}/cover", func(e *core.RequestEvent) error {
-		if !isAdmin(e) {
-			return e.ForbiddenError("admin only", nil)
-		}
-		if err := services.RefreshAlbumCover(e.Request.Context(), e.App, e.Request.PathValue("id")); err != nil {
-			return e.BadRequestError(err.Error(), err)
-		}
-		return e.JSON(http.StatusOK, map[string]any{"success": true})
 	})
 
 	g.POST("/albums/{id}/resync", func(e *core.RequestEvent) error {

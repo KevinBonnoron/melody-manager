@@ -15,6 +15,7 @@ import (
 )
 
 func TestLegacyCoverDeadlineDoesNotPreventCompletingTheSplit(t *testing.T) {
+	allowLocalArtwork(t)
 	f := newRegroupFixture(t)
 	albums, err := f.app.FindCollectionByNameOrId("albums")
 	if err != nil {

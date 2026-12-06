@@ -220,10 +220,44 @@ marked present again if the walk finds them.
 
 Verify that what the library claims is still there.
 
-### `POST /api/albums/{id}/download` · `check` · `cover` · `resync`
+### `POST /api/albums/{id}/download` · `check` · `resync`
 
-Per-album operations: fetch the audio for a remote album, verify it, look the
-artwork up again, re-read it from the source.
+Per-album operations: fetch the audio for a remote album, verify it, re-read it
+from the source.
+
+### `GET /api/albums/{id}/artwork` · `GET /api/artists/{id}/artwork`
+
+Look artwork up for an album (by its name and first artist) or an artist, from
+the Cover Art Archive (through MusicBrainz), Deezer and, for artists, Wikimedia
+Commons (through MusicBrainz and Wikidata). Answers `{"candidates": [...]}`,
+best match first, except that the album's or artist's own artwork (a video's
+thumbnail, a channel's avatar), when it has any, comes before the catalogues'
+whatever the scores; each has `source`, `url`, `thumbUrl`, `title`, an optional
+`subtitle`, `width` and `height`, and a `score` from 0 to 100. A source that fails
+is left out. Administrators only.
+
+### `PUT /api/albums/{id}/cover` · `PUT /api/artists/{id}/cover` · `DELETE`
+
+Set the artwork from an uploaded file (`multipart/form-data`, field `cover`) or
+from a URL the server downloads (`{"url": "..."}`); only images up to 10 MB are
+accepted, and a failed download is an error. `DELETE` removes the artwork.
+Administrators only.
+
+### `POST /api/artwork/missing`
+
+Fill in missing artwork in the background. `{"albums": [...], "artists": [...]}`
+limits the run to those records. An empty body, or empty `albums` and `artists`
+lists, is a run over the whole library: a caller whose selection is empty must
+not send the request. Only
+records without artwork are looked at, and a candidate is applied only when it
+scores 90 or more. A record nothing was found for is marked (`artworkMissedAt`)
+and left out of whole-library runs for seven days; naming it retries it at once.
+A record is not marked when a lookup failed (a catalogue, a YouTube thumbnail or
+channel request that errored rather than answered no), so the next run tries it
+again. A cover set while the lookup ran is never overwritten by it.
+Returns a task of type `artwork` whose `count` is the artwork applied and
+`skipped` the records left without. New albums and artists found by a local scan
+get the same lookup. Administrators only.
 
 ### `PATCH /api/albums/{id}` · `PATCH /api/artists/{id}`
 

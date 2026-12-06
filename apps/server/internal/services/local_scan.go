@@ -6,13 +6,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/dhowden/tag"
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/filesystem"
 
-	"github.com/KevinBonnoron/melody-manager/api/internal/covers"
 	"github.com/KevinBonnoron/melody-manager/api/internal/domain"
 	"github.com/KevinBonnoron/melody-manager/api/internal/ffmpeg"
 	"github.com/KevinBonnoron/melody-manager/api/internal/pbx"
@@ -109,9 +109,11 @@ func ScanLocal(ctx context.Context, app core.App) (ScanResult, error) {
 		return nil
 	})
 
+	albumList := make([]string, 0, len(albumIDs))
 	for id := range albumIDs {
-		resolveAlbumCover(ctx, app, id)
+		albumList = append(albumList, id)
 	}
+	fetchNewArtwork(ctx, app, albumList)
 
 	if err == nil {
 		err = firstErr
@@ -313,39 +315,35 @@ func downloadedDirs(app core.App) (map[string]bool, error) {
 	return dirs, nil
 }
 
-func resolveAlbumCover(ctx context.Context, app core.App, albumID string) {
-	album, err := app.FindRecordById("albums", albumID)
-	if err != nil || album.GetString("cover") != "" {
-		return
+func fetchNewArtwork(ctx context.Context, app core.App, albumIDs []string) {
+	seenArtists := map[string]bool{}
+	for _, id := range albumIDs {
+		if ctx.Err() != nil {
+			return
+		}
+		album, err := app.FindRecordById("albums", id)
+		if err != nil {
+			continue
+		}
+		if album.GetString("cover") == "" {
+			if _, err := autoAlbumArtwork(ctx, app, album); err != nil {
+				app.Logger().Debug("album artwork not set", "album", id, "error", err)
+			}
+		}
+		for _, artistID := range album.GetStringSlice("artists") {
+			if seenArtists[artistID] {
+				continue
+			}
+			seenArtists[artistID] = true
+			artist, err := app.FindRecordById("artists", artistID)
+			if err != nil || artist.GetString("cover") != "" || artworkMissedRecently(artist, time.Now()) {
+				continue
+			}
+			if _, err := autoArtistArtwork(ctx, app, artist); err != nil {
+				app.Logger().Debug("artist artwork not set", "artist", artistID, "error", err)
+			}
+		}
 	}
-	_ = applyAlbumCover(ctx, app, album)
-}
-
-// RefreshAlbumCover looks the artwork up again and replaces what is there.
-func RefreshAlbumCover(ctx context.Context, app core.App, albumID string) error {
-	album, err := app.FindRecordById("albums", albumID)
-	if err != nil {
-		return err
-	}
-	return applyAlbumCover(ctx, app, album)
-}
-
-func applyAlbumCover(ctx context.Context, app core.App, album *core.Record) error {
-	artistIDs := album.GetStringSlice("artists")
-	if len(artistIDs) == 0 {
-		return errors.New("the album has no artist to search a cover on")
-	}
-	artist, err := app.FindRecordById("artists", artistIDs[0])
-	if err != nil {
-		return err
-	}
-
-	u := covers.AlbumCover(ctx, album.GetString("name"), artist.GetString("name"))
-	if u == "" {
-		return errors.New("no cover found for this album")
-	}
-	setCoverFromURL(ctx, app, album, u)
-	return nil
 }
 
 // ImportLocalPath imports a single local audio file if it's not already in the library (used by
@@ -371,7 +369,7 @@ func ImportLocalPath(ctx context.Context, app core.App, path string) error {
 	if err != nil {
 		return err
 	}
-	resolveAlbumCover(ctx, app, albumID)
+	fetchNewArtwork(ctx, app, []string{albumID})
 	return nil
 }
 
