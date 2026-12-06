@@ -9,6 +9,7 @@ import { CardGrid } from '@/components/atoms/card-grid';
 import { EmptyTab } from '@/components/atoms/empty-tab';
 import { SectionTabs } from '@/components/atoms/section-tabs';
 import { SourceFilterBar } from '@/components/atoms/source-filter-bar';
+import { SelectionPageMenu } from '@/components/editor/select-menu-item';
 import { CreatePlaylistDialog } from '@/components/playlists/create-playlist-dialog';
 import { NewPlaylistCard } from '@/components/playlists/new-playlist-card';
 import { PlaylistCard } from '@/components/playlists/playlist-card';
@@ -78,12 +79,12 @@ export function LibraryPage() {
       <div className="mb-[18px]">
         <SourceFilterBar value={source ?? 'all'} onChange={(next) => navigate({ search: (prev: LibrarySearch) => ({ ...prev, source: next === 'all' ? undefined : next }) })} />
       </div>
-      <SectionTabs tabs={tabs} active={activeTab} onChange={(id) => navigate({ search: (prev: LibrarySearch) => ({ ...prev, tab: id === 'all' ? undefined : id }) })} />
+      <SectionTabs tabs={tabs} active={activeTab} onChange={(id) => navigate({ search: (prev: LibrarySearch) => ({ ...prev, tab: id === 'all' ? undefined : id }) })} trailing={activeTab === 'tracks' || activeTab === 'playlists' ? undefined : <SelectionPageMenu />} />
 
       <div className="space-y-10">
         {shows('artists') && artists.length > 0 && (
           <Section title={t('LibraryPage.artists')} count={artists.length} bare={!isAll} action={isAll && artists.length > PREVIEW_LIMIT ? <SeeAllButton onClick={() => navigate({ search: (prev: LibrarySearch) => ({ ...prev, tab: 'artists' }) })} /> : undefined}>
-            <CardGrid items={isAll ? artists.slice(0, PREVIEW_LIMIT) : artists} getKey={(artist) => artist.id} className={ARTIST_GRID} fallbackHeight={170}>
+            <CardGrid items={isAll ? artists.slice(0, PREVIEW_LIMIT) : artists} getKey={(artist) => artist.id} className={ARTIST_GRID} fallbackHeight={170} selectKind="artist">
               {(artist) => <ArtistCard artist={artist} albumIds={albumIds} />}
             </CardGrid>
           </Section>
@@ -96,7 +97,7 @@ export function LibraryPage() {
                 <AlbumTypeFilterBar value={effectiveKind} onChange={setKind} available={kinds} />
               </div>
             )}
-            <CardGrid items={isAll ? shownAlbums.slice(0, PREVIEW_LIMIT) : shownAlbums} getKey={(album) => album.id} className={CARD_GRID} fallbackHeight={246}>
+            <CardGrid items={isAll ? shownAlbums.slice(0, PREVIEW_LIMIT) : shownAlbums} getKey={(album) => album.id} className={CARD_GRID} fallbackHeight={246} selectKind="album">
               {(album) => <AlbumCard album={album} />}
             </CardGrid>
           </Section>

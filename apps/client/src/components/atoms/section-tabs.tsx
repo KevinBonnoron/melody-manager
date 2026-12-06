@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { type ReactNode, useEffect, useRef } from 'react';
 import { cn } from '@/lib/utils';
 
 export interface SectionTab<T extends string> {
@@ -11,9 +11,10 @@ interface Props<T extends string> {
   tabs: SectionTab<T>[];
   active: T;
   onChange: (id: T) => void;
+  trailing?: ReactNode;
 }
 
-export function SectionTabs<T extends string>({ tabs, active, onChange }: Props<T>) {
+export function SectionTabs<T extends string>({ tabs, active, onChange, trailing }: Props<T>) {
   const rowRef = useRef<HTMLDivElement>(null);
   const activeRef = useRef<HTMLButtonElement>(null);
 
@@ -42,22 +43,25 @@ export function SectionTabs<T extends string>({ tabs, active, onChange }: Props<
     // bar first, ends up below the screen. A scroll container would clip a
     // tab's underline drawn over a border, so the baseline is a shadow the
     // active tab paints over.
-    <div ref={rowRef} className="mb-3.5 flex gap-1 overflow-x-auto shadow-[inset_0_-1px_0_var(--color-border)] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-      {tabs.map((tab) => {
-        const isActive = tab.id === active;
-        return (
-          <button
-            key={tab.id}
-            ref={isActive ? activeRef : undefined}
-            type="button"
-            onClick={() => onChange(tab.id)}
-            className={cn('flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3.5 py-2.5 text-[13px] font-medium transition-colors', isActive ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground')}
-          >
-            {tab.label}
-            {tab.count !== undefined && <span className={cn('rounded-full px-1.5 py-0.5 text-[11px] font-semibold tabular-nums leading-none', isActive ? 'bg-primary/15 text-primary' : 'bg-muted text-muted-foreground')}>{tab.count}</span>}
-          </button>
-        );
-      })}
+    <div className="mb-3.5 flex items-center gap-2 shadow-[inset_0_-1px_0_var(--color-border)]">
+      <div ref={rowRef} className="flex min-w-0 flex-1 gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        {tabs.map((tab) => {
+          const isActive = tab.id === active;
+          return (
+            <button
+              key={tab.id}
+              ref={isActive ? activeRef : undefined}
+              type="button"
+              onClick={() => onChange(tab.id)}
+              className={cn('flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3.5 py-2.5 text-[13px] font-medium transition-colors', isActive ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground')}
+            >
+              {tab.label}
+              {tab.count !== undefined && <span className={cn('rounded-full px-1.5 py-0.5 text-[11px] font-semibold tabular-nums leading-none', isActive ? 'bg-primary/15 text-primary' : 'bg-muted text-muted-foreground')}>{tab.count}</span>}
+            </button>
+          );
+        })}
+      </div>
+      {trailing && <div className="shrink-0 pb-1">{trailing}</div>}
     </div>
   );
 }

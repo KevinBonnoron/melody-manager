@@ -24,7 +24,7 @@ interface LibraryIndex {
   playableAlbums: Album[];
   artistList: Artist[];
   trackList: Track[];
-  loading: { albums: boolean; artists: boolean; tracks: boolean };
+  loading: { albums: boolean; artists: boolean; genres: boolean; tracks: boolean };
 }
 
 const empty: LibraryIndex = {
@@ -35,14 +35,14 @@ const empty: LibraryIndex = {
   playableAlbums: [],
   artistList: [],
   trackList: [],
-  loading: { albums: true, artists: true, tracks: true },
+  loading: { albums: true, artists: true, genres: true, tracks: true },
 };
 const LibraryIndexContext = createContext<LibraryIndex>(empty);
 
 export function LibraryIndexProvider({ children }: { children: ReactNode }) {
   const { data: albums = [], isLoading: albumsLoading } = useLiveQuery({ query: (q) => q.from({ albums: albumCollection }) });
   const { data: artists = [], isLoading: artistsLoading } = useLiveQuery({ query: (q) => q.from({ artists: artistCollection }) });
-  const { data: genres = [] } = useLiveQuery({ query: (q) => q.from({ genres: genreCollection }) });
+  const { data: genres = [], isLoading: genresLoading } = useLiveQuery({ query: (q) => q.from({ genres: genreCollection }) });
   const { data: tracks = [], isLoading: tracksLoading } = useLiveQuery({ query: (q) => q.from({ tracks: trackCollection }) });
 
   const value = useMemo<LibraryIndex>(() => {
@@ -57,9 +57,9 @@ export function LibraryIndexProvider({ children }: { children: ReactNode }) {
       playableAlbums: albumList.filter((album) => played.has(album.id)),
       artistList: artists as unknown as Artist[],
       trackList,
-      loading: { albums: albumsLoading, artists: artistsLoading, tracks: tracksLoading },
+      loading: { albums: albumsLoading, artists: artistsLoading, genres: genresLoading, tracks: tracksLoading },
     };
-  }, [albums, artists, genres, tracks, albumsLoading, artistsLoading, tracksLoading]);
+  }, [albums, artists, genres, tracks, albumsLoading, artistsLoading, genresLoading, tracksLoading]);
 
   return createElement(LibraryIndexContext.Provider, { value }, children);
 }

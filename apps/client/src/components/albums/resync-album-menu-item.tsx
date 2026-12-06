@@ -4,7 +4,6 @@ import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { albumsClient } from '@/clients/albums.client';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
-import { useAlbumTracks } from '@/hooks/use-tracks';
 import type { Album } from '@/shared';
 
 interface Props {
@@ -13,9 +12,7 @@ interface Props {
 
 export function ResyncAlbumMenuItem({ album }: Props) {
   const { t } = useTranslation();
-  const { data: tracks = [] } = useAlbumTracks(album.id);
   const [isSyncing, setIsSyncing] = useState(false);
-  const hasChapters = tracks.some((track) => track.metadata?.startTime !== undefined);
   const handleResync = async () => {
     if (isSyncing) {
       return;
@@ -31,10 +28,6 @@ export function ResyncAlbumMenuItem({ album }: Props) {
       setIsSyncing(false);
     }
   };
-
-  if (!hasChapters) {
-    return null;
-  }
 
   return (
     <DropdownMenuItem onSelect={handleResync} disabled={isSyncing}>

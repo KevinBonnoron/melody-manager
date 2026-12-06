@@ -1,5 +1,5 @@
 import { useNavigate } from '@tanstack/react-router';
-import { ExternalLink, HeartOff, MoreVertical, Trash2 } from 'lucide-react';
+import { HeartOff, MoreVertical, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
@@ -16,10 +16,9 @@ import type { Playlist } from '@/shared';
 interface Props {
   playlist: Playlist;
   name: string;
-  origin?: string;
 }
 
-export function PlaylistActionsMenu({ playlist, name, origin }: Props) {
+export function PlaylistActionsMenu({ playlist, name }: Props) {
   const { t } = useTranslation();
   const menuFocus = useMenuFocus();
   const navigate = useNavigate();
@@ -45,6 +44,9 @@ export function PlaylistActionsMenu({ playlist, name, origin }: Props) {
     }
   };
 
+  if (!deletable || (disliked && !owned)) {
+    return null;
+  }
   return (
     <>
       <DropdownMenu>
@@ -54,24 +56,13 @@ export function PlaylistActionsMenu({ playlist, name, origin }: Props) {
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" {...menuFocus.contentProps}>
-          {deletable && (
-            <>
-              <DropdownMenuItem onSelect={() => toggleDislike(playlist.id)}>
-                <HeartOff className={disliked ? 'h-4 w-4 mr-2 text-destructive' : 'h-4 w-4 mr-2'} />
-                {disliked ? t('PlaylistPage.undislike') : t('PlaylistPage.dislike')}
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-            </>
-          )}
-          {origin && (
-            <DropdownMenuItem asChild>
-              <a href={origin} target="_blank" rel="noopener noreferrer">
-                <ExternalLink className="h-4 w-4 mr-2" />
-                {t('PlaylistPage.openExternal')}
-              </a>
+          {deletable && !disliked && (
+            <DropdownMenuItem onSelect={() => toggleDislike(playlist.id)}>
+              <HeartOff className="h-4 w-4 mr-2" />
+              {t('PlaylistPage.dislike')}
             </DropdownMenuItem>
           )}
-          {origin && deletable && owned && <DropdownMenuSeparator />}
+          {deletable && !disliked && owned && <DropdownMenuSeparator />}
           {deletable && owned && (
             <DropdownMenuItem onSelect={() => afterMenuCloses(() => setConfirmOpen(true))}>
               <Trash2 className="h-4 w-4 mr-2" />

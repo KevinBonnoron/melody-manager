@@ -11,6 +11,7 @@ import { ArtistCard } from '@/components/artists/artist-card';
 import { CardGrid } from '@/components/atoms/card-grid';
 import { EmptyTab } from '@/components/atoms/empty-tab';
 import { SectionTabs } from '@/components/atoms/section-tabs';
+import { SelectionPageMenu } from '@/components/editor/select-menu-item';
 import { usePageHeader } from '@/components/layout/page-header';
 import { ProviderConnectDialog } from '@/components/providers/provider-connect-dialog';
 import { getProviderInfoFromManifests } from '@/components/providers/provider-info';
@@ -85,12 +86,12 @@ export function SourcePage({ type }: Props) {
 
   return (
     <div>
-      <SectionTabs tabs={tabs} active={activeTab} onChange={(id) => navigate({ search: (prev: SourceSearch) => ({ ...prev, tab: id === 'all' ? undefined : id }) })} />
+      <SectionTabs tabs={tabs} active={activeTab} onChange={(id) => navigate({ search: (prev: SourceSearch) => ({ ...prev, tab: id === 'all' ? undefined : id }) })} trailing={activeTab === 'tracks' ? undefined : <SelectionPageMenu />} />
 
       <div className="space-y-8">
         {shows('artists') && artists.length > 0 && (
           <Section title={t('LibraryPage.artists')} count={artists.length} bare={!isAll} onSeeAll={isAll && artists.length > PREVIEW_LIMIT ? () => navigate({ search: (prev: SourceSearch) => ({ ...prev, tab: 'artists' }) }) : undefined}>
-            <CardGrid items={isAll ? artists.slice(0, PREVIEW_LIMIT) : artists} getKey={(artist) => artist.id} className="grid-cols-[repeat(auto-fill,minmax(110px,1fr))] gap-3 sm:gap-4" fallbackHeight={170}>
+            <CardGrid items={isAll ? artists.slice(0, PREVIEW_LIMIT) : artists} getKey={(artist) => artist.id} className="grid-cols-[repeat(auto-fill,minmax(110px,1fr))] gap-3 sm:gap-4" fallbackHeight={170} selectKind="artist">
               {(artist) => <ArtistCard artist={artist} albumIds={albumIds} />}
             </CardGrid>
           </Section>
@@ -98,7 +99,7 @@ export function SourcePage({ type }: Props) {
 
         {shows('albums') && albums.length > 0 && (
           <Section title={t('LibraryPage.albums')} count={albums.length} bare={!isAll} onSeeAll={isAll && albums.length > PREVIEW_LIMIT ? () => navigate({ search: (prev: SourceSearch) => ({ ...prev, tab: 'albums' }) }) : undefined}>
-            <CardGrid items={isAll ? albums.slice(0, PREVIEW_LIMIT) : albums} getKey={(album) => album.id} className="grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2 sm:gap-3" fallbackHeight={246}>
+            <CardGrid items={isAll ? albums.slice(0, PREVIEW_LIMIT) : albums} getKey={(album) => album.id} className="grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2 sm:gap-3" fallbackHeight={246} selectKind="album">
               {(album) => <AlbumCard album={album} />}
             </CardGrid>
           </Section>
