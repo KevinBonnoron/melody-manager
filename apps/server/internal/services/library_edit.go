@@ -1,0 +1,1395 @@
+package services
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"unicode/utf8"
+
+	"github.com/pocketbase/dbx"
+	"github.com/pocketbase/pocketbase/core"
+
+	"github.com/KevinBonnoron/melody-manager/api/internal/domain"
+)
+
+var ErrInvalidEdit = errors.New("invalid edit")
+
+var ErrNotFound = errors.New("record not found")
+
+type editError struct {
+	message string
+	kind    error
+	cause   error
+}
+
+func (e *editError) Error() string        { return e.message }
+func (e *editError) Is(target error) bool { return target == e.kind }
+func (e *editError) Unwrap() error        { return e.cause }
+
+func invalidf(format string, args ...any) error {
+	return &editError{message: fmt.Sprintf(format, args...), kind: ErrInvalidEdit}
+}
+
+func notFoundf(kind, id string) error {
+	return &editError{message: fmt.Sprintf("%s %s not found", kind, id), kind: ErrNotFound}
+}
+
+const (
+	ConflictArtistExists = "artist_exists"
+	ConflictAlbumExists  = "album_exists"
+)
+
+type ConflictError struct {
+	Code    string
+	ID      string
+	Message string
+}
+
+func (e *ConflictError) Error() string { return e.Message }
+
+type Nullable[T any] struct {
+	Set   bool
+	Value *T
+}
+
+func (n *Nullable[T]) UnmarshalJSON(data []byte) error {
+	n.Set = true
+	if string(data) == "null" {
+		n.Value = nil
+		return nil
+	}
+	var v T
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	n.Value = &v
+	return nil
+}
+
+func SetTo[T any](v T) Nullable[T] { return Nullable[T]{Set: true, Value: &v} }
+func Clear[T any]() Nullable[T]    { return Nullable[T]{Set: true} }
+
+type AlbumEdit struct {
+	Name    *string       `json:"name"`
+	Artists []string      `json:"artists"`
+	Year    Nullable[int] `json:"year"`
+	// "" hands the type back to the automatic classification.
+	Type *string `json:"type"`
+}
+
+// editMu serializes library edits: each plans disk moves from the current state.
+var editMu sync.Mutex
+
+// folderMoves counts the edits that moved folders, so what was learnt of the folders before them can be told to be stale.
+var folderMoves atomic.Uint64
+
+func commitEdit(app core.App, moves []move, change func(tx core.App) error) error {
+	moves = dedupeMoves(moves)
+	if err := checkDestinations(moves); err != nil {
+		return err
+	}
+	if err := checkLinks(moves); err != nil {
+		return err
+	}
+
+	if len(moves) > 0 {
+		defer folderMoves.Add(1)
+	}
+	defer holdMoves(moves)()
+	sources := resolvedSources(moves)
+	linked, err := linkedOrigins(app, moves)
+	if err != nil {
+		return err
+	}
+	if err := applyMoves(moves); err != nil {
+		pruneEmptyDirs(app, moves, false)
+		return err
+	}
+
+	if err := app.RunInTransaction(func(tx core.App) error {
+		// The origins go last: change saves tracks loaded before the moves, and that must not undo the rewrite.
+		if err := change(tx); err != nil {
+			return err
+		}
+		if err := rewriteOrigins(tx, moves, sources); err != nil {
+			return err
+		}
+		return applyOriginRewrites(tx, linked)
+	}); err != nil {
+		err = errors.Join(err, undoMoves(moves))
+		pruneEmptyDirs(app, moves, false)
+		return err
+	}
+
+	pruneEmptyDirs(app, moves, true)
+	return nil
+}
+
+func pruneEmptyDirs(app core.App, moves []move, fromSource bool) {
+	for _, m := range moves {
+		path := m.to
+		if fromSource {
+			path = m.from
+		}
+		if root := rootOf(app, path); root != "" {
+			pruneEmpty(filepath.Dir(path), root)
+		}
+	}
+}
+
+// The source is resolved before the move, while there is still a path to resolve.
+func resolvedSources(moves []move) []string {
+	resolved := make([]string, len(moves))
+	for i, m := range moves {
+		resolved[i] = physicalPath(m.from)
+	}
+
+	return resolved
+}
+
+func rewriteOrigins(app core.App, moves []move, resolved []string) error {
+	for i, m := range moves {
+		for _, spelled := range originSpellings(app, m, resolved[i]) {
+			if err := rewriteOrigin(app, spelled.from, spelled.to); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
+type originRewrite struct{ id, origin string }
+
+// A local track can reach a moved file through a symlink to the file or to its folder, kept outside the move; its origin follows the file.
+func linkedOrigins(app core.App, moves []move) ([]originRewrite, error) {
+	if len(moves) == 0 {
+		return nil, nil
+	}
+	var rows []struct {
+		ID     string `db:"id"`
+		Origin string `db:"origin"`
+	}
+	if err := app.DB().Select("id", "origin").From("tracks").Where(dbx.NewExp("origin LIKE 'file://%'")).All(&rows); err != nil {
+		return nil, err
+	}
+
+	type source struct {
+		from      string
+		spellings []spelling
+	}
+	sources := make([]source, len(moves))
+	for i, m := range moves {
+		from := physicalPath(m.from)
+		sources[i] = source{from: from, spellings: originSpellings(app, m, from)}
+	}
+
+	folders := map[string]string{}
+	var rewrites []originRewrite
+	for _, row := range rows {
+		origin := absPath(strings.TrimPrefix(row.Origin, "file://"))
+		folder, ok := folders[filepath.Dir(origin)]
+		if !ok {
+			folder = physicalPath(filepath.Dir(origin))
+			folders[filepath.Dir(origin)] = folder
+		}
+		target := filepath.Join(folder, filepath.Base(origin))
+		if isLink(origin) {
+			target = physicalPath(origin)
+		}
+		for i, s := range sources {
+			if !pathUnder(s.from, target) || slices.ContainsFunc(s.spellings, func(x spelling) bool { return pathUnder(x.from, origin) }) {
+				continue
+			}
+			if rel, err := filepath.Rel(s.from, target); err == nil {
+				rewrites = append(rewrites, originRewrite{id: row.ID, origin: "file://" + filepath.Join(canonicalTo(app, absPath(moves[i].to)), rel)})
+			}
+			break
+		}
+	}
+
+	return rewrites, nil
+}
+
+func applyOriginRewrites(app core.App, rewrites []originRewrite) error {
+	for _, r := range rewrites {
+		track, err := app.FindRecordById("tracks", r.id)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		track.Set("origin", r.origin)
+		if err := app.Save(track); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func rewriteOrigin(app core.App, fromPath, toPath string) error {
+	from := "file://" + fromPath
+	prefix := from + string(filepath.Separator)
+
+	var tracks []*core.Record
+	err := app.RecordQuery("tracks").
+		AndWhere(dbx.NewExp("origin = {:exact} OR substr(origin, 1, {:n}) = {:prefix}", dbx.Params{
+			"exact":  from,
+			"n":      utf8.RuneCountInString(prefix),
+			"prefix": prefix,
+		})).
+		All(&tracks)
+	if err != nil {
+		return err
+	}
+
+	for _, track := range tracks {
+		track.Set("origin", "file://"+toPath+strings.TrimPrefix(track.GetString("origin"), from))
+		if err := app.Save(track); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+type spelling struct{ from, to string }
+
+// Origins are stored under the configured root or through a symlink while lookups resolve them, so every spelling is rewritten.
+func originSpellings(app core.App, m move, resolvedFrom string) []spelling {
+	to := canonicalTo(app, absPath(m.to))
+	var spellings []spelling
+	add := func(s spelling) {
+		if !slices.Contains(spellings, s) {
+			spellings = append(spellings, s)
+		}
+	}
+	sources := []string{absPath(m.from), resolvedFrom}
+	for _, from := range sources {
+		if from == "" {
+			continue
+		}
+		add(spelling{from: from, to: to})
+		for _, root := range localRoots(app) {
+			known := rootSpellings(root)
+			for _, spelled := range known {
+				fromRel, fromErr := filepath.Rel(spelled, from)
+				toRel, toErr := filepath.Rel(spelled, to)
+				if fromErr != nil || toErr != nil || !pathUnder(spelled, from) || !pathUnder(spelled, to) {
+					continue
+				}
+				for _, other := range known {
+					add(spelling{from: filepath.Join(other, fromRel), to: filepath.Join(other, toRel)})
+				}
+			}
+		}
+	}
+
+	return spellings
+}
+
+func canonicalTo(app core.App, to string) string {
+	for _, root := range localRoots(app) {
+		for _, known := range rootSpellings(root) {
+			if !pathUnder(known, to) {
+				continue
+			}
+			rel, err := filepath.Rel(known, to)
+			if err != nil {
+				return to
+			}
+			return filepath.Join(known, canonicalRel(known, to, rel))
+		}
+	}
+	return to
+}
+
+func canonicalRel(root, path, rel string) string {
+	resolvedRoot, resolved := physicalPath(root), physicalPath(path)
+	if !pathUnder(resolvedRoot, resolved) {
+		return rel
+	}
+	if inner, err := filepath.Rel(resolvedRoot, resolved); err == nil {
+		return inner
+	}
+	return rel
+}
+
+func dedupeMoves(moves []move) []move {
+	seen := make(map[string]bool, len(moves))
+	out := make([]move, 0, len(moves))
+	for _, m := range moves {
+		key := physicalPath(m.from)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, m)
+	}
+
+	return out
+}
+
+// Moves are deduplicated by physical source, so a source wanted in two places has to be refused first.
+func checkSplitMoves(moves []move) error {
+	to := make(map[string]string, len(moves))
+	for _, m := range moves {
+		from, dst := physicalPath(m.from), physicalPath(m.to)
+		if other, ok := to[from]; ok && other != dst {
+			return invalidf("the folder %s would have to move to both %s and %s", m.from, other, dst)
+		}
+		to[from] = dst
+	}
+
+	return nil
+}
+
+// A link keeps its text, so once the files have landed elsewhere it must still lead to the same file, or to that file's new place.
+func checkLinks(moves []move) error {
+	type relocation struct{ from, to string }
+	var plan []relocation
+	for _, m := range moves {
+		if m.from != m.to && !isLink(m.from) {
+			plan = append(plan, relocation{physicalPath(m.from), physicalPath(m.to)})
+		}
+	}
+	moved := func(p string) string {
+		for _, r := range plan {
+			if pathUnder(r.from, p) {
+				rel, _ := filepath.Rel(r.from, p)
+				return filepath.Join(r.to, rel)
+			}
+		}
+		return p
+	}
+
+	for _, m := range moves {
+		if m.from == m.to {
+			continue
+		}
+		src := filepath.Join(physicalPath(filepath.Dir(m.from)), filepath.Base(m.from))
+		err := filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.Type()&fs.ModeSymlink == 0 {
+				return nil
+			}
+			target, err := os.Readlink(path)
+			if err != nil {
+				return nil
+			}
+			rel, err := filepath.Rel(src, path)
+			if err != nil {
+				return nil
+			}
+			// An absolute link keeps its text, so no step of it, followed as written, may lead into a place that moves.
+			if filepath.IsAbs(target) {
+				step := ""
+				for _, name := range strings.Split(target, string(filepath.Separator)) {
+					if name == "" {
+						continue
+					}
+					step += string(filepath.Separator) + name
+					if reached := physicalPath(step); moved(reached) != reached {
+						return invalidf("the link %s leads through %s, which is moving to %s while the link keeps its text", path, reached, moved(reached))
+					}
+				}
+				return nil
+			}
+			// The text is followed link by link, so a `..` after a link applies to where that link leads.
+			before := physicalPath(filepath.Dir(path) + string(filepath.Separator) + target)
+			after := physicalPath(filepath.Dir(filepath.Join(m.to, rel)) + string(filepath.Separator) + target)
+			if want := moved(before); after != want {
+				return invalidf("the link %s would stop leading to %s once its folder moved to %s", path, want, m.to)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func escapesRoot(album *core.Record, root string, m move) error {
+	if m.from != m.to && isDir(m.from) && !(resolvesWithin(root, m.from) && resolvesWithin(root, m.to)) {
+		return invalidf("the folder of album %s would cross the library boundary: %s to %s", album.Id, m.from, m.to)
+	}
+
+	return nil
+}
+
+func renamedPlayback(app core.App, roots []string, album *core.Record, newDir string) ([]projection, []playbackEntry, error) {
+	tracks, err := app.FindRecordsByFilter("tracks", "album = {:a}", "", 0, 0, dbx.Params{"a": album.Id})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var projections []projection
+	var entries []playbackEntry
+	for _, track := range tracks {
+		if isLocalTrack(track) {
+			continue
+		}
+		found, _ := lookupLocalFile(app, track, roots, nil, false)
+		artist, title := artistName(app, track, album), track.GetString("title")
+		projections = append(projections, projection{track: track, artist: artist, dir: newDir, title: title, own: found})
+		entries = append(entries, playbackEntry{ref: track.Id, keys: trackKeys(roots, artist, newDir, title), changed: true, file: found != ""})
+	}
+
+	return projections, entries, nil
+}
+
+func loadRecords(app core.App, collection string, ids []string) ([]*core.Record, error) {
+	if len(ids) == 0 {
+		return nil, invalidf("nothing to edit")
+	}
+
+	seen := make(map[string]bool, len(ids))
+	records := make([]*core.Record, 0, len(ids))
+	for _, id := range ids {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		record, err := app.FindRecordById(collection, id)
+		if err != nil {
+			return nil, notFoundf(strings.TrimSuffix(collection, "s"), id)
+		}
+		records = append(records, record)
+	}
+
+	return records, nil
+}
+
+func checkArtists(app core.App, ids []string) ([]string, error) {
+	if len(ids) == 0 {
+		return nil, invalidf("at least one artist is required")
+	}
+
+	seen := make(map[string]bool, len(ids))
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if _, err := app.FindRecordById("artists", id); err != nil {
+			return nil, notFoundf("artist", id)
+		}
+		out = append(out, id)
+	}
+
+	return out, nil
+}
+
+func checkAlbumType(kind string) error {
+	switch kind {
+	case "", domain.AlbumSingle, domain.AlbumEP, domain.AlbumFull, domain.AlbumMix:
+		return nil
+	}
+	return invalidf("unknown album type %q", kind)
+}
+
+func checkCount(n Nullable[int], what string) error {
+	if n.Value != nil && *n.Value < 0 {
+		return invalidf("%s cannot be negative", what)
+	}
+	return nil
+}
+
+func firstOf(ids []string) string {
+	if len(ids) == 0 {
+		return ""
+	}
+	return ids[0]
+}
+
+func setAlbumType(album *core.Record, kind string) {
+	if kind == "" {
+		album.Set("typeLocked", false)
+		return
+	}
+	album.Set("type", kind)
+	album.Set("typeLocked", true)
+}
+
+func EditAlbums(app core.App, ids []string, edit AlbumEdit) error {
+	editMu.Lock()
+	defer editMu.Unlock()
+
+	albums, err := loadRecords(app, "albums", ids)
+	if err != nil {
+		return err
+	}
+	if edit.Name != nil {
+		name := strings.TrimSpace(*edit.Name)
+		if name == "" {
+			return invalidf("the name cannot be empty")
+		}
+		edit.Name = &name
+	}
+	if edit.Artists != nil {
+		if edit.Artists, err = checkArtists(app, edit.Artists); err != nil {
+			return err
+		}
+	}
+	if edit.Type != nil {
+		if err := checkAlbumType(*edit.Type); err != nil {
+			return err
+		}
+	}
+	if err := checkCount(edit.Year, "the year"); err != nil {
+		return err
+	}
+
+	type final struct {
+		album     *core.Record
+		name      string
+		artist    string
+		oldArtist string
+		changed   bool
+	}
+	finals := make([]final, len(albums))
+	inEdit := make(map[string]bool, len(albums))
+	for i, album := range albums {
+		f := final{album: album, name: album.GetString("name"), artist: firstOf(album.GetStringSlice("artists"))}
+		f.oldArtist = f.artist
+		if edit.Name != nil {
+			f.name = *edit.Name
+		}
+		if edit.Artists != nil {
+			f.artist = edit.Artists[0]
+		}
+		f.changed = f.name != album.GetString("name") || f.artist != f.oldArtist
+		finals[i] = f
+		inEdit[album.Id] = true
+	}
+
+	type identity struct{ name, artist string }
+	groups := map[identity][]*core.Record{}
+	var order []identity
+	changed := map[string]bool{}
+	for _, f := range finals {
+		id := identity{f.name, f.artist}
+		if _, seen := groups[id]; !seen {
+			order = append(order, id)
+		}
+		groups[id] = append(groups[id], f.album)
+		changed[f.album.Id] = f.changed
+	}
+	for _, id := range order {
+		group := groups[id]
+		if !slices.ContainsFunc(group, func(a *core.Record) bool { return changed[a.Id] }) {
+			continue
+		}
+		clashes, err := app.FindRecordsByFilter("albums", "name = {:n} && artists ~ {:a}", "", 0, 0, dbx.Params{"n": id.name, "a": id.artist})
+		if err != nil {
+			return err
+		}
+		var held *core.Record
+		for _, other := range clashes {
+			if !inEdit[other.Id] && firstOf(other.GetStringSlice("artists")) == id.artist {
+				held = other
+				break
+			}
+		}
+		if held != nil || len(group) > 1 {
+			return albumConflict(identityOwner(held, group, changed), id.name)
+		}
+	}
+
+	roots := localRoots(app)
+	folders := newPlaybackFolders(app, roots)
+	localRoot := localProviderRoot(app)
+	var moves []move
+	var entries []playbackEntry
+	var projections []projection
+	for _, f := range finals {
+		if !f.changed {
+			continue
+		}
+		oldDir, newDir := AlbumDirectoryName(f.album), albumDirectoryName(f.album, f.name)
+
+		own, err := ownedDownloads(folders, f.album)
+		if err != nil {
+			return err
+		}
+		oldArtist := albumArtistName(app, f.album)
+		if localRoot != "" {
+			m := dirMove(localRoot, oldArtist, oldDir, artistNameByID(app, f.artist), newDir)
+			if err := escapesRoot(f.album, localRoot, m); err != nil {
+				return err
+			}
+			if newDir == oldDir {
+				if err := checkCreditedDownloads(folders, f.album, m); err != nil {
+					return err
+				}
+			}
+			incoming, err := incomingEntries(localRoot, m, own)
+			if err != nil {
+				return err
+			}
+			entries = append(entries, incoming...)
+			moves = append(moves, m)
+		}
+
+		// Downloads are looked for under their track's credit, which an album edit leaves alone: only a rename moves them.
+		if f.name != f.album.GetString("name") {
+			if newDir != oldDir {
+				renamed, moved, err := renamedPlayback(app, roots, f.album, newDir)
+				if err != nil {
+					return err
+				}
+				projections = append(projections, renamed...)
+				entries = append(entries, moved...)
+			}
+			names, err := downloadedArtistNames(folders, f.album)
+			if err != nil {
+				return err
+			}
+			owned := slices.Contains(names, oldArtist)
+			if !owned {
+				names = append(names, oldArtist)
+			}
+			for _, root := range roots {
+				for _, name := range names {
+					m := dirMove(root, name, oldDir, name, newDir)
+					if err := escapesRoot(f.album, root, m); err != nil {
+						return err
+					}
+					if isDir(m.from) {
+						if sharer, err := downloadFolderSharer(folders, f.album, m.from, inEdit); err != nil {
+							return err
+						} else if sharer != "" {
+							return invalidf("the downloads of album %s share a folder with album %s, which a rename would move too", f.album.Id, sharer)
+						}
+					}
+					// With no download credited to the album artist, the local move already carries that folder.
+					if !owned && name == oldArtist && slices.ContainsFunc(moves, func(x move) bool { return x.from == m.from }) {
+						continue
+					}
+					incoming, err := incomingEntries(root, m, own)
+					if err != nil {
+						return err
+					}
+					entries = append(entries, incoming...)
+					moves = append(moves, m)
+				}
+			}
+		}
+	}
+	moves = planned(moves)
+	if err := checkSplitMoves(moves); err != nil {
+		return err
+	}
+	if err := checkForeignFiles(roots, projections, moves); err != nil {
+		return err
+	}
+	if err := checkPlaybackKeys(folders, entries); err != nil {
+		return err
+	}
+
+	return commitEdit(app, moves, func(tx core.App) error {
+		for _, f := range finals {
+			album := f.album
+			if edit.Name != nil {
+				album.Set("name", f.name)
+			}
+			if edit.Artists != nil {
+				album.Set("artists", edit.Artists)
+			}
+			if edit.Year.Set {
+				if edit.Year.Value == nil {
+					album.Set("year", 0)
+				} else {
+					album.Set("year", *edit.Year.Value)
+				}
+			}
+			if edit.Type != nil {
+				setAlbumType(album, *edit.Type)
+			}
+			if err := tx.Save(album); err != nil {
+				return err
+			}
+			if edit.Type != nil && *edit.Type == "" {
+				if err := RefreshAlbumType(tx, album.Id); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
+func albumConflict(id, name string) error {
+	return &ConflictError{Code: ConflictAlbumExists, ID: id, Message: fmt.Sprintf("an album named %q by that artist already exists", name)}
+}
+
+// Whoever already holds an identity owns it: an album outside the edit, then one the edit leaves as it is, then the lowest id.
+func identityOwner(held *core.Record, group []*core.Record, changed map[string]bool) string {
+	if held != nil {
+		return held.Id
+	}
+	owner := ""
+	for _, album := range group {
+		if !changed[album.Id] && (owner == "" || album.Id < owner) {
+			owner = album.Id
+		}
+	}
+	if owner != "" {
+		return owner
+	}
+	return slices.MinFunc(group, func(a, b *core.Record) int { return strings.Compare(a.Id, b.Id) }).Id
+}
+
+// Downloads are looked for under their own credit, so an artist-only edit must not carry them along with the album folder.
+func checkCreditedDownloads(folders *playbackFolders, album *core.Record, m move) error {
+	if m.from == m.to || !isDir(m.from) {
+		return nil
+	}
+	folder := physicalPath(m.from)
+	albums, err := folders.albumsAt([]playKey{{dir: folder}})
+	if err != nil {
+		return err
+	}
+	for _, other := range albums {
+		tracks, err := folders.app.FindRecordsByFilter("tracks", "album = {:a}", "", 0, 0, dbx.Params{"a": other.Id})
+		if err != nil {
+			return err
+		}
+		for _, track := range tracks {
+			if isLocalTrack(track) {
+				continue
+			}
+			if found, _ := lookupLocalFile(folders.app, track, folders.roots, nil, false); found != "" && pathUnder(folder, found) {
+				return invalidf("the folder of album %s holds the download of track %s, which an artist change would move out of its credit's folder", album.Id, track.Id)
+			}
+		}
+	}
+
+	return nil
+}
+
+// Another artist's downloads are found by this folder name, so moving the folder would leave them unfindable.
+func checkSharedSourceFolder(folders *playbackFolders, from *core.Record) error {
+	dir := sanitizeFilename(from.GetString("name"))
+	artists, err := folders.artistsAt(dir)
+	if err != nil {
+		return err
+	}
+	others := map[string]bool{}
+	var credits []string
+	params := dbx.Params{}
+	for _, artist := range artists {
+		if artist.Id == from.Id {
+			continue
+		}
+		param := fmt.Sprintf("a%d", len(credits))
+		others[artist.Id] = true
+		credits = append(credits, "artists ~ {:"+param+"}")
+		params[param] = artist.Id
+	}
+	if len(credits) == 0 {
+		return nil
+	}
+	tracks, err := folders.app.FindRecordsByFilter("tracks", strings.Join(credits, " || "), "", 0, 0, params)
+	if err != nil {
+		return err
+	}
+
+	var inside []string
+	for _, root := range folders.roots {
+		inside = append(inside, physicalPath(filepath.Join(root, dir)))
+	}
+	for _, track := range tracks {
+		if isLocalTrack(track) || !others[firstOf(track.GetStringSlice("artists"))] {
+			continue
+		}
+		found, _ := lookupLocalFile(folders.app, track, folders.roots, nil, false)
+		if found != "" && slices.ContainsFunc(inside, func(folder string) bool { return pathUnder(folder, found) }) {
+			return invalidf("the folder %s also holds the download of track %s by another artist, which moving the folder would carry along", dir, track.Id)
+		}
+	}
+
+	return nil
+}
+
+func downloadFolderSharer(folders *playbackFolders, album *core.Record, from string, inEdit map[string]bool) (string, error) {
+	folder := physicalPath(from)
+	others, err := folders.albumsAt([]playKey{{dir: folder}})
+	if err != nil {
+		return "", err
+	}
+	for _, other := range others {
+		if other.Id == album.Id || inEdit[other.Id] {
+			continue
+		}
+		names, err := downloadedArtistNames(folders, other)
+		if err != nil {
+			return "", err
+		}
+		for _, name := range names {
+			if slices.ContainsFunc(trackKeys(folders.roots, name, AlbumDirectoryName(other), ""), func(key playKey) bool { return key.dir == folder }) {
+				return other.Id, nil
+			}
+		}
+	}
+	return "", nil
+}
+
+func downloadedArtistNames(folders *playbackFolders, album *core.Record) ([]string, error) {
+	tracks, err := folders.app.FindRecordsByFilter("tracks", "album = {:a}", "", 0, 0, dbx.Params{"a": album.Id})
+	if err != nil {
+		return nil, err
+	}
+
+	seen := map[string]bool{}
+	var names []string
+	for _, track := range tracks {
+		if isLocalTrack(track) {
+			continue
+		}
+		// A streamed track credited to an artist leaves nothing in that artist's folder to carry.
+		if found, _ := lookupLocalFile(folders.app, track, folders.roots, nil, false); found == "" {
+			continue
+		}
+		name := artistName(folders.app, track, album)
+		if !seen[name] {
+			seen[name] = true
+			names = append(names, name)
+		}
+	}
+
+	return names, nil
+}
+
+func ownedDownloads(folders *playbackFolders, album *core.Record) (map[string]bool, error) {
+	tracks, err := folders.app.FindRecordsByFilter("tracks", "album = {:a}", "", 0, 0, dbx.Params{"a": album.Id})
+	if err != nil {
+		return nil, err
+	}
+
+	owned := map[string]bool{}
+	for _, track := range tracks {
+		if found, _ := lookupLocalFile(folders.app, track, folders.roots, nil, false); found != "" && !isLocalTrack(track) {
+			owned[found] = true
+		}
+	}
+
+	return owned, nil
+}
+
+// A playable file a move carries into an album folder can become a remote track's recording; owned files are re-keyed by the edit.
+func incomingEntries(root string, m move, owned map[string]bool) ([]playbackEntry, error) {
+	if m.from == m.to || !exists(m.from) {
+		return nil, nil
+	}
+
+	src := filepath.Join(physicalPath(filepath.Dir(m.from)), filepath.Base(m.from))
+	var entries []playbackEntry
+	err := filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		file, ok := asPlayable(d.Name())
+		if d.IsDir() || !ok || owned[physicalPath(path)] {
+			return nil
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		albumDir := filepath.Dir(filepath.Join(m.to, rel))
+		if inRoot, err := filepath.Rel(root, albumDir); err == nil && !strings.HasPrefix(inRoot, "..") && strings.Count(inRoot, string(filepath.Separator)) == 1 {
+			entries = append(entries, playbackEntry{ref: path, keys: []playKey{file.key(albumDir)}, changed: true, file: true, incoming: true})
+		}
+		return nil
+	})
+
+	return entries, err
+}
+
+func isLocalTrack(track *core.Record) bool {
+	return strings.HasPrefix(track.GetString("origin"), "file://")
+}
+
+func EditArtist(app core.App, id string, name, bio *string) error {
+	editMu.Lock()
+	defer editMu.Unlock()
+
+	artist, err := app.FindRecordById("artists", id)
+	if err != nil {
+		return notFoundf("artist", id)
+	}
+
+	var moves []move
+	rename := ""
+	if name != nil {
+		rename = strings.TrimSpace(*name)
+		if rename == "" {
+			return invalidf("the name cannot be empty")
+		}
+		if oldName := artist.GetString("name"); rename != oldName {
+			clash, err := app.FindRecordsByFilter("artists", "name = {:n} && id != {:id}", "", 1, 0, dbx.Params{"n": rename, "id": id})
+			if err != nil {
+				return err
+			}
+			if len(clash) > 0 {
+				return &ConflictError{Code: ConflictArtistExists, ID: clash[0].Id, Message: fmt.Sprintf("an artist named %q already exists", rename)}
+			}
+			if moves, err = artistRenameMoves(app, artist, rename); err != nil {
+				return err
+			}
+		} else {
+			rename = ""
+		}
+	}
+	if rename == "" && bio == nil {
+		return nil
+	}
+
+	return commitEdit(app, moves, func(tx core.App) error {
+		if rename != "" {
+			artist.Set("name", rename)
+		}
+		if bio != nil {
+			artist.Set("bio", strings.TrimSpace(*bio))
+		}
+		return tx.Save(artist)
+	})
+}
+
+func artistRenameMoves(app core.App, artist *core.Record, rename string) ([]move, error) {
+	oldName := artist.GetString("name")
+	roots := localRoots(app)
+	folders := newPlaybackFolders(app, roots)
+	projections, entries, owned, err := renamedArtistTracks(folders, artist, rename)
+	if err != nil {
+		return nil, err
+	}
+
+	var moves []move
+	for _, root := range roots {
+		m := move{from: filepath.Join(root, sanitizeFilename(oldName)), to: filepath.Join(root, sanitizeFilename(rename))}
+		incoming, err := incomingEntries(root, m, owned)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, incoming...)
+		moves = append(moves, m)
+	}
+	moves = planned(moves)
+	if len(moves) > 0 {
+		if err := checkSharedSourceFolder(folders, artist); err != nil {
+			return nil, err
+		}
+	}
+	// The tracks play from the new name even when no folder moves, so their new keys are checked either way.
+	if sanitizeFilename(oldName) != sanitizeFilename(rename) {
+		if err := checkForeignFiles(roots, projections, moves); err != nil {
+			return nil, err
+		}
+		if err := checkPlaybackKeys(folders, entries); err != nil {
+			return nil, err
+		}
+	}
+
+	return moves, nil
+}
+
+func renamedArtistTracks(folders *playbackFolders, artist *core.Record, rename string) ([]projection, []playbackEntry, map[string]bool, error) {
+	tracks, err := folders.app.FindRecordsByFilter("tracks", "artists ~ {:a}", "", 0, 0, dbx.Params{"a": artist.Id})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	var projections []projection
+	var entries []playbackEntry
+	owned := map[string]bool{}
+	for _, track := range tracks {
+		if isLocalTrack(track) || firstOf(track.GetStringSlice("artists")) != artist.Id {
+			continue
+		}
+		album, err := folders.app.FindRecordById("albums", track.GetString("album"))
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		found, _ := lookupLocalFile(folders.app, track, folders.roots, nil, false)
+		if found != "" {
+			owned[found] = true
+		}
+		dir, title := AlbumDirectoryName(album), track.GetString("title")
+		projections = append(projections, projection{track: track, artist: rename, dir: dir, title: title, own: found})
+		entries = append(entries, playbackEntry{ref: track.Id, keys: trackKeys(folders.roots, rename, dir, title), changed: true, file: found != ""})
+	}
+
+	return projections, entries, owned, nil
+}
+
+func MergeArtists(app core.App, fromID, intoID string) error {
+	editMu.Lock()
+	defer editMu.Unlock()
+
+	if fromID == intoID {
+		return invalidf("an artist cannot be merged into itself")
+	}
+	from, err := app.FindRecordById("artists", fromID)
+	if err != nil {
+		return notFoundf("artist", fromID)
+	}
+	into, err := app.FindRecordById("artists", intoID)
+	if err != nil {
+		return notFoundf("artist", intoID)
+	}
+
+	params := dbx.Params{"a": fromID}
+	albums, err := app.FindRecordsByFilter("albums", "artists ~ {:a}", "", 0, 0, params)
+	if err != nil {
+		return err
+	}
+	tracks, err := app.FindRecordsByFilter("tracks", "artists ~ {:a}", "", 0, 0, params)
+	if err != nil {
+		return err
+	}
+	merged, err := albumsMergedAway(app, albums, fromID, intoID)
+	if err != nil {
+		return err
+	}
+	// The downloads of an album that joins another are found under the survivor's directory, so they move there.
+	renames := map[string]string{}
+	for _, album := range albums {
+		if survivor, joins := merged[album.Id]; joins && AlbumDirectoryName(album) != AlbumDirectoryName(survivor) {
+			renames[AlbumDirectoryName(album)] = AlbumDirectoryName(survivor)
+		}
+	}
+
+	var moves []move
+	var entries []playbackEntry
+	roots := localRoots(app)
+	folders := newPlaybackFolders(app, roots)
+	fromDir, intoDir := sanitizeFilename(from.GetString("name")), sanitizeFilename(into.GetString("name"))
+	if fromDir != intoDir {
+		for _, root := range roots {
+			merging, err := mergeMoves(root, filepath.Join(root, fromDir), filepath.Join(root, intoDir), renames)
+			if err != nil {
+				return err
+			}
+			for _, m := range merging {
+				incoming, err := incomingEntries(root, m, nil)
+				if err != nil {
+					return err
+				}
+				entries = append(entries, incoming...)
+			}
+			moves = append(moves, merging...)
+		}
+		if err := checkSharedSourceFolder(folders, from); err != nil {
+			return err
+		}
+	}
+	// Downloads sit under the credit of their track, so a joined album's folder moves under each credit its tracks have beyond the merge.
+	for _, album := range albums {
+		survivor, joins := merged[album.Id]
+		if !joins || AlbumDirectoryName(album) == AlbumDirectoryName(survivor) {
+			continue
+		}
+		credited, err := app.FindRecordsByFilter("tracks", "album = {:a}", "", 0, 0, dbx.Params{"a": album.Id})
+		if err != nil {
+			return err
+		}
+		var names []string
+		for _, track := range credited {
+			first := firstOf(track.GetStringSlice("artists"))
+			if isLocalTrack(track) || (first == fromID && fromDir != intoDir) {
+				continue
+			}
+			if name := artistNameByID(app, first); !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+		}
+		for _, root := range roots {
+			for _, name := range names {
+				m := dirMove(root, name, AlbumDirectoryName(album), name, AlbumDirectoryName(survivor))
+				merging, err := mergeMoves(root, m.from, m.to, nil)
+				if err != nil {
+					return err
+				}
+				for _, step := range merging {
+					incoming, err := incomingEntries(root, step, nil)
+					if err != nil {
+						return err
+					}
+					entries = append(entries, incoming...)
+				}
+				moves = append(moves, merging...)
+			}
+		}
+	}
+	if err := checkMergedLookups(folders, from, into, merged, moves); err != nil {
+		return err
+	}
+	if err := checkPlaybackKeys(folders, entries); err != nil {
+		return err
+	}
+
+	return commitEdit(app, moves, func(tx core.App) error {
+		for _, record := range append(albums, tracks...) {
+			if _, gone := merged[record.Id]; gone {
+				continue
+			}
+			if survivor, ok := merged[record.GetString("album")]; ok {
+				record.Set("album", survivor.Id)
+			}
+			record.Set("artists", replaceCredit(record.GetStringSlice("artists"), fromID, intoID))
+			if err := tx.Save(record); err != nil {
+				return err
+			}
+		}
+		for id, survivor := range merged {
+			if err := absorbAlbum(tx, id, survivor); err != nil {
+				return err
+			}
+		}
+		if err := carryRatings(tx, "artist_ratings", "artist", fromID, intoID); err != nil {
+			return err
+		}
+		return tx.Delete(from)
+	})
+}
+
+// An album's identity is its name and first artist, so one that takes the target's name joins the target's album of that name.
+func albumsMergedAway(app core.App, albums []*core.Record, fromID, intoID string) (map[string]*core.Record, error) {
+	merged := map[string]*core.Record{}
+	for _, album := range albums {
+		if firstOf(album.GetStringSlice("artists")) != fromID {
+			continue
+		}
+		clashes, err := app.FindRecordsByFilter("albums", "name = {:n} && artists ~ {:a}", "", 0, 0, dbx.Params{"n": album.GetString("name"), "a": intoID})
+		if err != nil {
+			return nil, err
+		}
+		for _, clash := range clashes {
+			if clash.Id != album.Id && firstOf(clash.GetStringSlice("artists")) == intoID {
+				merged[album.Id] = clash
+				break
+			}
+		}
+	}
+
+	return merged, nil
+}
+
+func absorbAlbum(tx core.App, id string, survivor *core.Record) error {
+	rest, err := tx.FindRecordsByFilter("tracks", "album = {:a}", "", 0, 0, dbx.Params{"a": id})
+	if err != nil {
+		return err
+	}
+	for _, track := range rest {
+		track.Set("album", survivor.Id)
+		if err := tx.Save(track); err != nil {
+			return err
+		}
+	}
+	if err := carryRatings(tx, "album_ratings", "album", id, survivor.Id); err != nil {
+		return err
+	}
+	gone, err := tx.FindRecordById("albums", id)
+	if err != nil {
+		return err
+	}
+	if err := tx.Delete(gone); err != nil {
+		return err
+	}
+	return RefreshAlbumType(tx, survivor.Id)
+}
+
+func replaceCredit(credits []string, from, into string) []string {
+	out := make([]string, 0, len(credits))
+	placed := false
+	for _, id := range credits {
+		if id != from && id != into {
+			out = append(out, id)
+			continue
+		}
+		if !placed {
+			out = append(out, into)
+			placed = true
+		}
+	}
+
+	return out
+}
+
+// Playback ignores a file's number prefix, so two tracks with the same folder and title would play one recording.
+func checkMergedLookups(folders *playbackFolders, from, into *core.Record, merged map[string]*core.Record, moves []move) error {
+	sharing, err := folders.artistsAt(sanitizeFilename(into.GetString("name")))
+	if err != nil {
+		return err
+	}
+	// The merged tracks play under the target's name; the others under their own.
+	names := map[string]string{from.Id: into.GetString("name"), into.Id: into.GetString("name")}
+	for _, artist := range sharing {
+		if _, ok := names[artist.Id]; !ok {
+			names[artist.Id] = artist.GetString("name")
+		}
+	}
+	var credits []string
+	params := dbx.Params{}
+	for id := range names {
+		param := fmt.Sprintf("a%d", len(credits))
+		credits = append(credits, "artists ~ {:"+param+"}")
+		params[param] = id
+	}
+	tracks, err := folders.app.FindRecordsByFilter("tracks", strings.Join(credits, " || "), "", 0, 0, params)
+	if err != nil {
+		return err
+	}
+
+	type owner struct {
+		track *core.Record
+		moved bool
+		file  bool
+	}
+	albums := map[string]*core.Record{}
+	groups := map[playKey][]owner{}
+	var projections []projection
+	for _, track := range tracks {
+		first := firstOf(track.GetStringSlice("artists"))
+		name, shares := names[first]
+		if isLocalTrack(track) || !shares {
+			continue
+		}
+		album, ok := albums[track.GetString("album")]
+		if !ok {
+			if album, err = folders.app.FindRecordById("albums", track.GetString("album")); err != nil {
+				return err
+			}
+			albums[album.Id] = album
+		}
+		if survivor, joins := merged[album.Id]; joins {
+			album = survivor
+		}
+		file, _ := lookupLocalFile(folders.app, track, folders.roots, nil, false)
+		dir, title := AlbumDirectoryName(album), track.GetString("title")
+		for _, key := range trackKeys(folders.roots, name, dir, title) {
+			groups[key] = append(groups[key], owner{track: track, moved: first == from.Id, file: file != ""})
+		}
+		if first == from.Id {
+			projections = append(projections, projection{track: track, artist: name, dir: dir, title: title, own: file})
+		}
+	}
+
+	for _, group := range groups {
+		var moved, stayed, file *core.Record
+		for _, o := range group {
+			if o.moved {
+				moved = o.track
+			} else {
+				stayed = o.track
+			}
+			if o.file {
+				file = o.track
+			}
+		}
+		if moved != nil && stayed != nil && file != nil {
+			return refuseAmbiguous(fmt.Errorf("%w for tracks %s and %s after the merge", errAmbiguousDownloadedFile, moved.Id, stayed.Id))
+		}
+	}
+
+	// A track of an absorbed album plays from the survivor's folder under its own credit, whoever that is.
+	for id, survivor := range merged {
+		absorbed, err := folders.app.FindRecordsByFilter("tracks", "album = {:a}", "", 0, 0, dbx.Params{"a": id})
+		if err != nil {
+			return err
+		}
+		for _, track := range absorbed {
+			if _, covered := names[firstOf(track.GetStringSlice("artists"))]; covered || isLocalTrack(track) {
+				continue
+			}
+			file, _ := lookupLocalFile(folders.app, track, folders.roots, nil, false)
+			projections = append(projections, projection{track: track, artist: artistName(folders.app, track, survivor), dir: AlbumDirectoryName(survivor), title: track.GetString("title"), own: file})
+		}
+	}
+
+	return checkForeignFiles(folders.roots, projections, moves)
+}
+
+func absPath(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		return abs
+	}
+	return path
+}
+
+// A folder resolving outside root is refused, so a symlink cannot lead the moves out of the library; renames lead entries to other names.
+func mergeMoves(root, from, to string, renames map[string]string) ([]move, error) {
+	if !isDir(from) {
+		return nil, nil
+	}
+	if !exists(to) && len(renames) == 0 {
+		return []move{{from: from, to: to}}, nil
+	}
+	if exists(to) && !isDir(to) {
+		return nil, fmt.Errorf("%w: %s", ErrNameTaken, to)
+	}
+	for _, dir := range []string{from, to} {
+		if _, ok := withinRoot(root, dir); !ok {
+			return nil, fmt.Errorf("%w: %s resolves outside the library", ErrNameTaken, dir)
+		}
+	}
+
+	entries, err := os.ReadDir(from)
+	if err != nil {
+		return nil, err
+	}
+	var moves []move
+	for _, entry := range entries {
+		name := entry.Name()
+		if renamed, ok := renames[name]; ok {
+			name = renamed
+		}
+		src, dst := filepath.Join(from, entry.Name()), filepath.Join(to, name)
+		switch {
+		case !exists(dst):
+			moves = append(moves, move{from: src, to: dst})
+		case entry.IsDir() && isDir(dst):
+			nested, err := mergeMoves(root, src, dst, nil)
+			if err != nil {
+				return nil, err
+			}
+			moves = append(moves, nested...)
+		default:
+			return nil, fmt.Errorf("%w: %s", ErrNameTaken, dst)
+		}
+	}
+
+	return moves, nil
+}
+
+func carryRatings(app core.App, collection, field, fromID, intoID string) error {
+	ratings, err := app.FindRecordsByFilter(collection, field+" = {:a}", "", 0, 0, dbx.Params{"a": fromID})
+	if err != nil {
+		return err
+	}
+	for _, rating := range ratings {
+		user := rating.GetString("user")
+		if _, err := getOrCreate(app, collection, "user = {:u} && "+field+" = {:a}", dbx.Params{"u": user, "a": intoID}, func(r *core.Record) {
+			r.Set("user", user)
+			r.Set(field, intoID)
+			r.Set("value", rating.GetString("value"))
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}

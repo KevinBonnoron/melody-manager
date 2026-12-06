@@ -4,10 +4,13 @@ package watcher
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -35,6 +38,9 @@ func Start(app core.App, taskSvc *tasks.Service) {
 		}
 		dir, _ := cfg["path"].(string)
 		if dir != current {
+			generationMu.Lock()
+			generation.Add(1)
+			generationMu.Unlock()
 			if watch != nil {
 				close(stop)
 				_ = watch.Close()
@@ -46,7 +52,7 @@ func Start(app core.App, taskSvc *tasks.Service) {
 					addTree(w, dir)
 					stop = make(chan struct{})
 					watch = w
-					go run(app, w, stop)
+					go run(app, w, stop, generation.Load())
 				}
 
 				services.ScanLocalTask(context.Background(), app, taskSvc)
@@ -81,7 +87,7 @@ func waitForChange(timeout time.Duration) {
 	}
 }
 
-func run(app core.App, w *fsnotify.Watcher, stop <-chan struct{}) {
+func run(app core.App, w *fsnotify.Watcher, stop <-chan struct{}, gen uint64) {
 	for {
 		select {
 		case <-stop:
@@ -90,7 +96,7 @@ func run(app core.App, w *fsnotify.Watcher, stop <-chan struct{}) {
 			if !ok {
 				return
 			}
-			handle(app, w, ev)
+			handle(app, w, ev, gen)
 		case _, ok := <-w.Errors:
 			if !ok {
 				return
@@ -99,27 +105,215 @@ func run(app core.App, w *fsnotify.Watcher, stop <-chan struct{}) {
 	}
 }
 
-func handle(app core.App, w *fsnotify.Watcher, ev fsnotify.Event) {
+var (
+	importLocal  = services.ImportLocalPath
+	markPresence = services.SetLocalFilePresence
+	inMotion     = services.PathInMotion
+	settle       = settled
+	stat         = os.Stat
+	spawn        = func(work func()) { go work() }
+)
+
+// generation counts the watched roots, so work scheduled for one root is dropped once another replaces it.
+var generation atomic.Uint64
+
+var generationMu sync.RWMutex
+
+func current(gen uint64) bool { return generation.Load() == gen }
+
+// whileCurrent runs an update only while gen is the watched root, and holds the next root's start off until it is done.
+func whileCurrent(gen uint64, update func()) {
+	generationMu.RLock()
+	defer generationMu.RUnlock()
+	if current(gen) {
+		update()
+	}
+}
+
+var pathLocks = struct {
+	sync.Mutex
+	held map[string]*pathLock
+}{held: map[string]*pathLock{}}
+
+type pathLock struct {
+	sync.Mutex
+	users int
+}
+
+// lockPath orders what happens to one path, so a disk check and the presence update that follows cannot straddle an import.
+func lockPath(path string) (unlock func()) {
+	pathLocks.Lock()
+	l := pathLocks.held[path]
+	if l == nil {
+		l = &pathLock{}
+		pathLocks.held[path] = l
+	}
+	l.users++
+	pathLocks.Unlock()
+
+	l.Lock()
+	return func() {
+		l.Unlock()
+		pathLocks.Lock()
+		if l.users--; l.users == 0 {
+			delete(pathLocks.held, path)
+		}
+		pathLocks.Unlock()
+	}
+}
+
+func handle(app core.App, w *fsnotify.Watcher, ev fsnotify.Event, gen uint64) {
 	switch {
 	case ev.Op&fsnotify.Create != 0:
 		if info, err := os.Stat(ev.Name); err == nil && info.IsDir() {
 			addTree(w, ev.Name)
 			return
 		}
-		go func(path string) {
-			if !settled(path) {
-				slog.Warn("a file that appeared never stopped changing", "path", path)
-				return
-			}
-			if err := services.ImportLocalPath(context.Background(), app, path); err != nil {
-				slog.Warn("importing a file that appeared failed", "path", path, "error", err)
-			}
-		}(ev.Name)
+		if inMotion(ev.Name) {
+			reconcileLater(app, ev.Name, gen)
+			return
+		}
+		spawn(func() { importSettled(app, ev.Name, gen, 0) })
 	case ev.Op&(fsnotify.Remove|fsnotify.Rename) != 0:
-		if _, err := services.SetLocalFilePresence(app, ev.Name, false); err != nil {
-			slog.Warn("marking a file gone failed", "path", ev.Name, "error", err)
+		// The path is checked under its lock, so a removal heard late cannot undo an import of a file recreated since.
+		spawn(func() { reconcile(app, ev.Name, gen, 0) })
+	}
+}
+
+func importSettled(app core.App, path string, gen uint64, attempt int) {
+	settledOK, err := settle(path)
+	if err != nil {
+		slog.Warn("a file that appeared could not be inspected, trying again", "path", path, "error", err)
+		retryReconcile(app, path, gen, attempt)
+		return
+	}
+	if !settledOK {
+		slog.Warn("a file that appeared never stopped changing", "path", path)
+		return
+	}
+	defer lockPath(path)()
+	// Settling and waiting for the path lock take time, in which an edit may have started moving the file.
+	if inMotion(path) {
+		reconcileLater(app, path, gen)
+		return
+	}
+	// Reading the file can stall, so only its write waits for the root: a replaced root never waits on an old import.
+	err = importLocal(context.Background(), app, path, func(write func() error) error {
+		var written error
+		whileCurrent(gen, func() { written = write() })
+		return written
+	})
+	switch {
+	case errors.Is(err, services.ErrPathInMotion):
+		reconcileLater(app, path, gen)
+		return
+	case err != nil:
+		slog.Warn("importing a file that appeared failed", "path", path, "error", err)
+		return
+	}
+	// The file may have gone while it was imported, and its removal been heard before the record existed.
+	if _, err := stat(path); errors.Is(err, fs.ErrNotExist) {
+		whileCurrent(gen, func() { markGone(app, path, gen) })
+	}
+}
+
+// A path an edit holds cannot be judged gone, so it is checked again once the hold ends.
+func markGone(app core.App, path string, gen uint64) {
+	_, err := markPresence(app, path, false)
+	switch {
+	case errors.Is(err, services.ErrPathInMotion):
+		reconcileLater(app, path, gen)
+	case err != nil:
+		slog.Warn("marking a file gone failed", "path", path, "error", err)
+	}
+}
+
+var reconcileInterval = 2 * time.Second
+
+const reconcileRetries = 5
+
+var deferred = struct {
+	sync.Mutex
+	paths   map[string]uint64
+	running bool
+}{paths: map[string]uint64{}}
+
+// The ignored event may be stale once the hold ends, so the path is checked against the disk instead of replayed.
+func reconcileLater(app core.App, path string, gen uint64) {
+	deferred.Lock()
+	defer deferred.Unlock()
+	if !current(gen) {
+		return
+	}
+	deferred.paths[path] = gen
+	if !deferred.running {
+		deferred.running = true
+		spawn(func() { reconcileHeld(app) })
+	}
+}
+
+func reconcileHeld(app core.App) {
+	type due struct {
+		path string
+		gen  uint64
+	}
+	for {
+		time.Sleep(reconcileInterval)
+
+		var ready []due
+		deferred.Lock()
+		for path, gen := range deferred.paths {
+			switch {
+			case !current(gen):
+				delete(deferred.paths, path)
+			case !inMotion(path):
+				ready = append(ready, due{path, gen})
+				delete(deferred.paths, path)
+			}
+		}
+		finished := len(deferred.paths) == 0
+		if finished {
+			deferred.running = false
+		}
+		deferred.Unlock()
+
+		for _, d := range ready {
+			spawn(func() { reconcile(app, d.path, d.gen, 0) })
+		}
+		if finished {
+			return
 		}
 	}
+}
+
+func reconcile(app core.App, path string, gen uint64, attempt int) {
+	unlock := lockPath(path)
+	info, err := stat(path)
+	missing := errors.Is(err, fs.ErrNotExist)
+	if missing {
+		whileCurrent(gen, func() { markGone(app, path, gen) })
+	}
+	unlock()
+
+	switch {
+	case err == nil && !info.IsDir():
+		importSettled(app, path, gen, attempt)
+	case err != nil && !missing:
+		slog.Warn("a path could not be inspected, trying again", "path", path, "error", err)
+		retryReconcile(app, path, gen, attempt)
+	}
+}
+
+func retryReconcile(app core.App, path string, gen uint64, attempt int) {
+	if attempt >= reconcileRetries {
+		slog.Warn("a path could not be inspected, giving up", "path", path)
+		return
+	}
+	time.AfterFunc(reconcileInterval<<attempt, func() {
+		if current(gen) {
+			spawn(func() { reconcile(app, path, gen, attempt+1) })
+		}
+	})
 }
 
 const (
@@ -128,15 +322,19 @@ const (
 	settleTimeout  = 30 * time.Minute
 )
 
-func settled(path string) bool {
+// settled is false, with no error, for a file that vanished or never stopped changing; an error is a failure to look.
+func settled(path string) (bool, error) {
 	deadline := time.Now().Add(settleTimeout)
 	var last int64 = -1
 	unchanged := 0
 	for time.Now().Before(deadline) {
 		time.Sleep(settleInterval)
 		info, err := os.Stat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
 		if err != nil {
-			return false
+			return false, err
 		}
 
 		if size := info.Size(); size != last || size == 0 {
@@ -144,10 +342,10 @@ func settled(path string) bool {
 			continue
 		}
 		if unchanged++; unchanged >= settleRounds {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 func addTree(w *fsnotify.Watcher, root string) {

@@ -48,32 +48,20 @@ func TestScanLocalRestoresKnownFilesAndLeavesDownloadsAlone(t *testing.T) {
 	}
 }
 
-func TestScanKeepsAnAlbumMoveMadeWhileItWalked(t *testing.T) {
-	f, _, known, _ := localTypeFixture(t)
-	known.Set("availability", AvailabilityNone)
-	f.save(known)
+func TestStagedSegmentsAreNeverImported(t *testing.T) {
+	f := newRegroupFixture(t)
+	staged := filepath.Join(f.localRoot, "Channel", "Album", stagedPrefix+"123.m4a")
+	writeFile(t, staged)
 
-	loaded, err := localTracksByOrigin(f.app)
-	if err != nil {
+	result, err := ScanLocal(t.Context(), f.app)
+	if err != nil || result.Added != 0 {
+		t.Fatalf("scan = %+v, %v; want the staged file left alone", result, err)
+	}
+	if err := ImportLocalPath(t.Context(), f.app, staged, nil); err != nil {
 		t.Fatal(err)
 	}
-	elsewhere := f.album("Elsewhere")
-	moved, err := f.app.FindRecordById("tracks", known.Id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	moved.Set("album", elsewhere.Id)
-	f.save(moved)
-
-	if _, err := setLocalPresence(f.app, loaded[known.GetString("origin")], true); err != nil {
-		t.Fatal(err)
-	}
-	fresh, err := f.app.FindRecordById("tracks", known.Id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fresh.GetString("album") != elsewhere.Id || fresh.GetString("availability") != AvailabilityFile {
-		t.Fatalf("album %q availability %q, want the move kept (%q) and the file present", fresh.GetString("album"), fresh.GetString("availability"), elsewhere.Id)
+	if count, err := f.app.CountRecords("tracks"); err != nil || count != 0 {
+		t.Fatalf("got %d tracks, want none: %v", count, err)
 	}
 }
 
@@ -93,10 +81,6 @@ func TestAFailedRemeasureLeavesTheRecordAsItWas(t *testing.T) {
 
 func TestARemeasureAfterAMoveRefreshesTheAlbumTheTrackIsIn(t *testing.T) {
 	f, _, known, path := localTypeFixture(t)
-	loaded, err := localTracksByOrigin(f.app)
-	if err != nil {
-		t.Fatal(err)
-	}
 	elsewhere := f.album("Elsewhere")
 	elsewhere.Set("type", "mix")
 	f.save(elsewhere)
@@ -107,7 +91,7 @@ func TestARemeasureAfterAMoveRefreshesTheAlbumTheTrackIsIn(t *testing.T) {
 	moved.Set("album", elsewhere.Id)
 	f.save(moved)
 
-	if err := remeasureChanged(t.Context(), f.app, path, loaded[known.GetString("origin")]); err != nil {
+	if err := remeasureChanged(t.Context(), f.app, path, []*core.Record{f.reload(moved)}); err != nil {
 		t.Fatal(err)
 	}
 	fresh, err := f.app.FindRecordById("albums", elsewhere.Id)
@@ -134,5 +118,43 @@ func TestAFailedNumberingLeavesTheRecordAsItWas(t *testing.T) {
 	}
 	if meta.TrackNumber != nil || meta.TotalTracks != nil {
 		t.Fatalf("numbering kept in memory after a refused save: %+v", meta)
+	}
+}
+
+func TestScanLeavesADownloadAloneAfterTheFirstCreditOfItsTrackChanged(t *testing.T) {
+	f := newRegroupFixture(t)
+	setLocalPath(f, f.root)
+	other := f.artistNamed("Other")
+	album := f.album("Album")
+	f.downloadedBy(album, other, 1, "Song")
+
+	result, err := ScanLocal(t.Context(), f.app)
+	if err != nil || result.Added != 0 {
+		t.Fatalf("scan = %+v, %v; want the download left alone: its track is credited to another artist than its album", result, err)
+	}
+	if count, err := f.app.CountRecords("tracks"); err != nil || count != 1 {
+		t.Fatalf("got %d tracks (%v), want the one that was there", count, err)
+	}
+}
+
+func TestScanSkipsAFileAnEditIsMoving(t *testing.T) {
+	f, _, known, path := localTypeFixture(t)
+	setLocalPath(f, f.root)
+	known.Set("availability", AvailabilityNone)
+	f.save(known)
+	fresh := filepath.Join(filepath.Dir(path), "new.flac")
+	writeFile(t, fresh)
+
+	release := HoldPaths(filepath.Dir(path))
+	defer release()
+	result, err := ScanLocal(t.Context(), f.app)
+	if err != nil || result.Added != 0 || result.Restored != 0 {
+		t.Fatalf("scan = %+v, %v; want nothing done to files an edit holds", result, err)
+	}
+	if f.reload(known).GetString("availability") != AvailabilityNone {
+		t.Fatal("a held file was restored")
+	}
+	if count, err := f.app.CountRecords("tracks"); err != nil || count != 1 {
+		t.Fatalf("got %d tracks (%v), want the one that was there: a held file was imported", count, err)
 	}
 }

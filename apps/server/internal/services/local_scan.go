@@ -2,7 +2,9 @@ package services
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +24,13 @@ import (
 var audioExts = map[string]bool{
 	".mp3": true, ".flac": true, ".m4a": true, ".ogg": true,
 	".opus": true, ".wav": true, ".aac": true, ".alac": true, ".wma": true,
+}
+
+const stagedPrefix = ".segment-"
+
+// A download encodes into a staged file and renames it once complete, so the scan and the watcher must not take it for a track.
+func isImportable(path string) bool {
+	return audioExts[strings.ToLower(filepath.Ext(path))] && !strings.HasPrefix(filepath.Base(path), stagedPrefix)
 }
 
 // ScanLocalTask runs a scan as a reported task, so a walk nobody asked for still shows up where
@@ -62,50 +71,52 @@ func ScanLocal(ctx context.Context, app core.App) (ScanResult, error) {
 	added := 0
 	restored := 0
 	albumIDs := map[string]bool{}
+	epoch := folderMoves.Load()
 	downloaded, err := downloadedDirs(app)
 	if err != nil {
 		return ScanResult{}, err
 	}
-	known, err := localTracksByOrigin(app)
-	if err != nil {
-		return ScanResult{}, err
+	// An edit that moved a download folder since the walk began changes which folders are downloads, so they are read again.
+	downloadedNow := func() (map[string]bool, error) {
+		if now := folderMoves.Load(); now != epoch {
+			fresh, err := downloadedDirs(app)
+			if err != nil {
+				return nil, err
+			}
+			downloaded, epoch = fresh, now
+		}
+		return downloaded, nil
 	}
 	var firstErr error
-	err = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
+	note := func(err error) {
+		if err != nil && !errors.Is(err, ErrPathInMotion) && firstErr == nil {
+			firstErr = err
 		}
-		if !audioExts[strings.ToLower(filepath.Ext(path))] {
+	}
+	err = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !isImportable(path) {
 			return nil
 		}
 		abs, _ := filepath.Abs(path)
-		sourceURL := "file://" + abs
-		if recs := known[sourceURL]; len(recs) > 0 {
-			if merr := remeasureChanged(ctx, app, abs, recs); merr != nil && firstErr == nil {
-				firstErr = merr
-			}
-			if nerr := numberKnownTrack(app, abs, recs); nerr != nil && firstErr == nil {
-				firstErr = nerr
-			}
-			back, serr := setLocalPresence(app, recs, true)
+		recs, err := app.FindRecordsByFilter("tracks", "origin = {:u}", "", 0, 0, dbx.Params{"u": "file://" + abs})
+		if err != nil {
+			note(err)
+			return nil
+		}
+		if len(recs) > 0 {
+			note(remeasureChanged(ctx, app, abs, recs))
+			note(numberKnownTrack(app, abs, recs))
+			back, serr := SetLocalFilePresence(app, path, true)
 			restored += back
-			if serr != nil && firstErr == nil {
-				firstErr = serr
-			}
+			note(serr)
 			return nil
 		}
-		if downloaded[filepath.Dir(abs)] {
-			return nil
+		albumID, ierr := importFile(ctx, app, path, nil, downloadedNow)
+		note(ierr)
+		if albumID != "" {
+			albumIDs[albumID] = true
+			added++
 		}
-		albumID, perr := persistLocalFile(ctx, app, abs, sourceURL)
-		if perr != nil {
-			if firstErr == nil {
-				firstErr = perr
-			}
-			return nil
-		}
-		albumIDs[albumID] = true
-		added++
 		return nil
 	})
 
@@ -141,113 +152,109 @@ func placeOf(m tag.Metadata) trackPlace {
 	return place
 }
 
-func localTracksByOrigin(app core.App) (map[string][]*core.Record, error) {
-	var recs []*core.Record
-	if err := app.RecordQuery("tracks").AndWhere(dbx.Like("origin", "file://").Match(false, true)).All(&recs); err != nil {
-		return nil, err
-	}
-	byOrigin := make(map[string][]*core.Record, len(recs))
-	for _, rec := range recs {
-		rec.IgnoreUnchangedFields(true)
-		origin := rec.GetString("origin")
-		byOrigin[origin] = append(byOrigin[origin], rec)
-	}
-	return byOrigin, nil
+// The tracks are read again under the guard, so what an edit changed since is not written back stale.
+func updateTracksAt(app core.App, path string, ids []string, change func(rec *core.Record) bool) error {
+	abs, _ := filepath.Abs(path)
+	return UnlessInMotion(path, func() error {
+		var firstErr error
+		for _, id := range ids {
+			rec, err := app.FindRecordById("tracks", id)
+			if errors.Is(err, sql.ErrNoRows) || (err == nil && rec.GetString("origin") != "file://"+abs) {
+				continue
+			}
+			if err == nil && change(rec) {
+				if err = app.Save(rec); err == nil {
+					err = refreshTrackAlbum(app, rec.Id)
+				}
+			}
+			if err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+		return firstErr
+	})
 }
 
 func numberKnownTrack(app core.App, abs string, recs []*core.Record) error {
-	metas := make([]domain.TrackMetadata, 0, len(recs))
-	wanting := make([]*core.Record, 0, len(recs))
+	var wanting []string
 	for _, rec := range recs {
 		var meta domain.TrackMetadata
 		_ = rec.UnmarshalJSONField("metadata", &meta)
-		if meta.TrackNumber != nil {
-			continue
+		if meta.TrackNumber == nil {
+			wanting = append(wanting, rec.Id)
 		}
-		wanting = append(wanting, rec)
-		metas = append(metas, meta)
 	}
 	if len(wanting) == 0 {
 		return nil
 	}
 
+	place, ok := tagPlace(abs)
+	if !ok {
+		return nil
+	}
+	return updateTracksAt(app, abs, wanting, func(rec *core.Record) bool {
+		var meta domain.TrackMetadata
+		_ = rec.UnmarshalJSONField("metadata", &meta)
+		if meta.TrackNumber != nil {
+			return false
+		}
+		meta.TrackNumber, meta.TotalTracks, meta.DiscNumber = place.number, place.total, place.disc
+		rec.Set("metadata", meta)
+		return true
+	})
+}
+
+func tagPlace(abs string) (trackPlace, bool) {
+	if there, err := regularFile(abs); err != nil || !there {
+		return trackPlace{}, false
+	}
 	f, err := os.Open(abs)
 	if err != nil {
-		return nil
+		return trackPlace{}, false
 	}
 	defer func() { _ = f.Close() }()
 	m, err := tag.ReadFrom(f)
 	if err != nil {
-		return nil
+		return trackPlace{}, false
 	}
-
 	place := placeOf(m)
-	if place.number == nil {
-		return nil
-	}
-
-	var firstErr error
-	for i, rec := range wanting {
-		meta := metas[i]
-		meta.TrackNumber, meta.TotalTracks, meta.DiscNumber = place.number, place.total, place.disc
-		previousMeta := rec.Get("metadata")
-		rec.Set("metadata", meta)
-		if err := app.Save(rec); err != nil {
-			rec.Set("metadata", previousMeta)
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		if err := refreshTrackAlbum(app, rec.Id); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-	return firstErr
+	return place, place.number != nil
 }
 
 func remeasureChanged(ctx context.Context, app core.App, abs string, recs []*core.Record) error {
 	info, err := os.Stat(abs)
-	if err != nil {
+	if err != nil || !info.Mode().IsRegular() {
 		return nil
 	}
 
 	mtime := info.ModTime().Unix()
-	var seconds float64
-	measured := false
-	var firstErr error
+	var stale []string
 	for _, rec := range recs {
 		var meta domain.TrackMetadata
 		_ = rec.UnmarshalJSONField("metadata", &meta)
+		if fileMovedOn(rec, meta, info, mtime) {
+			stale = append(stale, rec.Id)
+		}
+	}
+	if len(stale) == 0 {
+		return nil
+	}
+	seconds, err := ffmpeg.ProbeDuration(ctx, abs)
+	if err != nil {
+		return nil
+	}
+
+	return updateTracksAt(app, abs, stale, func(rec *core.Record) bool {
+		var meta domain.TrackMetadata
+		_ = rec.UnmarshalJSONField("metadata", &meta)
 		if !fileMovedOn(rec, meta, info, mtime) {
-			continue
+			return false
 		}
-
-		if !measured {
-			read, perr := ffmpeg.ProbeDuration(ctx, abs)
-			if perr != nil {
-				return firstErr
-			}
-			seconds, measured = read, true
-		}
-
-		previousDuration, previousMeta := rec.Get("duration"), rec.Get("metadata")
 		meta.MeasuredFrom = &mtime
 		rec.Set("duration", int(seconds))
 		rec.Set("metadata", meta)
-		if err := app.Save(rec); err != nil {
-			rec.Set("duration", previousDuration)
-			rec.Set("metadata", previousMeta)
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		if err := refreshTrackAlbum(app, rec.Id); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-	return firstErr
+		return true
+	})
 }
 
 func refreshTrackAlbum(app core.App, trackID string) error {
@@ -267,21 +274,53 @@ func fileMovedOn(rec *core.Record, meta domain.TrackMetadata, info os.FileInfo, 
 
 const artistBatch = 500
 
+// downloadedDirs are the folders playback looks in for downloaded tracks: each track's own credit and album, wherever edits left them.
 func downloadedDirs(app core.App) (map[string]bool, error) {
-	dirs := map[string]bool{}
-	var albums []*core.Record
-	err := app.RecordQuery("albums").
-		AndWhere(dbx.NewExp("albums.id IN (SELECT tracks.album FROM tracks WHERE tracks.source != {:s})", dbx.Params{"s": localSource})).
-		All(&albums)
-	if err != nil {
+	var tracks []*core.Record
+	if err := app.RecordQuery("tracks").AndWhere(dbx.NewExp("tracks.source != {:s}", dbx.Params{"s": localSource})).All(&tracks); err != nil {
 		return nil, err
 	}
 
-	var artistIDs []string
-	for _, album := range albums {
-		if credited := album.GetStringSlice("artists"); len(credited) > 0 {
-			artistIDs = append(artistIDs, credited[0])
+	seen := map[string]bool{}
+	var albumIDs []string
+	for _, track := range tracks {
+		if id := track.GetString("album"); !seen[id] {
+			seen[id] = true
+			albumIDs = append(albumIDs, id)
 		}
+	}
+	albums := make(map[string]*core.Record, len(albumIDs))
+	for start := 0; start < len(albumIDs); start += artistBatch {
+		found, err := app.FindRecordsByIds("albums", albumIDs[start:min(start+artistBatch, len(albumIDs))])
+		if err != nil {
+			return nil, err
+		}
+		for _, album := range found {
+			albums[album.Id] = album
+		}
+	}
+
+	type place struct{ album, artist string }
+	places := map[place]bool{}
+	wanted := map[string]bool{}
+	for _, track := range tracks {
+		album := albums[track.GetString("album")]
+		if album == nil {
+			continue
+		}
+		artist := firstOf(track.GetStringSlice("artists"))
+		if artist == "" {
+			artist = firstOf(album.GetStringSlice("artists"))
+		}
+		if artist == "" {
+			continue
+		}
+		places[place{album.Id, artist}] = true
+		wanted[artist] = true
+	}
+	artistIDs := make([]string, 0, len(wanted))
+	for id := range wanted {
+		artistIDs = append(artistIDs, id)
 	}
 	names := make(map[string]string, len(artistIDs))
 	for start := 0; start < len(artistIDs); start += artistBatch {
@@ -294,21 +333,16 @@ func downloadedDirs(app core.App) (map[string]bool, error) {
 		}
 	}
 
-	roots := localRoots(app)
-	for _, album := range albums {
-		credited := album.GetStringSlice("artists")
-		if len(credited) == 0 {
-			continue
-		}
-		name, ok := names[credited[0]]
+	dirs := map[string]bool{}
+	for p := range places {
+		name, ok := names[p.artist]
 		if !ok {
 			continue
 		}
-		for _, root := range roots {
-			if root == "" {
-				continue
+		for _, root := range localRoots(app) {
+			if root != "" {
+				dirs[playbackDir(root, name, AlbumDirectoryName(albums[p.album]))] = true
 			}
-			dirs[filepath.Join(root, sanitizeFilename(name), AlbumDirectoryName(album))] = true
 		}
 	}
 
@@ -346,27 +380,72 @@ func fetchNewArtwork(ctx context.Context, app core.App, albumIDs []string) {
 	}
 }
 
+func gated(gate func(write func() error) error, write func() error) error {
+	if gate == nil {
+		return write()
+	}
+	return gate(write)
+}
+
+func sameContent(a, b os.FileInfo) bool {
+	return a.Mode().IsRegular() && os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+}
+
+// The read comes first so a stalled share cannot hold edits up; the write then rechecks what is true by that time.
+func importFile(ctx context.Context, app core.App, path string, gate func(write func() error) error, downloaded func() (map[string]bool, error)) (string, error) {
+	abs, _ := filepath.Abs(path)
+	sourceURL := "file://" + abs
+	media, err := readLocalMedia(ctx, abs)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errNotRegularFile) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+
+	var albumID string
+	err = gated(gate, func() error {
+		return UnlessInMotion(path, func() error {
+			// A file replaced since it was read is not what the tags described; its own change brings it round again.
+			if current, err := os.Stat(abs); errors.Is(err, fs.ErrNotExist) || (err == nil && !sameContent(current, media.seen)) {
+				return nil
+			} else if err != nil {
+				return err
+			}
+			known, err := app.FindRecordsByFilter("tracks", "origin = {:u}", "", 0, 0, dbx.Params{"u": sourceURL})
+			if err != nil {
+				return err
+			}
+			if len(known) > 0 {
+				_, err = setLocalPresence(app, known, true)
+				return err
+			}
+			dirs, err := downloaded()
+			if err != nil || dirs[filepath.Dir(abs)] {
+				return err
+			}
+			albumID, err = saveLocalFile(app, abs, sourceURL, media)
+			return err
+		})
+	})
+	return albumID, err
+}
+
 // ImportLocalPath imports a single local audio file if it's not already in the library (used by
 // the filesystem watcher).
-func ImportLocalPath(ctx context.Context, app core.App, path string) error {
-	if !audioExts[strings.ToLower(filepath.Ext(path))] {
+func ImportLocalPath(ctx context.Context, app core.App, path string, gate func(write func() error) error) error {
+	if !isImportable(path) {
 		return nil
 	}
 	abs, _ := filepath.Abs(path)
-	sourceURL := "file://" + abs
-	if known, err := app.FindRecordsByFilter("tracks", "origin = {:u}", "", 0, 0, dbx.Params{"u": sourceURL}); err == nil && len(known) > 0 {
-		_, serr := setLocalPresence(app, known, true)
-		return serr
+	if known, err := app.FindRecordsByFilter("tracks", "origin = {:u}", "", 0, 0, dbx.Params{"u": "file://" + abs}); err == nil && len(known) > 0 {
+		return gated(gate, func() error {
+			_, err := SetLocalFilePresence(app, path, true)
+			return err
+		})
 	}
-	downloaded, err := downloadedDirs(app)
-	if err != nil {
-		return err
-	}
-	if downloaded[filepath.Dir(abs)] {
-		return nil
-	}
-	albumID, err := persistLocalFile(ctx, app, abs, sourceURL)
-	if err != nil {
+	albumID, err := importFile(ctx, app, path, gate, func() (map[string]bool, error) { return downloadedDirs(app) })
+	if err != nil || albumID == "" {
 		return err
 	}
 	fetchNewArtwork(ctx, app, []string{albumID})
@@ -377,11 +456,21 @@ func ImportLocalPath(ctx context.Context, app core.App, path string) error {
 // how many records that changed.
 func SetLocalFilePresence(app core.App, path string, present bool) (int, error) {
 	abs, _ := filepath.Abs(path)
-	recs, err := app.FindRecordsByFilter("tracks", "origin = {:u}", "", 0, 0, dbx.Params{"u": "file://" + abs})
-	if err != nil {
-		return 0, err
-	}
-	return setLocalPresence(app, recs, present)
+	changed := 0
+	err := UnlessInMotion(path, func() error {
+		if present {
+			if there, err := regularFile(abs); err != nil || !there {
+				return err
+			}
+		}
+		recs, err := app.FindRecordsByFilter("tracks", "origin = {:u}", "", 0, 0, dbx.Params{"u": "file://" + abs})
+		if err != nil {
+			return err
+		}
+		changed, err = setLocalPresence(app, recs, present)
+		return err
+	})
+	return changed, err
 }
 
 func setLocalPresence(app core.App, recs []*core.Record, present bool) (int, error) {
@@ -411,39 +500,59 @@ func setLocalPresence(app core.App, recs []*core.Record, present bool) (int, err
 	return changed, firstErr
 }
 
-func persistLocalFile(ctx context.Context, app core.App, path, sourceURL string) (string, error) {
-	title := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
-	artistName, albumName := "Unknown Artist", "Unknown Album"
-	genreName := ""
-	var year *int
-	var picture *tag.Picture
-	var place trackPlace
+// localMedia is what a file says about itself, read with no lock held because a stalled share can make the read block.
+type localMedia struct {
+	seen                        os.FileInfo
+	title, artist, album, genre string
+	year                        *int
+	picture                     *tag.Picture
+	place                       trackPlace
+	duration                    int
+}
 
+var errNotRegularFile = errors.New("not a regular file")
+
+// readLocalMedia refuses anything but a regular file, which a pipe or a device would make the open wait on.
+func readLocalMedia(ctx context.Context, path string) (localMedia, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return localMedia{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return localMedia{}, errNotRegularFile
+	}
+
+	media := localMedia{seen: info, title: strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)), artist: "Unknown Artist", album: "Unknown Album"}
 	if f, err := os.Open(path); err == nil {
 		if m, err := tag.ReadFrom(f); err == nil {
 			if v := m.Title(); v != "" {
-				title = v
+				media.title = v
 			}
 			if v := m.Artist(); v != "" {
-				artistName = v
+				media.artist = v
 			}
 			if v := m.Album(); v != "" {
-				albumName = v
+				media.album = v
 			}
 			if y := m.Year(); y != 0 {
-				year = &y
+				media.year = &y
 			}
-			genreName = strings.TrimSpace(m.Genre())
-			picture = m.Picture()
-			place = placeOf(m)
+			media.genre = strings.TrimSpace(m.Genre())
+			media.picture = m.Picture()
+			media.place = placeOf(m)
 		}
 		_ = f.Close()
 	}
-
-	duration := 0
 	if d, err := ffmpeg.ProbeDuration(ctx, path); err == nil {
-		duration = int(d)
+		media.duration = int(d)
 	}
+
+	return media, nil
+}
+
+func saveLocalFile(app core.App, path, sourceURL string, media localMedia) (string, error) {
+	title, artistName, albumName, genreName := media.title, media.artist, media.album, media.genre
+	year, picture, place, duration := media.year, media.picture, media.place, media.duration
 
 	names := splitArtistName(artistOnRecord(app), artistName, albumName, filepath.Base(filepath.Dir(path)))
 	artistIDs := make([]string, 0, len(names))
