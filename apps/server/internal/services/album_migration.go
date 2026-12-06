@@ -122,7 +122,7 @@ albumLoop:
 
 			if next.GetString("cover") == "" && meta.CoverArtURL != "" && failures < coverFetchFailures && coverCtx.Err() == nil {
 				fetch, cancel := context.WithTimeout(coverCtx, coverFetchTimeout)
-				setCoverFromURL(fetch, app, next, meta.CoverArtURL)
+				setImportCover(fetch, app, next, meta.CoverArtURL)
 				cancel()
 				if fresh, err := app.FindRecordById("albums", next.Id); err == nil && fresh.GetString("cover") != "" {
 					failures = 0
