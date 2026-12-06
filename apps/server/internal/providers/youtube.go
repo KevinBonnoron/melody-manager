@@ -44,7 +44,8 @@ func (YouTube) ResolvePlaylist(ctx context.Context, url string, cfg Config, whol
 	cookiesFile, cleanup := writeCookies(cfg)
 	defer cleanup()
 	avatars := newChannelAvatars(func(ctx context.Context, channelURL string) string {
-		return ytdlp.ChannelAvatar(ctx, channelURL, cookiesFile)
+		avatar, _ := ytdlp.ChannelAvatar(ctx, channelURL, cookiesFile)
+		return avatar
 	})
 
 	link := parseYouTubeLink(url)

@@ -89,6 +89,15 @@ func (f *regroupFixture) save(r *core.Record) *core.Record {
 	return r
 }
 
+func (f *regroupFixture) reload(r *core.Record) *core.Record {
+	f.t.Helper()
+	fresh, err := f.app.FindRecordById(r.Collection().Name, r.Id)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return fresh
+}
+
 func (f *regroupFixture) album(name string) *core.Record {
 	c, _ := f.app.FindCollectionByNameOrId("albums")
 	r := core.NewRecord(c)

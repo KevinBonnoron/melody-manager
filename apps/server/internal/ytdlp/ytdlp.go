@@ -660,10 +660,10 @@ func firstNonEmpty(vals ...string) string {
 
 func atoi(s string) int { n, _ := strconv.Atoi(s); return n }
 
-// ChannelAvatar returns the channel's avatar URL.
-func ChannelAvatar(ctx context.Context, channelURL, cookiesFile string) string {
+// ChannelAvatar returns the channel's avatar URL; a channel without one is no error.
+func ChannelAvatar(ctx context.Context, channelURL, cookiesFile string) (string, error) {
 	if channelURL == "" || validateURL(channelURL) != nil {
-		return ""
+		return "", nil
 	}
 
 	args := append([]string{"-J", "--playlist-items", "0"}, cookieArgs(cookiesFile)...)
@@ -671,7 +671,7 @@ func ChannelAvatar(ctx context.Context, channelURL, cookiesFile string) string {
 	args = append(args, "--", channelURL)
 	out, err := run(ctx, args...)
 	if err != nil {
-		return ""
+		return "", err
 	}
 
 	var payload struct {
@@ -683,7 +683,7 @@ func ChannelAvatar(ctx context.Context, channelURL, cookiesFile string) string {
 		} `json:"thumbnails"`
 	}
 	if err := json.Unmarshal(out, &payload); err != nil {
-		return ""
+		return "", err
 	}
 
 	best, bestSize := "", 0
@@ -695,5 +695,5 @@ func ChannelAvatar(ctx context.Context, channelURL, cookiesFile string) string {
 			best, bestSize = t.URL, t.Width
 		}
 	}
-	return best
+	return best, nil
 }
