@@ -31,3 +31,18 @@ func TestYouTubeAlbumCompleteness(t *testing.T) {
 		})
 	}
 }
+
+func TestChaptersAreNumberedInVideoOrder(t *testing.T) {
+	info := ytdlp.TrackInfo{Title: "Video", Chapters: []ytdlp.Chapter{{Title: "A", StartTime: 0, EndTime: 60}, {Title: "B", StartTime: 60, EndTime: 90}, {Title: "C", StartTime: 90, EndTime: 200}}}
+	tracks := resolvedYouTubeTracks(info, ytdlp.BuildResolvedTrack(info, "youtube"))
+	for i, track := range tracks {
+		number, total, disc := track.Metadata.TrackNumber, track.Metadata.TotalTracks, track.Metadata.DiscNumber
+		if number == nil || *number != i+1 || total == nil || *total != 3 || disc == nil || *disc != 1 {
+			t.Fatalf("%s: number %v of %v on disc %v, want %d of 3 on disc 1", track.Title, number, total, disc, i+1)
+		}
+	}
+	// Each track holds its own number, not a pointer shared with the others.
+	if *tracks[0].Metadata.TrackNumber == *tracks[2].Metadata.TrackNumber {
+		t.Fatal("chapters share one track number")
+	}
+}

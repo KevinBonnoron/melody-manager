@@ -42,6 +42,25 @@ Custom melody endpoints (under `/api`): `GET /plugins`, `POST /search`,
 `GET /playlists`, `GET /playlists/{id}`, `GET /tasks`,
 `DELETE /tasks/completed`, `GET /tasks/events` (SSE), `GET /share/stream/{token}`.
 
+Admins edit metadata with `PATCH /albums`, `PATCH /tracks` and
+`PATCH /artists/{id}`. File moves preserve distinct playable local origins and
+refuse collisions with recordings used by other tracks. An overlapping file
+write returns 503 without changing the edit; retry once that write finishes.
+
+Chapter resync reserves uniquely title-matched chapters before matching overlaps,
+preserves manual numbering, and reports unmatched tracks. Changed chapter bounds
+recut the verified playing file, including files outside the provider's download
+root. A failed record save restores the previous audio, or removes the new output
+if there was none. A second resync of the same album is rejected while the first
+is running; queued tracks that leave before their recut are reported as skipped.
+
+Downloads publish batches once outstanding source audio and staged cuts reach a
+soft 256 MiB threshold. One active source and its current cut can exceed it;
+sources are removed as soon as their pending cuts have settled. A folder error
+skips the affected track without discarding other valid cuts.
+Local scans update availability without overwriting concurrent metadata edits
+and retry a temporarily unmeasured duration on the next scan.
+
 ## Quick test — local library
 
 1. In the admin UI, add a `provider_settings` record: `type=local`,

@@ -3,6 +3,7 @@ package providers
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -145,5 +146,34 @@ func TestResolveEachFailsWhenNothingResolves(t *testing.T) {
 
 	if _, _, err := resolveEach(context.Background(), nil, 2, nil); !errors.Is(err, ErrEmptyPlaylist) {
 		t.Fatalf("an empty playlist: err = %v, want ErrEmptyPlaylist", err)
+	}
+}
+
+func TestChaptersOfVideosInOneUploaderNamedAlbumAreNumberedTogether(t *testing.T) {
+	chapters := []ytdlp.Chapter{{Title: "A", StartTime: 0, EndTime: 60}, {Title: "B", StartTime: 60, EndTime: 120}}
+	for name, info := range map[string]ytdlp.TrackInfo{
+		"uploader-named": {ID: "x", Title: "Video", Album: "Real Album", Artist: "Band", Chapters: chapters},
+		"video-named":    {ID: "x", Title: "Video", Artist: "Band", Chapters: chapters},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tracks, _, err := resolveEach(context.Background(), []ytdlp.TrackInfo{{ID: "first"}, {ID: "second"}}, 1, func(ytdlp.TrackInfo) ([]domain.ResolvedTrack, error) {
+				return resolvedYouTubeTracks(info, ytdlp.BuildResolvedTrack(info, "youtube")), nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var numbers, totals []int
+			for _, track := range tracks {
+				numbers = append(numbers, *track.Metadata.TrackNumber)
+				totals = append(totals, *track.Metadata.TotalTracks)
+			}
+			wantNumbers, wantTotals := []int{1, 2, 3, 4}, []int{4, 4, 4, 4}
+			if name == "video-named" {
+				wantNumbers, wantTotals = []int{1, 2, 1, 2}, []int{2, 2, 2, 2}
+			}
+			if !slices.Equal(numbers, wantNumbers) || !slices.Equal(totals, wantTotals) {
+				t.Fatalf("numbers %v of %v, want %v of %v", numbers, totals, wantNumbers, wantTotals)
+			}
+		})
 	}
 }
