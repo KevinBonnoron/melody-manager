@@ -346,7 +346,8 @@ func TestRenameVideoAlbumKeepsItsDirectoryIdentity(t *testing.T) {
 	f.save(album)
 	oldPath := filepath.Join(f.root, "Channel", AlbumDirectoryName(album), "track.flac")
 	writeFile(t, oldPath)
-	if err := RenameAlbum(f.app, album.Id, "New"); err != nil {
+	name := "New"
+	if err := EditAlbums(f.app, []string{album.Id}, AlbumEdit{Name: &name}); err != nil {
 		t.Fatal(err)
 	}
 	newPath := filepath.Join(f.root, "Channel", albumDirectoryName(album, "New"), "track.flac")
@@ -372,5 +373,30 @@ func TestPruneEmptyStopsAtTheRootAndAtWhatIsUsed(t *testing.T) {
 	pruneEmpty(filepath.Join(root, "Busy Artist", "Kept"), root)
 	if !exists(filepath.Join(root, "Busy Artist", "Kept", "track.flac")) {
 		t.Fatal("a folder with something in it must survive")
+	}
+}
+
+func TestPhysicalPathAppliesDotDotAfterTheLinksBeforeIt(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mkdirs(t, filepath.Join(base, "Real", "sub"))
+	if err := os.Symlink(filepath.Join("Real", "sub"), filepath.Join(base, "Alias")); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+	if err := os.Symlink("Future", filepath.Join(base, "Dangling")); err != nil {
+		t.Fatal(err)
+	}
+
+	for path, want := range map[string]string{
+		filepath.Join(base, "Alias") + "/../x":    filepath.Join(base, "Real", "x"),
+		filepath.Join(base, "Alias", "y"):         filepath.Join(base, "Real", "sub", "y"),
+		filepath.Join(base, "Dangling", "z.flac"): filepath.Join(base, "Future", "z.flac"),
+		filepath.Join(base, "Dangling"):           filepath.Join(base, "Future"),
+	} {
+		if got := physicalPath(path); got != want {
+			t.Errorf("physicalPath(%q) = %q, want %q", path, got, want)
+		}
 	}
 }

@@ -1,0 +1,522 @@
+package services
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/pocketbase/pocketbase/core"
+
+	"github.com/KevinBonnoron/melody-manager/api/internal/domain"
+)
+
+// stallingProbe puts an ffprobe on the path that waits for a file to appear, and tells when it was started.
+func stallingProbe(t *testing.T) (started func(), release func()) {
+	t.Helper()
+	bin, marks := t.TempDir(), t.TempDir()
+	script := "#!/bin/sh\nif [ ! -e \"$PROBE_RELEASE\" ]; then\n  touch \"$PROBE_MARK\"\n  while [ ! -e \"$PROBE_RELEASE\" ]; do sleep 0.02; done\nfi\necho 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "ffprobe"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mark, gate := filepath.Join(marks, "mark"), filepath.Join(marks, "release")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PROBE_MARK", mark)
+	t.Setenv("PROBE_RELEASE", gate)
+
+	started = func() {
+		t.Helper()
+		deadline := time.After(10 * time.Second)
+		for !exists(mark) {
+			select {
+			case <-deadline:
+				t.Fatal("the media was never read")
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	}
+	release = func() { writeFile(t, gate) }
+	t.Cleanup(release)
+	return started, release
+}
+
+func TestAStalledMediaReadDoesNotHoldUpAnEdit(t *testing.T) {
+	f := newRegroupFixture(t)
+	file := local(f, "Channel/Album/01.flac")
+	writeFile(t, file)
+	started, _ := stallingProbe(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	imported := make(chan error, 1)
+	go func() { imported <- ImportLocalPath(ctx, f.app, file, nil) }()
+	started()
+
+	held := make(chan func(), 1)
+	go func() { held <- HoldPaths(local(f, "Channel/Elsewhere")) }()
+	select {
+	case release := <-held:
+		release()
+	case <-time.After(2 * time.Second):
+		t.Error("an unrelated edit could not begin while a file was being read")
+	}
+
+	cancel()
+	select {
+	case <-imported:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the import never finished")
+	}
+}
+
+func TestAKnownFileIsInspectedBeforeTheGateIsTaken(t *testing.T) {
+	f := newRegroupFixture(t)
+	track := f.localTrack(f.album("Album"), "One", "Channel/Album/01.flac")
+	track.Set("availability", AvailabilityNone)
+	f.save(track)
+	file := local(f, "Channel/Album/01.flac")
+
+	inspectedFirst := func(write func() error) error {
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+		return write()
+	}
+	if err := ImportLocalPath(t.Context(), f.app, file, inspectedFirst); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.reload(track).GetString("availability"); got != AvailabilityFile {
+		t.Fatalf("availability = %q: the file was inspected inside the gate, where a stalled share holds up the watcher's root switch", got)
+	}
+}
+
+func TestScanSkipsAFileThatWentWhileItWasRead(t *testing.T) {
+	f := newRegroupFixture(t)
+	setLocalPath(f, f.localRoot)
+	file := local(f, "Aaa/Single/01.flac")
+	writeFile(t, file)
+	started, _ := stallingProbe(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	type outcome struct {
+		result ScanResult
+		err    error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		result, err := ScanLocal(ctx, f.app)
+		done <- outcome{result, err}
+	}()
+	started()
+
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	got := <-done
+	if got.err != nil || got.result.Added != 0 {
+		t.Fatalf("scan = %+v, %v; want the vanished file left out", got.result, got.err)
+	}
+	if count, err := f.app.CountRecords("tracks"); err != nil || count != 0 {
+		t.Fatalf("got %d tracks (%v), want none: a file that is gone was imported", count, err)
+	}
+}
+
+func TestScanLeavesADownloadAloneWhoseFolderAnEditRenamedDuringTheWalk(t *testing.T) {
+	f := newRegroupFixture(t)
+	setLocalPath(f, f.root)
+	zed := f.artistNamed("Zed")
+	album := f.albumBy("Old", zed)
+	f.downloadedBy(album, zed, 1, "Song")
+	writeFile(t, filepath.Join(f.root, "Aaa", "Single", "01.flac"))
+	started, _ := stallingProbe(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan ScanResult, 1)
+	go func() {
+		result, _ := ScanLocal(ctx, f.app)
+		done <- result
+	}()
+	started()
+
+	name := "New"
+	if err := EditAlbums(f.app, []string{album.Id}, AlbumEdit{Name: &name}); err != nil {
+		t.Fatal(err)
+	}
+	wasNow := moveNow
+	t.Cleanup(func() { moveNow = wasNow })
+	moveNow = func() time.Time { return time.Now().Add(time.Hour) }
+	cancel()
+	<-done
+	if count, err := f.app.CountRecords("tracks"); err != nil || count != 2 {
+		t.Fatalf("got %d tracks (%v), want the download and the one new file: the renamed download was imported as a local track", count, err)
+	}
+}
+
+func TestScanDoesNotWaitOnAPipeThatIsNamedLikeAudio(t *testing.T) {
+	f := newRegroupFixture(t)
+	setLocalPath(f, f.localRoot)
+	pipe := local(f, "Aaa/Single/pipe.flac")
+	mkdirs(t, filepath.Dir(pipe))
+	if err := syscall.Mkfifo(pipe, 0o644); err != nil {
+		t.Skipf("no pipes here: %v", err)
+	}
+
+	done := make(chan ScanResult, 1)
+	go func() {
+		result, _ := ScanLocal(t.Context(), f.app)
+		done <- result
+	}()
+	select {
+	case result := <-done:
+		if result.Added != 0 {
+			t.Fatalf("scan = %+v, want the pipe left out", result)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the scan waited on a pipe")
+	}
+}
+
+func TestScanDoesNotKeepWhatItReadFromAFileThatWasReplaced(t *testing.T) {
+	f := newRegroupFixture(t)
+	setLocalPath(f, f.localRoot)
+	file := local(f, "Aaa/Single/01.flac")
+	writeFile(t, file)
+	started, _ := stallingProbe(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan ScanResult, 1)
+	go func() {
+		result, _ := ScanLocal(ctx, f.app)
+		done <- result
+	}()
+	started()
+
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("a different recording"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if result := <-done; result.Added != 0 {
+		t.Fatalf("scan = %+v, want nothing taken from a file that changed while it was read", result)
+	}
+	if count, err := f.app.CountRecords("tracks"); err != nil || count != 0 {
+		t.Fatalf("got %d tracks (%v), want none", count, err)
+	}
+}
+
+func TestScanDoesNotProbeTheFilesOfADownloadFolder(t *testing.T) {
+	f := newRegroupFixture(t)
+	setLocalPath(f, f.root)
+	f.track(f.album("Album"), "Song", nil)
+	stallingProbe(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+
+	if result, err := ScanLocal(ctx, f.app); err != nil || result.Added != 0 {
+		t.Fatalf("scan = %+v, %v; want the download left alone", result, err)
+	}
+	if exists(os.Getenv("PROBE_MARK")) {
+		t.Fatal("a file of a download folder was probed before the folder was excluded")
+	}
+}
+
+func TestScanRecognisesADownloadFolderReachedThroughAnAlias(t *testing.T) {
+	f := newRegroupFixture(t)
+	setLocalPath(f, f.root)
+	f.track(f.album("Alias"), "Song", nil)
+	alias, real := filepath.Join(f.root, "Channel", "Alias"), filepath.Join(f.root, "Channel", "Real")
+	if err := os.Rename(alias, real); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, alias); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+	_, release := stallingProbe(t)
+	release()
+
+	if result, err := ScanLocal(t.Context(), f.app); err != nil || result.Added != 0 {
+		t.Fatalf("scan = %+v, %v; want the download found through its alias left alone", result, err)
+	}
+	if count, err := f.app.CountRecords("tracks"); err != nil || count != 1 {
+		t.Fatalf("got %d tracks (%v), want the download only", count, err)
+	}
+}
+
+func TestAPipeNamedLikeADownloadIsNoRecording(t *testing.T) {
+	f := newRegroupFixture(t)
+	track := f.track(f.album("Album"), "Song", nil)
+	pipe := filepath.Join(f.root, "Channel", "Album", "01 - Song.m4a")
+	if err := os.Remove(pipe); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(pipe, 0o644); err != nil {
+		t.Skipf("no pipes here: %v", err)
+	}
+
+	for _, mode := range []lookupMode{lookupPlay, lookupExact, lookupMove} {
+		if found, _ := findLocalFile(f.app, track, localRoots(f.app), nil, mode); found.path != "" {
+			t.Fatalf("mode %d: lookup returned %q, a pipe", mode, found.path)
+		}
+	}
+}
+
+func TestAKnownTrackWhoseFileBecameAPipeIsNotReportedPresent(t *testing.T) {
+	f := newRegroupFixture(t)
+	track := f.localTrack(f.album("Album"), "One", "Channel/Album/01.flac")
+	track.Set("availability", AvailabilityNone)
+	f.save(track)
+	file := local(f, "Channel/Album/01.flac")
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(file, 0o644); err != nil {
+		t.Skipf("no pipes here: %v", err)
+	}
+
+	if err := ImportLocalPath(t.Context(), f.app, file, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.reload(track).GetString("availability"); got != AvailabilityNone {
+		t.Fatalf("availability = %q, want %q: a pipe is not the recording", got, AvailabilityNone)
+	}
+}
+
+func TestMarkingAFilePresentKeepsATitleEditedAfterTheRecordWasRead(t *testing.T) {
+	f := newRegroupFixture(t)
+	track := f.localTrack(f.album("Album"), "Old", "Channel/Album/01.flac")
+	track.Set("availability", AvailabilityNone)
+	f.save(track)
+	read := f.reload(track)
+
+	edited := f.reload(track)
+	edited.Set("title", "New")
+	f.save(edited)
+
+	if changed, err := setLocalPresence(f.app, []*core.Record{read}, true); err != nil || changed != 1 {
+		t.Fatalf("changed %d, %v; want the one record restored", changed, err)
+	}
+	fresh := f.reload(track)
+	if got := fresh.GetString("title"); got != "New" {
+		t.Fatalf("title = %q, want New: restoring the file wrote the stale title back", got)
+	}
+	if got := fresh.GetString("availability"); got != AvailabilityFile {
+		t.Fatalf("availability = %q, want %q", got, AvailabilityFile)
+	}
+}
+
+func TestAnImportThatCouldNotProbeItsDurationIsMeasuredByTheNextScan(t *testing.T) {
+	f := newRegroupFixture(t)
+	setLocalPath(f, f.localRoot)
+	file := local(f, "Aaa/Single/01.flac")
+	writeFile(t, file)
+	past := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(file, past, past); err != nil {
+		t.Fatal(err)
+	}
+	tracks, err := f.app.FindCollectionByNameOrId("tracks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracks.Fields.Add(&core.AutodateField{Name: "updated", OnCreate: true, OnUpdate: true})
+	if err := f.app.Save(tracks); err != nil {
+		t.Fatal(err)
+	}
+	_, release := stallingProbe(t)
+	release()
+	refused, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if err := ImportLocalPath(refused, f.app, file, nil); err != nil {
+		t.Fatal(err)
+	}
+	track, err := f.app.FindFirstRecordByData("tracks", "origin", "file://"+file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta domain.TrackMetadata
+	if err := track.UnmarshalJSONField("metadata", &meta); err != nil || !meta.Unmeasured || track.GetInt("duration") != 0 {
+		t.Fatalf("duration %d, metadata %+v (%v); want an unmeasured record", track.GetInt("duration"), meta, err)
+	}
+
+	if _, err := ScanLocal(t.Context(), f.app); err != nil {
+		t.Fatal(err)
+	}
+	track = f.reload(track)
+	meta = domain.TrackMetadata{}
+	if err := track.UnmarshalJSONField("metadata", &meta); err != nil {
+		t.Fatal(err)
+	}
+	if got := track.GetInt("duration"); got != 1 || meta.Unmeasured || meta.MeasuredFrom == nil {
+		t.Fatalf("duration %d, metadata %+v; want the 1 the probe measured, recorded as measured", got, meta)
+	}
+}
+
+func TestAFileThatIsThereIsNotMarkedGoneAndTheGateIsNotEntered(t *testing.T) {
+	f := newRegroupFixture(t)
+	track := f.localTrack(f.album("Album"), "One", "Channel/Album/01.flac")
+	file := local(f, "Channel/Album/01.flac")
+	gate := func(write func() error) error {
+		t.Error("the generation gate was entered for a file that is on the disk")
+		return write()
+	}
+
+	if changed, err := SetLocalFilePresence(f.app, file, false, gate); err != nil || changed != 0 {
+		t.Fatalf("changed %d, %v; want nothing changed for a file that is there", changed, err)
+	}
+	if got := f.reload(track).GetString("availability"); got != AvailabilityFile {
+		t.Fatalf("availability = %q, want %q", got, AvailabilityFile)
+	}
+
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	passed := false
+	open := func(write func() error) error { passed = true; return write() }
+	if changed, err := SetLocalFilePresence(f.app, file, false, open); err != nil || changed != 1 || !passed {
+		t.Fatalf("changed %d, %v, gate entered %v; want the missing file marked gone through the gate", changed, err, passed)
+	}
+}
+
+func TestANewFilesFoldersAreResolvedOutsideTheGateAndRecheckedAtAdmission(t *testing.T) {
+	setup := func(t *testing.T) (*regroupFixture, string, *downloadFolders, *bool) {
+		f := newRegroupFixture(t)
+		file := local(f, "Aaa/Single/01.flac")
+		writeFile(t, file)
+		_, release := stallingProbe(t)
+		release()
+		inGate := false
+		folders := &downloadFolders{
+			load: func() (map[string]bool, error) {
+				if inGate {
+					t.Error("the download folders were read under the gate")
+				}
+				return map[string]bool{}, nil
+			},
+			place: func(dir string) string {
+				if inGate {
+					t.Error("a folder was resolved on the filesystem under the gate")
+				}
+				return dir
+			},
+		}
+		return f, file, folders, &inGate
+	}
+
+	t.Run("folders moved before admission and the file now sits in a download folder", func(t *testing.T) {
+		f, file, folders, inGate := setup(t)
+		gate := func(write func() error) error {
+			folderMoves.Add(1)
+			folders.load = func() (map[string]bool, error) {
+				if *inGate {
+					t.Error("the download folders were read under the gate")
+				}
+				return map[string]bool{filepath.Dir(file): true}, nil
+			}
+			*inGate = true
+			defer func() { *inGate = false }()
+			return write()
+		}
+
+		if _, err := importFile(t.Context(), f.app, file, gate, folders); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.app.FindFirstRecordByData("tracks", "origin", "file://"+file); err == nil {
+			t.Fatal("a download was imported as a local track")
+		}
+	})
+
+	t.Run("folders moved before admission and the file is still no download", func(t *testing.T) {
+		f, file, folders, inGate := setup(t)
+		moved := false
+		gate := func(write func() error) error {
+			if !moved {
+				moved = true
+				folderMoves.Add(1)
+			}
+			*inGate = true
+			defer func() { *inGate = false }()
+			return write()
+		}
+
+		if _, err := importFile(t.Context(), f.app, file, gate, folders); err != nil {
+			t.Fatal(err)
+		}
+		track, err := f.app.FindFirstRecordByData("tracks", "origin", "file://"+file)
+		if err != nil {
+			t.Fatalf("the file was not imported: %v", err)
+		}
+		if track.GetString("title") != "01" || track.GetInt("duration") != 1 || track.GetString("source") != localSource {
+			t.Fatalf("imported title %q, duration %d, source %q; want 01, 1, local", track.GetString("title"), track.GetInt("duration"), track.GetString("source"))
+		}
+	})
+}
+
+func TestAStalledBackfillInspectionDoesNotHoldUpAnUnrelatedEdit(t *testing.T) {
+	for _, step := range []string{"guard resolution", "content recheck"} {
+		t.Run(step, func(t *testing.T) {
+			f, _, track, path := localTypeFixture(t)
+			other := f.album("Other")
+			_, releaseProbe := stallingProbe(t)
+			releaseProbe()
+			entered, release := make(chan struct{}), make(chan struct{})
+			oldSpellings, oldStat := scanGuardSpellings, scanRestat
+			if step == "guard resolution" {
+				scanGuardSpellings = func(path string) []string {
+					close(entered)
+					<-release
+					return oldSpellings(path)
+				}
+			} else {
+				scanRestat = func(path string) (os.FileInfo, error) {
+					close(entered)
+					<-release
+					return oldStat(path)
+				}
+			}
+			done := make(chan error, 1)
+			edited := make(chan error, 1)
+			editPending := false
+			go func() {
+				if step == "guard resolution" {
+					done <- updateTracksAt(f.app, path, []string{track.Id}, func(*core.Record) bool { return false })
+				} else {
+					done <- remeasureChanged(t.Context(), f.app, path, []*core.Record{track})
+				}
+			}()
+			defer func() {
+				close(release)
+				if err := <-done; err != nil {
+					t.Errorf("backfill failed: %v", err)
+				}
+				if editPending {
+					<-edited
+				}
+				scanGuardSpellings, scanRestat = oldSpellings, oldStat
+			}()
+
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the inspection did not start")
+			}
+			editPending = true
+			go func() { edited <- EditAlbums(f.app, []string{other.Id}, AlbumEdit{Year: SetTo(2021)}) }()
+			select {
+			case err := <-edited:
+				editPending = false
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("an unrelated edit waited for a stalled scan inspection")
+			}
+			if got := f.reload(other).GetInt("year"); got != 2021 {
+				t.Fatalf("year = %d, want the unrelated edit's 2021", got)
+			}
+		})
+	}
+}

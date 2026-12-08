@@ -29,6 +29,10 @@ type TrackMetadata struct {
 	SpotifyID     string    `json:"spotifyId,omitempty"`
 	YoutubeID     string    `json:"youtubeId,omitempty"`
 	MeasuredFrom  *int64    `json:"measuredFrom,omitempty"`
+	Unmeasured    bool      `json:"unmeasured,omitempty"`
+	// CutStart and CutEnd are the bounds the downloaded file was cut to, which lag StartTime and EndTime until it is cut again.
+	CutStart *float64 `json:"cutStart,omitempty"`
+	CutEnd   *float64 `json:"cutEnd,omitempty"`
 }
 
 // ResolvedTrack is what a provider returns when resolving a URL, not yet persisted.

@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 // Format describes a transcode target (mirrors shared/configs/transcode.config).
@@ -75,15 +77,91 @@ func FormatFor(name string) (Format, bool) {
 	return f, ok
 }
 
+// probeTimeout bounds a probe, so a file on a stalled share cannot hold its caller for good.
+var probeTimeout = 30 * time.Second
+
+// A stalled probe keeps its slots until its process is gone.
+var (
+	probeSlots     = make(chan struct{}, 16)
+	probeGroupSize = 4
+	probeGroups    = struct {
+		sync.Mutex
+		slots map[string]chan struct{}
+	}{slots: map[string]chan struct{}{}}
+)
+
+// ErrProbesBusy reports that the probes allowed for a group, or in all, are still running, so none was started.
+var ErrProbesBusy = errors.New("too many probes are still running")
+
+type probeGroupKey struct{}
+
+// WithProbeGroup makes the probes of ctx share the capacity of one group, so a stalled mount cannot use up what others need.
+func WithProbeGroup(ctx context.Context, group string) context.Context {
+	return context.WithValue(ctx, probeGroupKey{}, group)
+}
+
+func groupSlots(ctx context.Context) chan struct{} {
+	group, _ := ctx.Value(probeGroupKey{}).(string)
+	probeGroups.Lock()
+	defer probeGroups.Unlock()
+	slots := probeGroups.slots[group]
+	if slots == nil {
+		slots = make(chan struct{}, probeGroupSize)
+		probeGroups.slots[group] = slots
+	}
+
+	return slots
+}
+
+// probeOutput is replaceable so a test can stand in for a process that outlives its kill.
+var probeOutput = func(ctx context.Context, input string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "ffprobe",
+		"-v", "error", "-show_entries", "format=duration",
+		"-of", "default=noprint_wrappers=1:nokey=1", input)
+	cmd.WaitDelay = time.Second
+	return cmd.Output()
+}
+
 // ProbeDuration returns the media duration in seconds via ffprobe.
 func ProbeDuration(ctx context.Context, input string) (float64, error) {
-	out, err := exec.CommandContext(ctx, "ffprobe",
-		"-v", "error", "-show_entries", "format=duration",
-		"-of", "default=noprint_wrappers=1:nokey=1", input).Output()
-	if err != nil {
-		return 0, err
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	group, slots := groupSlots(ctx), probeSlots
+	select {
+	case group <- struct{}{}:
+	default:
+		return 0, ErrProbesBusy
 	}
-	return strconv.ParseFloat(trimSpace(string(out)), 64)
+	select {
+	case slots <- struct{}{}:
+	default:
+		<-group
+		return 0, ErrProbesBusy
+	}
+
+	type result struct {
+		out []byte
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, err := probeOutput(ctx, input)
+		<-slots
+		<-group
+		done <- result{out, err}
+	}()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			if err := ctx.Err(); err != nil {
+				return 0, err
+			}
+			return 0, r.err
+		}
+		return strconv.ParseFloat(trimSpace(string(r.out)), 64)
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
 }
 
 // Peaks decodes mono s16le PCM and reduces it to num normalised peaks [0,1].
