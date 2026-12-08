@@ -76,6 +76,18 @@ func (s *Service) Update(id string, fn func(*Task)) {
 	}
 }
 
+// Get returns a snapshot of one task.
+func (s *Service) Get(id string) (Task, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	t, ok := s.tasks[id]
+	if !ok {
+		return Task{}, false
+	}
+
+	return *t, true
+}
+
 // List returns a snapshot of all tasks.
 func (s *Service) List() []Task {
 	s.mu.RLock()

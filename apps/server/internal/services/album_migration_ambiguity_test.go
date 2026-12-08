@@ -14,11 +14,13 @@ func TestAlbumMigrationSkipsAmbiguousGroupsAndCompletesOtherAlbums(t *testing.T)
 		tracks     int
 		secondFile bool
 		suffixOnly bool
+		localOwned bool
 	}{
-		{"two tracks share one file", 2, false, false},
-		{"two same-title tracks and numbered files", 2, true, false},
-		{"one track with two candidate files", 1, true, false},
-		{"only another track's suffix-matching file exists", 2, false, true},
+		{"two tracks share one file", 2, false, false, false},
+		{"two same-title tracks and numbered files", 2, true, false, false},
+		{"one track with two candidate files", 1, true, false, false},
+		{"only another track's suffix-matching file exists", 2, false, true, false},
+		{"a local track owns the matched file", 1, false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newRegroupFixture(t)
@@ -43,6 +45,13 @@ func TestAlbumMigrationSkipsAmbiguousGroupsAndCompletesOtherAlbums(t *testing.T)
 					t.Fatal(err)
 				}
 				firstPath = filepath.Join(filepath.Dir(firstPath), "01 - Opening - Song.m4a")
+			}
+			if tc.localOwned {
+				rel, err := filepath.Rel(f.localRoot, firstPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.localTrack(f.album("Elsewhere"), "Local", rel)
 			}
 			if err := os.WriteFile(firstPath, []byte("original recording"), 0o644); err != nil {
 				t.Fatal(err)
@@ -104,5 +113,53 @@ func TestAlbumMigrationSkipsAmbiguousGroupsAndCompletesOtherAlbums(t *testing.T)
 				t.Fatalf("one-shot migration was not completed: pending=%d, error=%v", pending, err)
 			}
 		})
+	}
+}
+
+func TestAlbumMigrationSplitsATrackWhoseDownloadIsMissing(t *testing.T) {
+	f := newRegroupFixture(t)
+	legacy := f.album("Channel - youtube")
+	track := f.track(legacy, "Song", nil)
+	if err := os.Remove(filepath.Join(f.root, "Channel", "Channel - youtube", "01 - Song.m4a")); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{"CREATE TABLE _album_type_backfill (pending INTEGER NOT NULL)", "INSERT INTO _album_type_backfill VALUES (1)"} {
+		if _, err := f.app.DB().NewQuery(query).Execute(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := CompleteAlbumTypeMigration(t.Context(), f.app); err != nil {
+		t.Fatalf("a missing download blocked the migration: %v", err)
+	}
+	if f.reload(track).GetString("album") == legacy.Id {
+		t.Fatal("the track was left in the legacy album")
+	}
+}
+
+func TestAlbumMigrationSkipsAGroupWhoseLaterTrackWouldBeRefusedForASharedKey(t *testing.T) {
+	f := newRegroupFixture(t)
+	legacy, alias := f.album("Channel - youtube"), f.album("Alias")
+	first, second := f.track(legacy, "First", nil), f.track(legacy, "Second", nil)
+	f.track(alias, "Second", nil)
+	if err := os.RemoveAll(filepath.Join(f.root, "Channel", "Alias")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("Channel - youtube", filepath.Join(f.root, "Channel", "Alias")); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+	for _, query := range []string{"CREATE TABLE _album_type_backfill (pending INTEGER NOT NULL)", "INSERT INTO _album_type_backfill VALUES (1)"} {
+		if _, err := f.app.DB().NewQuery(query).Execute(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := CompleteAlbumTypeMigration(t.Context(), f.app); err != nil {
+		t.Fatalf("a group another album shares a file with failed the migration: %v", err)
+	}
+	for _, track := range []*core.Record{first, second} {
+		if f.reload(track).GetString("album") != legacy.Id {
+			t.Fatalf("track %s left the legacy album: the group was left partly split", track.GetString("title"))
+		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/KevinBonnoron/melody-manager/api/internal/providers"
@@ -96,8 +97,10 @@ func TestWithinRootRejectsPathsOutside(t *testing.T) {
 
 func resolvesUnderAnyRoot(path string, roots []string) bool {
 	for _, root := range roots {
-		if p, ok := withinRoot(root, path); ok && fileExists(p) {
-			return true
+		if p, ok := withinRoot(root, path); ok {
+			if found, _ := regularFile(p); found {
+				return true
+			}
 		}
 	}
 	return false
@@ -313,5 +316,149 @@ func TestAFailureNeverAnswersInItsOwnWords(t *testing.T) {
 		if strings.Contains(code, secret) {
 			t.Fatalf("the answer carries %q", secret)
 		}
+	}
+}
+
+func TestALinkWithoutARegularFileBehindItIsNoRecording(t *testing.T) {
+	f := newRegroupFixture(t)
+	track := f.track(f.album("Album"), "Song", nil)
+	dir := filepath.Join(f.root, "Channel", "Album")
+	if err := os.Remove(filepath.Join(dir, "01 - Song.m4a")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "03 - Song.m4a"))
+	mkdirs(t, filepath.Join(dir, "folder"))
+	for name, target := range map[string]string{"01 - Song.m4a": "missing.m4a", "02 - Song.m4a": "folder"} {
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Skipf("no symlinks here: %v", err)
+		}
+	}
+
+	found, err := findLocalFile(f.app, track, localRoots(f.app), nil, lookupMove)
+	if err != nil || found.path != filepath.Join(dir, "03 - Song.m4a") || found.link {
+		t.Fatalf("found %+v (%v), want the one regular file", found, err)
+	}
+}
+
+func TestAnUnreadableLinkOfAnotherTitleDoesNotHideARecording(t *testing.T) {
+	f := newRegroupFixture(t)
+	track := f.track(f.album("Album"), "Song", nil)
+	dir := filepath.Join(f.root, "Channel", "Album")
+	if err := os.Symlink("05 - Other.m4a", filepath.Join(dir, "05 - Other.m4a")); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+
+	for _, mode := range []lookupMode{lookupPlay, lookupExact, lookupMove} {
+		found, err := findLocalFile(f.app, track, localRoots(f.app), nil, mode)
+		if err != nil || found.path != filepath.Join(dir, "01 - Song.m4a") {
+			t.Fatalf("mode %d: found %+v (%v), want the recording the stray link has nothing to do with", mode, found, err)
+		}
+	}
+}
+
+func TestPlaybackKeepsARecordingWhenAnotherMatchingEntryCannotBeInspected(t *testing.T) {
+	f := newRegroupFixture(t)
+	track := f.track(f.album("Album"), "Song", nil)
+	dir := filepath.Join(f.root, "Channel", "Album")
+	if err := os.Symlink("00 - Song.m4a", filepath.Join(dir, "00 - Song.m4a")); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+
+	if found, err := findLocalFile(f.app, track, localRoots(f.app), nil, lookupPlay); err != nil || found.path != filepath.Join(dir, "01 - Song.m4a") {
+		t.Fatalf("found %+v (%v), want the recording that can be read", found, err)
+	}
+	if _, err := findLocalFile(f.app, track, localRoots(f.app), nil, lookupExact); err == nil {
+		t.Fatal("an edit's lookup went on past an entry it could not inspect")
+	}
+}
+
+func TestPlaybackReturnsTheFirstPlayableMatchWithoutLookingAtTheLaterOnes(t *testing.T) {
+	f := newRegroupFixture(t)
+	track := f.track(f.album("Album"), "Song", nil)
+	dir := filepath.Join(f.root, "Channel", "Album")
+	if err := os.Symlink(filepath.Join(dir, "01 - Song.m4a"), filepath.Join(dir, "02 - Song.m4a")); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+	var looked []string
+	was := statPlayable
+	t.Cleanup(func() { statPlayable = was })
+	statPlayable = func(path string) (os.FileInfo, error) {
+		looked = append(looked, filepath.Base(path))
+		return was(path)
+	}
+
+	if found, err := findLocalFile(f.app, track, localRoots(f.app), nil, lookupPlay); err != nil || found.path != filepath.Join(dir, "01 - Song.m4a") || len(looked) != 0 {
+		t.Fatalf("found %+v (%v) after looking at %v, want the first match with no later candidate inspected", found, err, looked)
+	}
+	if _, err := findLocalFile(f.app, track, localRoots(f.app), nil, lookupExact); err != nil || len(looked) == 0 {
+		t.Fatalf("an edit's lookup skipped the later candidate (err %v, looked at %v), want every match inspected", err, looked)
+	}
+}
+
+func TestAPathWithAComponentThatCannotBeInspectedIsNotContainedInTheRoot(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("the permission check does not bind root")
+	}
+	root, outside := t.TempDir(), t.TempDir()
+	dir := filepath.Join(root, "dir")
+	mkdirs(t, dir)
+	if err := os.Symlink(outside, filepath.Join(dir, "out")); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+
+	if _, ok := withinRoot(root, filepath.Join(dir, "out", "x")); ok {
+		t.Fatal("a link that could not be looked at was taken to stay inside the root")
+	}
+	if _, ok := withinRoot(root, filepath.Join(root, "missing", "x")); !ok {
+		t.Fatal("a path that is only not there yet was taken to leave the root")
+	}
+}
+
+func TestPlaybackKeepsAnInspectionErrorUntilItFindsAContainedRecording(t *testing.T) {
+	f := newRegroupFixture(t)
+	track := f.track(f.album("Album"), "Song", nil)
+	dir := filepath.Join(f.root, "Channel", "Album")
+	if err := os.Remove(filepath.Join(dir, "01 - Song.m4a")); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "song.m4a")
+	writeFile(t, outside)
+	for name, target := range map[string]string{"00 - Song.m4a": "00 - Song.m4a", "02 - Song.m4a": outside} {
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Skipf("no symlinks here: %v", err)
+		}
+	}
+	for _, mode := range []lookupMode{lookupPlay, lookupExact, lookupMove} {
+		if found, err := findLocalFile(f.app, track, localRoots(f.app), nil, mode); !errors.Is(err, syscall.ELOOP) || found.path != "" {
+			t.Fatalf("mode %d: found %+v, %v; want the inspection error rather than clean absence", mode, found, err)
+		}
+	}
+	inside := filepath.Join(dir, "03 - Song.m4a")
+	writeFile(t, inside)
+	if found, err := findLocalFile(f.app, track, localRoots(f.app), nil, lookupPlay); err != nil || found.path != inside {
+		t.Fatalf("found %+v, %v; want the usable contained recording", found, err)
+	}
+}
+
+func TestALocalOriginOnlyTraversesAnExistingDirectoryBeforeDotDot(t *testing.T) {
+	f := newRegroupFixture(t)
+	track := f.localTrack(f.album("Old"), "One", "Channel/Old/01.flac")
+	dir := local(f, "Channel/Old")
+	link := filepath.Join(dir, "linked.flac")
+	if err := os.Symlink("missing/../01.flac", link); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+	track.Set("origin", "file://"+link)
+	f.save(track)
+	if found, err := findLocalFile(f.app, track, localRoots(f.app), nil, lookupPlay); found.path != "" {
+		t.Fatalf("found %+v (%v), want a broken origin while its intermediate directory is missing", found, err)
+	}
+	mkdirs(t, filepath.Join(dir, "missing"))
+	if found, err := findLocalFile(f.app, track, localRoots(f.app), nil, lookupPlay); err != nil || found.path != filepath.Join(dir, "01.flac") {
+		t.Fatalf("found %+v (%v), want the recording reached through an existing directory and ..", found, err)
 	}
 }
