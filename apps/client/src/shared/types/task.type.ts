@@ -1,4 +1,4 @@
-export type TaskType = 'download' | 'resync' | 'scan' | 'import';
+export type TaskType = 'download' | 'resync' | 'scan' | 'import' | 'artwork';
 export type TaskStatus = 'pending' | 'running' | 'completed' | 'failed';
 
 export interface Task {

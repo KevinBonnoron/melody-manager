@@ -4,7 +4,6 @@ import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { albumsClient } from '@/clients/albums.client';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
-import { useAlbumTracks } from '@/hooks/use-tracks';
 import type { Album } from '@/shared';
 
 interface Props {
@@ -13,16 +12,10 @@ interface Props {
 
 export function DownloadAlbumMenuItem({ album }: Props) {
   const { t } = useTranslation();
-  const { data: tracks = [] } = useAlbumTracks(album.id);
   const [isDownloading, setIsDownloading] = useState(false);
-  const allDownloaded = tracks.length > 0 && tracks.every((track) => track.availability === 'file');
-  const isYouTubeAlbum = tracks.some((t) => t.origin.includes('youtube.com') || t.origin.includes('youtu.be'));
-  if (!isYouTubeAlbum) {
-    return null;
-  }
 
   const handleDownload = async () => {
-    if (allDownloaded || isDownloading) {
+    if (isDownloading) {
       return;
     }
 
@@ -38,9 +31,9 @@ export function DownloadAlbumMenuItem({ album }: Props) {
   };
 
   return (
-    <DropdownMenuItem onSelect={handleDownload} disabled={allDownloaded || isDownloading}>
+    <DropdownMenuItem onSelect={handleDownload} disabled={isDownloading}>
       <Download className="h-4 w-4 mr-2" />
-      {allDownloaded ? t('AlbumActionsMenu.downloaded') : t('AlbumActionsMenu.download')}
+      {t('AlbumActionsMenu.download')}
     </DropdownMenuItem>
   );
 }

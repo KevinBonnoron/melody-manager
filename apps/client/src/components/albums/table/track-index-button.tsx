@@ -41,10 +41,10 @@ export function TrackIndexButton({ index, track, contextTracks }: Props) {
     }
 
     if (isCurrentlyPlaying) {
-      return <Pause className="absolute inset-0 m-auto h-4 w-4 text-muted-foreground group-hover:opacity-0 transition-[opacity]" fill="currentColor" />;
+      return <Pause className="absolute inset-0 m-auto h-4 w-4 text-muted-foreground group-hover:opacity-0 transition-[opacity] [[data-select-mode]_&]:opacity-100" fill="currentColor" />;
     }
 
-    return <span className={`text-sm absolute inset-0 flex items-center justify-center transition-opacity ${isCurrentTrack ? 'text-primary' : ''} group-hover:opacity-0`}>{index}</span>;
+    return <span className={`text-sm absolute inset-0 flex items-center justify-center transition-opacity ${isCurrentTrack ? 'text-primary' : ''} group-hover:opacity-0 [[data-select-mode]_&]:opacity-100`}>{index}</span>;
   };
 
   const hoverContent = () => {
@@ -56,7 +56,7 @@ export function TrackIndexButton({ index, track, contextTracks }: Props) {
       <Button
         size="icon"
         variant="ghost"
-        className="h-8 w-8 absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 transition-opacity opacity-0 group-hover:opacity-100 text-primary hover:!bg-transparent hover:!text-primary"
+        className="h-8 w-8 absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 transition-opacity opacity-0 group-hover:opacity-100 text-primary hover:!bg-transparent hover:!text-primary [[data-select-mode]_&]:hidden"
         onClick={(e) => {
           e.stopPropagation();
           handleClick();
