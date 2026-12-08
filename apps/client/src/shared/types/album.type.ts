@@ -13,5 +13,6 @@ export interface Album extends PocketBaseRecord {
   type?: AlbumType | '';
   /** True once a person chose the type, so it is no longer worked out from the tracks. */
   typeLocked?: boolean;
+  artworkMissedAt?: string;
   artists: Artist['id'][];
 }

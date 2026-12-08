@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { type SelectionKind, SelectionScope } from '@/components/editor/selection';
 import { useCardHeight } from '@/hooks/use-card-height';
 import { cn } from '@/lib/utils';
 
@@ -9,13 +10,14 @@ interface Props<T> {
   className?: string;
   fallbackHeight: number;
   trailing?: ReactNode;
+  selectKind?: SelectionKind;
 }
 
-export function CardGrid<T>({ items, getKey, children, className, fallbackHeight, trailing }: Props<T>) {
+export function CardGrid<T>({ items, getKey, children, className, fallbackHeight, trailing, selectKind }: Props<T>) {
   const [cardHeight, measureCard] = useCardHeight(fallbackHeight);
   const reserve = { containIntrinsicSize: `auto ${cardHeight}px` };
 
-  return (
+  const grid = (
     <div className={cn('grid', className)}>
       {items.map((item, index) => (
         <div key={getKey(item)} ref={index === 0 ? measureCard : undefined} className="offscreen-skip" style={reserve}>
@@ -28,5 +30,13 @@ export function CardGrid<T>({ items, getKey, children, className, fallbackHeight
         </div>
       )}
     </div>
+  );
+
+  return selectKind ? (
+    <SelectionScope kind={selectKind} order={items.map(getKey)}>
+      {grid}
+    </SelectionScope>
+  ) : (
+    grid
   );
 }

@@ -1,11 +1,13 @@
 import { ListMusic, Music2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { LibraryButton } from '@/components/atoms/library-button';
+import { SourceLink } from '@/components/atoms/source-link';
 import { PageHeader } from '@/components/layout/page-header-block';
 import { PlayButton } from '@/components/tracks/play-button';
 import { TrackTable } from '@/components/tracks/track-table';
 import { usePlaylistRatings } from '@/hooks/use-ratings';
 import { getPlaylistCoverUrl } from '@/lib/cover-url';
+import { httpOrigin } from '@/lib/http-origin';
 import { formatDuration } from '@/lib/utils';
 import type { Playlist, Track } from '@/shared';
 import { PlaylistActionsMenu } from './playlist-actions-menu';
@@ -31,7 +33,7 @@ export function PlaylistPage({ playlist, tracks }: Props) {
   const coverUrl = getPlaylistCoverUrl(playlist);
   const displayName = usePlaylistName(playlist);
   const totalDuration = tracks.reduce((sum, { duration }) => sum + duration, 0);
-  const origin = playlist.origin ?? null;
+  const origin = httpOrigin(playlist.origin);
 
   return (
     <>
@@ -45,6 +47,12 @@ export function PlaylistPage({ playlist, tracks }: Props) {
             </span>
             <span>·</span>
             <span>{formatDuration(totalDuration, 'long')}</span>
+            {origin && (
+              <>
+                <span>·</span>
+                <SourceLink origin={origin} source={tracks[0]?.source} />
+              </>
+            )}
           </>
         }
         description={playlist.description}
@@ -54,7 +62,7 @@ export function PlaylistPage({ playlist, tracks }: Props) {
             {playlist.type !== 'smart' && <LibraryButton value={ratingOf(playlist.id)?.value} ready={ratingsReady} onLike={() => toggleLike(playlist.id)} onUndislike={() => toggleDislike(playlist.id)} />}
           </>
         }
-        menu={<PlaylistActionsMenu playlist={playlist} name={displayName} origin={origin ?? undefined} />}
+        menu={<PlaylistActionsMenu playlist={playlist} name={displayName} />}
       />
 
       {tracks.length === 0 ? (
