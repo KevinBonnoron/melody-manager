@@ -256,12 +256,15 @@ func (Spotify) ResolveCatalogTrack(ctx context.Context, rawURL string, cfg Confi
 	}
 
 	var out struct {
-		Name       string             `json:"name"`
-		Artists    []spotifyArtistRef `json:"artists"`
-		DurationMs int                `json:"duration_ms"`
-		Album      struct {
-			Name   string         `json:"name"`
-			Images []spotifyImage `json:"images"`
+		Name        string             `json:"name"`
+		Artists     []spotifyArtistRef `json:"artists"`
+		DurationMs  int                `json:"duration_ms"`
+		TrackNumber int                `json:"track_number"`
+		DiscNumber  int                `json:"disc_number"`
+		Album       struct {
+			Name        string         `json:"name"`
+			Images      []spotifyImage `json:"images"`
+			TotalTracks int            `json:"total_tracks"`
 		} `json:"album"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
@@ -275,6 +278,18 @@ func (Spotify) ResolveCatalogTrack(ctx context.Context, rawURL string, cfg Confi
 		AlbumName:  out.Album.Name,
 		CoverURL:   firstImage(out.Album.Images),
 		Source:     "spotify",
-		Metadata:   domain.TrackMetadata{SpotifyID: id},
+		Metadata: domain.TrackMetadata{
+			SpotifyID:   id,
+			TrackNumber: positive(out.TrackNumber),
+			DiscNumber:  positive(out.DiscNumber),
+			TotalTracks: positive(out.Album.TotalTracks),
+		},
 	}, nil
+}
+
+func positive(n int) *int {
+	if n <= 0 {
+		return nil
+	}
+	return &n
 }

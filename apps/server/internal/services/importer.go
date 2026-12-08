@@ -332,6 +332,9 @@ func resolvePlayable(ctx context.Context, app core.App, reg *providers.Registry,
 		out.CoverURL = meta.CoverURL
 	}
 	out.Metadata.SpotifyID = meta.Metadata.SpotifyID
+	out.Metadata.TrackNumber = meta.Metadata.TrackNumber
+	out.Metadata.DiscNumber = meta.Metadata.DiscNumber
+	out.Metadata.TotalTracks = meta.Metadata.TotalTracks
 	out.Source = playbackProvider
 	return out, nil
 }
