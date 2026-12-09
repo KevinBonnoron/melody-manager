@@ -1715,6 +1715,58 @@ func TestMergingArtistsPlacesTheDownloadsOfAJoinedAlbumInTheSurvivorsFolder(t *t
 	}
 }
 
+func TestMergingArtistsCombinesProjectedAlbumSourcesAtAnAbsentDestination(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		otherTitle string
+		collision  bool
+	}{{"distinct files", "Other Song", false}, {"filename collision", "Song", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRegroupFixture(t)
+			into := f.artistNamed("Main")
+			fromLive, intoLive := f.album("Live"), f.albumBy("Live", into)
+			fromLive.Set("videoOrigin", "https://youtu.be/video")
+			f.save(fromLive)
+			mine := f.downloadedBy(fromLive, f.artist, 1, "Song")
+			theirs := f.downloadedBy(fromLive, into, 1, tc.otherTitle)
+			destination := filepath.Join(f.root, "Main", AlbumDirectoryName(intoLive))
+			if exists(destination) {
+				t.Fatal("the destination must be absent for this regression")
+			}
+
+			err := MergeArtists(f.app, f.artist.Id, into.Id)
+			if tc.collision {
+				if !errors.Is(err, ErrNameTaken) {
+					t.Fatalf("got %v, want the filename collision refused", err)
+				}
+				for _, track := range []*core.Record{mine, theirs} {
+					artist := f.artist
+					if track == theirs {
+						artist = into
+					}
+					path := filepath.Join(f.root, sanitizeFilename(artist.GetString("name")), AlbumDirectoryName(fromLive), "01 - "+track.GetString("title")+".m4a")
+					if !exists(path) {
+						t.Fatalf("a refused merge moved %s", path)
+					}
+				}
+				if exists(destination) {
+					t.Fatal("a refused merge created the destination")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for track, title := range map[*core.Record]string{mine: "Song", theirs: "Other Song"} {
+				want := filepath.Join(destination, "01 - "+title+".m4a")
+				if got := localFile(f.app, f.reload(track), localRoots(f.app)); got != want {
+					t.Fatalf("%s is found at %q, want %q", title, got, want)
+				}
+			}
+		})
+	}
+}
+
 func TestMovingAnAlbumRefusesAnAbsoluteLinkWhoseDotDotLeadsBackThroughALinkIntoIt(t *testing.T) {
 	f := newRegroupFixture(t)
 	album := f.album("Old")

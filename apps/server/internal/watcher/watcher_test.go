@@ -957,3 +957,70 @@ func TestAStalledCheckOfAnOldRootDoesNotBlockTheSamePathUnderTheNewOne(t *testin
 		t.Fatalf("marked gone %v, want the missing file once, not again for the old root", gone)
 	}
 }
+
+func TestScanAdmissionKeepsStaleWorkOutOfTheReplacementRoot(t *testing.T) {
+	h := newHarness(t)
+	file := filepath.Join(t.TempDir(), "01.flac")
+	old := generation.Load()
+	options := localScanOptions(old)
+
+	generationMu.Lock()
+	generation.Add(1)
+	generationMu.Unlock()
+	unlockOld := options.PathLock(file)
+	defer unlockOld()
+	handle(nil, nil, fsnotify.Event{Name: file, Op: fsnotify.Remove}, generation.Load())
+	done := make(chan struct{})
+	go func() { h.work.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the replacement root waited for a stale scan's delayed admission")
+	}
+	if _, gone := h.seen(); !slices.Equal(gone, []string{file}) {
+		t.Fatalf("marked gone %v, want the replacement root independent of the stale scan lock", gone)
+	}
+
+	written := false
+	if err := options.Gate(func() error { written = true; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if written {
+		t.Fatal("the stale scan generation committed a write")
+	}
+}
+
+func TestActiveScanAndWatcherShareRootAdmission(t *testing.T) {
+	h := newHarness(t)
+	file := filepath.Join(t.TempDir(), "01.flac")
+	gen := generation.Load()
+	options := localScanOptions(gen)
+	unlock := options.PathLock(file)
+	var unlockOnce sync.Once
+	release := func() { unlockOnce.Do(unlock) }
+	defer release()
+
+	handle(nil, nil, fsnotify.Event{Name: file, Op: fsnotify.Remove}, gen)
+	deadline := time.After(5 * time.Second)
+	for {
+		pathLocks.Lock()
+		waiting := pathLocks.held[lockKey{gen, file}].users == 2
+		pathLocks.Unlock()
+		if waiting {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("the watcher did not join the active scan's path admission")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	if _, gone := h.seen(); len(gone) != 0 {
+		t.Fatalf("marked gone %v while the active scan held root admission", gone)
+	}
+	release()
+	h.work.Wait()
+	if _, gone := h.seen(); !slices.Equal(gone, []string{file}) {
+		t.Fatalf("marked gone %v, want the removal after active scan admission", gone)
+	}
+}

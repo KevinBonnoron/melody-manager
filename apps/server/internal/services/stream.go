@@ -466,6 +466,7 @@ const prefixChunk = 4 << 20
 const probeRetryDelay = 25 * time.Millisecond
 
 var probeDuration = ffmpeg.ProbeDuration
+var probeAdmissionTimeout = 10 * time.Second
 
 const extractionTimeout = 5 * time.Minute
 
@@ -499,23 +500,27 @@ func downloadPrefix(ctx context.Context, url string, seconds float64) (string, e
 				continue
 			}
 			var duration float64
-			for {
-				duration, err = probeDuration(ctx, path)
-				if !errors.Is(err, ffmpeg.ErrProbesBusy) {
-					break
-				}
-				timer := time.NewTimer(probeRetryDelay)
-				select {
-				case <-ctx.Done():
-					if !timer.Stop() {
-						select {
-						case <-timer.C:
-						default:
+			duration, err = probeDuration(ctx, path)
+			if errors.Is(err, ffmpeg.ErrProbesBusy) {
+				retryCtx, cancelRetry := context.WithTimeout(ctx, probeAdmissionTimeout)
+				for errors.Is(err, ffmpeg.ErrProbesBusy) && retryCtx.Err() == nil {
+					timer := time.NewTimer(probeRetryDelay)
+					select {
+					case <-retryCtx.Done():
+						if !timer.Stop() {
+							select {
+							case <-timer.C:
+							default:
+							}
 						}
+					case <-timer.C:
+						duration, err = probeDuration(retryCtx, path)
 					}
+				}
+				cancelRetry()
+				if ctx.Err() != nil {
 					_ = os.Remove(path)
 					return "", ctx.Err()
-				case <-timer.C:
 				}
 			}
 			if err != nil || duration <= 0 {

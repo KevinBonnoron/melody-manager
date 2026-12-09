@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -35,13 +36,20 @@ func isImportable(path string) bool {
 	return audioExts[strings.ToLower(filepath.Ext(path))] && !strings.HasPrefix(filepath.Base(path), stagedPrefix)
 }
 
+// LocalScanOptions pins a scan to one root and its path admission.
+type LocalScanOptions struct {
+	Root     string
+	PathLock func(path string) (unlock func())
+	Gate     func(write func() error) error
+}
+
 // ScanLocalTask runs a scan as a reported task, so a walk nobody asked for still shows up where
 // every other long job does.
-func ScanLocalTask(ctx context.Context, app core.App, taskSvc *tasks.Service) *tasks.Task {
+func ScanLocalTask(ctx context.Context, app core.App, taskSvc *tasks.Service, options ...LocalScanOptions) *tasks.Task {
 	task := taskSvc.Create("scan", "")
 	go func() {
 		taskSvc.Update(task.ID, func(t *tasks.Task) { t.Status = tasks.Running; t.Progress = 10 })
-		res, err := ScanLocal(ctx, app)
+		res, err := ScanLocal(ctx, app, options...)
 		taskSvc.Update(task.ID, func(t *tasks.Task) {
 			if err != nil {
 				t.Status = tasks.Failed
@@ -64,8 +72,12 @@ type ScanResult struct {
 
 // ScanLocal walks the local provider's configured directory, reads tags and persists any audio
 // files not yet in the library.
-func ScanLocal(ctx context.Context, app core.App) (ScanResult, error) {
-	dir := pbx.EffectiveConfig(app, "", "local").String("path")
+func ScanLocal(ctx context.Context, app core.App, overrides ...LocalScanOptions) (ScanResult, error) {
+	options := localScanOptions(overrides)
+	dir := options.Root
+	if dir == "" {
+		dir = pbx.EffectiveConfig(app, "", "local").String("path")
+	}
 	if dir == "" {
 		return ScanResult{}, nil
 	}
@@ -94,14 +106,14 @@ func ScanLocal(ctx context.Context, app core.App) (ScanResult, error) {
 			return nil
 		}
 		if len(recs) > 0 {
-			note(remeasureChanged(ctx, app, abs, recs))
-			note(numberKnownTrack(app, abs, recs))
-			back, serr := setScannedFilePresence(app, path)
+			note(remeasureChangedGated(ctx, app, abs, recs, options.Gate))
+			note(numberKnownTrackGated(app, abs, recs, options.Gate))
+			back, serr := setScannedFilePresence(app, path, options.PathLock, options.Gate)
 			restored += back
 			note(serr)
 			return nil
 		}
-		albumID, ierr := importFile(ctx, app, path, nil, folders)
+		albumID, ierr := importFile(ctx, app, path, options.Gate, folders, options.PathLock)
 		note(ierr)
 		if albumID != "" {
 			albumIDs[albumID] = true
@@ -146,60 +158,96 @@ var scanGuardSpellings = writeSpellings
 var scanRestat = os.Stat
 var presenceRegularFile = regularFile
 
-var scanPathLock = func(string) func() { return func() {} }
+func noLocalPathLock(string) func() { return func() {} }
 
-// SetLocalPathLock lets the watcher share its per-path admission with scans.
-func SetLocalPathLock(lock func(path string) (unlock func())) {
-	if lock == nil {
-		lock = func(string) func() { return func() {} }
+var scanPathLock = noLocalPathLock
+var localScanDefaults = func() LocalScanOptions {
+	return LocalScanOptions{PathLock: scanPathLock}
+}
+
+// SetLocalScanDefaults supplies a fresh admission snapshot for scans without explicit options.
+func SetLocalScanDefaults(defaults func() LocalScanOptions) {
+	if defaults == nil {
+		defaults = func() LocalScanOptions { return LocalScanOptions{PathLock: scanPathLock} }
 	}
-	scanPathLock = lock
+	localScanDefaults = defaults
 }
 
-func setScannedFilePresence(app core.App, path string) (int, error) {
-	unlock := scanPathLock(path)
+func localScanOptions(overrides []LocalScanOptions) LocalScanOptions {
+	var options LocalScanOptions
+	if len(overrides) > 0 {
+		options = overrides[0]
+	} else {
+		options = localScanDefaults()
+	}
+	if options.PathLock == nil {
+		options.PathLock = noLocalPathLock
+	}
+	return options
+}
+
+func setScannedFilePresence(app core.App, path string, lock func(string) func(), gate func(func() error) error) (int, error) {
+	unlock := lock(path)
 	defer unlock()
-	return SetLocalFilePresence(app, path, true, nil)
+	return SetLocalFilePresence(app, path, true, gate)
 }
 
-// An edit that moves no file holds no path guard, so the read-to-save is serialized with editMu, taken before the guard.
+var errMeasurementDeferred = errors.New("local scan measurement deferred by sustained edit contention")
+
+const measurementAdmissionRetries = 5
+
 func updateTracksAt(app core.App, path string, ids []string, change func(rec *core.Record) bool) error {
-	return updateTracksAtChecked(app, path, ids, nil, change)
+	return updateTracksAtCheckedGated(app, path, ids, nil, nil, change)
 }
 
-func updateTracksAtChecked(app core.App, path string, ids []string, expected os.FileInfo, change func(rec *core.Record) bool) error {
+func updateTracksAtCheckedGated(app core.App, path string, ids []string, expected os.FileInfo, gate func(func() error) error, change func(rec *core.Record) bool) error {
 	abs, _ := filepath.Abs(path)
 	spelled := scanGuardSpellings(path)
 	if expected != nil {
-		now, err := scanRestat(abs)
-		if err != nil || !sameContent(now, expected) || !editMu.TryLock() {
-			return nil
+		for attempt := 0; ; attempt++ {
+			now, err := scanRestat(abs)
+			if err != nil || !sameContent(now, expected) {
+				return nil
+			}
+			if editMu.TryLock() {
+				break
+			}
+			if attempt == measurementAdmissionRetries {
+				return errMeasurementDeferred
+			}
+			runtime.Gosched()
 		}
 	} else {
 		editMu.Lock()
 	}
 	defer editMu.Unlock()
 	return unlessInMotionSpellings(spelled, func() error {
-		var firstErr error
-		for _, id := range ids {
-			rec, err := app.FindRecordById("tracks", id)
-			if errors.Is(err, sql.ErrNoRows) || (err == nil && rec.GetString("origin") != "file://"+abs) {
-				continue
-			}
-			if err == nil && change(rec) {
-				if err = app.Save(rec); err == nil {
-					err = refreshTrackAlbum(app, rec.Id)
+		return gated(gate, func() error {
+			var firstErr error
+			for _, id := range ids {
+				rec, err := app.FindRecordById("tracks", id)
+				if errors.Is(err, sql.ErrNoRows) || (err == nil && rec.GetString("origin") != "file://"+abs) {
+					continue
+				}
+				if err == nil && change(rec) {
+					if err = app.Save(rec); err == nil {
+						err = refreshTrackAlbum(app, rec.Id)
+					}
+				}
+				if err != nil && firstErr == nil {
+					firstErr = err
 				}
 			}
-			if err != nil && firstErr == nil {
-				firstErr = err
-			}
-		}
-		return firstErr
+			return firstErr
+		})
 	})
 }
 
 func numberKnownTrack(app core.App, abs string, recs []*core.Record) error {
+	return numberKnownTrackGated(app, abs, recs, nil)
+}
+
+func numberKnownTrackGated(app core.App, abs string, recs []*core.Record, gate func(func() error) error) error {
 	var wanting []string
 	for _, rec := range recs {
 		var meta domain.TrackMetadata
@@ -216,7 +264,7 @@ func numberKnownTrack(app core.App, abs string, recs []*core.Record) error {
 	if !ok {
 		return nil
 	}
-	return updateTracksAt(app, abs, wanting, func(rec *core.Record) bool {
+	return updateTracksAtCheckedGated(app, abs, wanting, nil, gate, func(rec *core.Record) bool {
 		var meta domain.TrackMetadata
 		_ = rec.UnmarshalJSONField("metadata", &meta)
 		if meta.TrackNumber != nil {
@@ -249,6 +297,10 @@ func tagPlace(abs string) (trackPlace, bool) {
 }
 
 func remeasureChanged(ctx context.Context, app core.App, abs string, recs []*core.Record) error {
+	return remeasureChangedGated(ctx, app, abs, recs, nil)
+}
+
+func remeasureChangedGated(ctx context.Context, app core.App, abs string, recs []*core.Record, gate func(func() error) error) error {
 	info, err := os.Stat(abs)
 	if err != nil || !info.Mode().IsRegular() {
 		return nil
@@ -275,7 +327,7 @@ func remeasureChanged(ctx context.Context, app core.App, abs string, recs []*cor
 		return nil
 	}
 
-	return updateTracksAtChecked(app, abs, stale, info, func(rec *core.Record) bool {
+	return updateTracksAtCheckedGated(app, abs, stale, info, gate, func(rec *core.Record) bool {
 		var meta domain.TrackMetadata
 		_ = rec.UnmarshalJSONField("metadata", &meta)
 		if !fileMovedOn(rec, meta, info, mtime) {
@@ -312,17 +364,30 @@ type playbackLayoutRevision struct{ value atomic.Uint64 }
 
 const playbackLayoutRevisionKey = "localScanPlaybackLayoutRevision"
 
+type playbackLayoutChangeContextKey struct{}
+
 func playbackLayoutRevisionFor(app core.App) *playbackLayoutRevision {
 	return app.Store().GetOrSet(playbackLayoutRevisionKey, func() any {
 		revision := &playbackLayoutRevision{}
 		bump := func(e *core.RecordEvent) error {
-			err := e.Next()
-			if err == nil {
-				revision.value.Add(1)
-			}
-			return err
+			revision.value.Add(1)
+			return e.Next()
 		}
-		app.OnRecordCreate("tracks").BindFunc(func(e *core.RecordEvent) error {
+		mark := func(e *core.RecordEvent, changed bool) error {
+			ctx := e.Context
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			e.Context = context.WithValue(ctx, playbackLayoutChangeContextKey{}, changed)
+			return e.Next()
+		}
+		bumpMarked := func(e *core.RecordEvent) error {
+			if e.Context != nil && e.Context.Value(playbackLayoutChangeContextKey{}) == true {
+				return bump(e)
+			}
+			return e.Next()
+		}
+		app.OnRecordAfterCreateSuccess("tracks").BindFunc(func(e *core.RecordEvent) error {
 			if e.Record.GetString("source") == localSource {
 				return e.Next()
 			}
@@ -331,32 +396,26 @@ func playbackLayoutRevisionFor(app core.App) *playbackLayoutRevision {
 		app.OnRecordUpdate("tracks").BindFunc(func(e *core.RecordEvent) error {
 			original := e.Record.Original()
 			sourceChanged := e.Record.GetString("source") != original.GetString("source")
-			if (e.Record.GetString("source") == localSource && !sourceChanged) ||
-				(!sourceChanged && !layoutFieldsChanged(e.Record, "title", "artists", "album")) {
-				return e.Next()
-			}
-			return bump(e)
+			changed := sourceChanged || (e.Record.GetString("source") != localSource && layoutFieldsChanged(e.Record, "title", "artists", "album"))
+			return mark(e, changed)
 		})
-		app.OnRecordDelete("tracks").BindFunc(func(e *core.RecordEvent) error {
+		app.OnRecordAfterUpdateSuccess("tracks").BindFunc(bumpMarked)
+		app.OnRecordAfterDeleteSuccess("tracks").BindFunc(func(e *core.RecordEvent) error {
 			if e.Record.GetString("source") == localSource {
 				return e.Next()
 			}
 			return bump(e)
 		})
 		app.OnRecordUpdate("albums").BindFunc(func(e *core.RecordEvent) error {
-			if !layoutFieldsChanged(e.Record, "name", "artists", "videoOrigin") {
-				return e.Next()
-			}
-			return bump(e)
+			return mark(e, layoutFieldsChanged(e.Record, "name", "artists", "videoOrigin"))
 		})
-		app.OnRecordDelete("albums").BindFunc(bump)
+		app.OnRecordAfterUpdateSuccess("albums").BindFunc(bumpMarked)
+		app.OnRecordAfterDeleteSuccess("albums").BindFunc(bump)
 		app.OnRecordUpdate("artists").BindFunc(func(e *core.RecordEvent) error {
-			if !layoutFieldsChanged(e.Record, "name") {
-				return e.Next()
-			}
-			return bump(e)
+			return mark(e, layoutFieldsChanged(e.Record, "name"))
 		})
-		app.OnRecordDelete("artists").BindFunc(bump)
+		app.OnRecordAfterUpdateSuccess("artists").BindFunc(bumpMarked)
+		app.OnRecordAfterDeleteSuccess("artists").BindFunc(bump)
 		return revision
 	}).(*playbackLayoutRevision)
 }
@@ -543,7 +602,11 @@ func sameContent(a, b os.FileInfo) bool {
 }
 
 // The read comes first so a stalled share cannot hold edits up; the write then rechecks what is true by that time.
-func importFile(ctx context.Context, app core.App, path string, gate func(write func() error) error, folders *downloadFolders) (string, error) {
+func importFile(ctx context.Context, app core.App, path string, gate func(write func() error) error, folders *downloadFolders, pathLocks ...func(string) func()) (string, error) {
+	pathLock := noLocalPathLock
+	if len(pathLocks) > 0 && pathLocks[0] != nil {
+		pathLock = pathLocks[0]
+	}
 	abs, _ := filepath.Abs(path)
 	sourceURL := "file://" + abs
 	if _, err := folders.refresh(); err != nil || folders.holds(abs) {
@@ -561,16 +624,24 @@ func importFile(ctx context.Context, app core.App, path string, gate func(write 
 		var albumID string
 		foldersMoved := false
 		spelled := scanGuardSpellings(path)
-		// A file replaced since it was read is not what the tags described; its own change brings it round again.
-		current, statErr := os.Stat(abs)
-		if errors.Is(statErr, fs.ErrNotExist) || (statErr == nil && !sameContent(current, media.seen)) {
-			return "", nil
-		}
-		if statErr != nil {
-			return "", statErr
-		}
 		err = func() error {
-			editMu.Lock()
+			unlock := pathLock(path)
+			defer unlock()
+			// Path admission precedes editMu; a wait always leads to a fresh check outside editMu.
+			for {
+				current, statErr := os.Stat(abs)
+				if errors.Is(statErr, fs.ErrNotExist) || (statErr == nil && !sameContent(current, media.seen)) {
+					return nil
+				}
+				if statErr != nil {
+					return statErr
+				}
+				if editMu.TryLock() {
+					break
+				}
+				editMu.Lock()
+				editMu.Unlock()
+			}
 			defer editMu.Unlock()
 			return unlessInMotionSpellings(spelled, func() error {
 				return gated(gate, func() error {

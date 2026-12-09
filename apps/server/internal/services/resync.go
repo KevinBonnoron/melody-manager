@@ -143,7 +143,10 @@ func ResyncAlbum(ctx context.Context, app core.App, taskSvc *tasks.Service, audi
 		track, err := app.FindRecordById("tracks", id)
 		switch {
 		case err == nil && track.GetString("album") == albumID:
-			continue
+			skipped++
+			if firstSkip == nil {
+				firstSkip = fmt.Errorf("%q returned to the album, but its new cut was not installed, so its file kept the old bounds", title)
+			}
 		case err != nil && !errors.Is(err, sql.ErrNoRows):
 			skipped++
 			if firstSkip == nil {

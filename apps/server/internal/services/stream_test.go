@@ -450,6 +450,62 @@ func TestDownloadPrefixRetriesWhileProbeCapacityIsBusy(t *testing.T) {
 	}
 }
 
+func TestDownloadPrefixTakesFullSourceWhenProbeAdmissionExpires(t *testing.T) {
+	const total = 2 * prefixChunk
+	requests := make(chan int64, total/prefixChunk)
+	chunk := make([]byte, prefixChunk)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var offset int64
+		if _, err := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-", &offset); err != nil || offset < 0 || offset >= total {
+			http.Error(w, "bad range", http.StatusBadRequest)
+			return
+		}
+		end := min(offset+prefixChunk, int64(total))
+		requests <- offset
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", offset, end-1, total))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(chunk[:end-offset])
+	}))
+	t.Cleanup(server.Close)
+
+	wasProbeDuration, wasAdmissionTimeout := probeDuration, probeAdmissionTimeout
+	probeAdmissionTimeout = 25 * time.Millisecond
+	probeDuration = func(context.Context, string) (float64, error) {
+		return 0, ffmpeg.ErrProbesBusy
+	}
+	t.Cleanup(func() {
+		probeDuration, probeAdmissionTimeout = wasProbeDuration, wasAdmissionTimeout
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	path, err := downloadPrefix(ctx, server.URL, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(path) })
+	for _, want := range []int64{0, prefixChunk} {
+		select {
+		case offset := <-requests:
+			if offset != want {
+				t.Fatalf("requested offset %d, want %d", offset, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("no range request arrived at offset %d", want)
+		}
+	}
+	if len(requests) != 0 {
+		t.Fatal("the full-source fallback made an unexpected extra range request")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := int64(total); info.Size() != want {
+		t.Fatalf("downloaded %d bytes, want the full source of %d", info.Size(), want)
+	}
+}
+
 func TestALinkWithoutARegularFileBehindItIsNoRecording(t *testing.T) {
 	f := newRegroupFixture(t)
 	track := f.track(f.album("Album"), "Song", nil)

@@ -1745,6 +1745,7 @@ func planFolderMerges(requests []folderMerge) ([]move, error) {
 		to      string
 		from    []string
 		renames map[string]string
+		skip    map[string]bool
 	}
 	groups := map[string]int{}
 	var ordered []group
@@ -1767,9 +1768,49 @@ func planFolderMerges(requests []folderMerge) ([]move, error) {
 		}
 	}
 
+	for i := range ordered {
+		parent := &ordered[i]
+		for j := range ordered {
+			child := &ordered[j]
+			if i == j || parent.root != child.root || filepath.Dir(child.to) != parent.to {
+				continue
+			}
+			name := filepath.Base(child.to)
+			for _, src := range parent.from {
+				if !isDir(src) {
+					continue
+				}
+				if _, ok := withinRoot(parent.root, src); !ok {
+					return nil, fmt.Errorf("%w: %s resolves outside the library", ErrNameTaken, src)
+				}
+				contents, err := os.ReadDir(src)
+				if err != nil {
+					return nil, err
+				}
+				for _, entry := range contents {
+					projected := entry.Name()
+					if renamed, ok := parent.renames[projected]; ok {
+						projected = renamed
+					}
+					if projected != name {
+						continue
+					}
+					if !entry.IsDir() {
+						return nil, fmt.Errorf("%w: %s", ErrNameTaken, child.to)
+					}
+					child.from = append(child.from, filepath.Join(src, entry.Name()))
+					if parent.skip == nil {
+						parent.skip = map[string]bool{}
+					}
+					parent.skip[name] = true
+				}
+			}
+		}
+	}
+
 	var moves []move
 	for _, group := range ordered {
-		merging, err := mergeMoves(group.root, group.to, group.renames, group.from...)
+		merging, err := mergeMovesSkipping(group.root, group.to, group.renames, group.skip, group.from...)
 		if err != nil {
 			return nil, err
 		}
@@ -1780,6 +1821,10 @@ func planFolderMerges(requests []folderMerge) ([]move, error) {
 
 // A folder resolving outside root is refused, so a symlink cannot lead the moves out of the library; renames lead entries to other names.
 func mergeMoves(root, to string, renames map[string]string, from ...string) ([]move, error) {
+	return mergeMovesSkipping(root, to, renames, nil, from...)
+}
+
+func mergeMovesSkipping(root, to string, renames map[string]string, skip map[string]bool, from ...string) ([]move, error) {
 	var sources []string
 	seen := map[string]bool{}
 	for _, src := range from {
@@ -1802,7 +1847,7 @@ func mergeMoves(root, to string, renames map[string]string, from ...string) ([]m
 	if _, ok := withinRoot(root, to); !ok {
 		return nil, fmt.Errorf("%w: %s resolves outside the library", ErrNameTaken, to)
 	}
-	if !exists(to) && len(sources) == 1 && len(renames) == 0 {
+	if !exists(to) && len(sources) == 1 && len(renames) == 0 && len(skip) == 0 {
 		return []move{{from: sources[0], to: to}}, nil
 	}
 	if exists(to) && !isDir(to) {
@@ -1820,9 +1865,15 @@ func mergeMoves(root, to string, renames map[string]string, from ...string) ([]m
 			return nil, err
 		}
 		for _, entry := range contents {
+			if !entry.IsDir() && strings.HasPrefix(entry.Name(), stagedPrefix) {
+				continue
+			}
 			name := entry.Name()
 			if renamed, ok := renames[name]; ok {
 				name = renamed
+			}
+			if skip[name] {
+				continue
 			}
 			group := entries[name]
 			if group == nil {

@@ -2,9 +2,11 @@ package services
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -118,12 +120,15 @@ const maxPublishAttempts = 3
 var tempBytes int64 = 256 << 20
 
 var (
-	downloadAudio  = ytdlp.DownloadAudio
-	saveSegment    = ffmpeg.SaveSegmentCopy
-	removeReplaced = os.Remove
-	inspectOutput  = os.Lstat
-	checkRetained  = checkRetainedDownloads
-	stagedRename   = os.Rename
+	downloadAudio    = ytdlp.DownloadAudio
+	saveSegment      = ffmpeg.SaveSegmentCopy
+	removeReplaced   = os.Remove
+	inspectOutput    = os.Lstat
+	checkRetained    = checkRetainedDownloads
+	createStaged     = os.CreateTemp
+	stagedFilesystem = sameStagedFilesystem
+	copyStaged       = copyStagedFile
+	stagedRename     = os.Rename
 )
 
 // A same-titled file that cannot be attributed to the track, or more than one, is an error and is left alone.
@@ -213,10 +218,23 @@ type pendingTrack struct {
 	attempts int
 }
 
+type stagedPart struct {
+	path string
+	dir  *os.Root
+}
+
+func (p *stagedPart) discard() {
+	if p != nil && p.dir != nil {
+		_ = p.dir.Remove(filepath.Base(p.path))
+		_ = p.dir.Close()
+		p.dir = nil
+	}
+}
+
 type encodedPart struct {
 	pendingTrack
 	pub  *publication
-	part string
+	part *stagedPart
 	size int64
 	err  error
 }
@@ -224,7 +242,7 @@ type encodedPart struct {
 type installation struct {
 	src     *source
 	pub     *publication
-	part    string
+	part    *stagedPart
 	earlier foundFile
 	stale   string
 	discard func()
@@ -337,30 +355,94 @@ func setAside(path string) (string, error) {
 	return name, err
 }
 
-func replaceStagedFile(from, to string) error {
-	err := stagedRename(from, to)
-	if !errors.Is(err, syscall.EXDEV) {
+func tempInRoot(dir *os.Root, ext string, mode os.FileMode) (string, *os.File, error) {
+	for {
+		name := stagedPrefix + rand.Text() + ext
+		file, err := dir.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_RDWR, mode.Perm())
+		if !errors.Is(err, os.ErrExist) {
+			return name, file, err
+		}
+	}
+}
+
+func sameStagedFilesystem(part *stagedPart, to string) (bool, error) {
+	if filepath.Dir(part.path) == filepath.Dir(to) {
+		return true, nil
+	}
+	destination, err := os.OpenRoot(filepath.Dir(to))
+	if err != nil {
+		return false, err
+	}
+	defer destination.Close()
+	sourceName, source, err := tempInRoot(part.dir, "", 0o600)
+	if err != nil {
+		return false, err
+	}
+	defer part.dir.Remove(sourceName)
+	if err := source.Close(); err != nil {
+		return false, err
+	}
+	destinationName, holder, err := tempInRoot(destination, "", 0o600)
+	if err != nil {
+		return false, err
+	}
+	defer destination.Remove(destinationName)
+	if err := holder.Close(); err != nil {
+		return false, err
+	}
+	err = stagedRename(filepath.Join(part.dir.Name(), sourceName), filepath.Join(destination.Name(), destinationName))
+	if errors.Is(err, syscall.EXDEV) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func copyStagedFile(part *stagedPart, to string) (*stagedPart, error) {
+	source, err := part.dir.Open(filepath.Base(part.path))
+	if err != nil {
+		return nil, err
+	}
+	info, err := source.Stat()
+	if err != nil {
+		return nil, errors.Join(err, source.Close())
+	}
+	destination, err := os.OpenRoot(filepath.Dir(to))
+	if err != nil {
+		return nil, errors.Join(err, source.Close())
+	}
+	name, holder, err := tempInRoot(destination, filepath.Ext(to), info.Mode())
+	if err != nil {
+		return nil, errors.Join(err, source.Close(), destination.Close())
+	}
+	cleanup := func(err error) (*stagedPart, error) {
+		return nil, errors.Join(err, destination.Remove(name), destination.Close())
+	}
+	_, copyErr := io.Copy(holder, source)
+	var syncErr error
+	if copyErr == nil {
+		syncErr = holder.Sync()
+	}
+	if err := errors.Join(copyErr, syncErr, holder.Close(), source.Close()); err != nil {
+		return cleanup(fmt.Errorf("copy %s: %w", part.path, err))
+	}
+	if err := part.dir.Remove(filepath.Base(part.path)); err != nil {
+		return cleanup(fmt.Errorf("remove source %s: %w", part.path, err))
+	}
+	return &stagedPart{path: filepath.Join(filepath.Dir(to), name), dir: destination}, nil
+}
+
+// Preparation never touches the output; the copy lands beside it for an atomic final rename.
+func prepareStagedFile(part *stagedPart, to string) error {
+	same, err := stagedFilesystem(part, to)
+	if err != nil || same {
 		return err
 	}
-	info, err := os.Stat(from)
+	prepared, err := copyStaged(part, to)
 	if err != nil {
 		return err
 	}
-	holder, err := os.CreateTemp(filepath.Dir(to), stagedPrefix+"*"+filepath.Ext(to))
-	if err != nil {
-		return err
-	}
-	name := holder.Name()
-	if err := errors.Join(holder.Close(), os.Remove(name)); err != nil {
-		return err
-	}
-	if err := copyMove(from, name, info.Mode(), os.Remove); err != nil {
-		return err
-	}
-	// The copy lands beside the output, so replacing the earlier file stays atomic.
-	if err := stagedRename(name, to); err != nil {
-		return errors.Join(err, os.Remove(name))
-	}
+	_ = part.dir.Close()
+	*part = *prepared
 	return nil
 }
 
@@ -571,18 +653,24 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 		return &publication{track: t, out: out, stageDir: stageDir, start: start, end: end, tags: tags}, false
 	}
 
-	// The destination root stays put when an edit moves an artist or album folder.
-	stage := func(src *source, p *publication) (string, error) {
-		part, err := os.CreateTemp(p.stageDir, stagedPrefix+"*"+src.ext)
+	// The root usually stays put when an edit moves an artist or album folder.
+	stage := func(src *source, p *publication) (*stagedPart, error) {
+		part, err := createStaged(p.stageDir, stagedPrefix+"*"+src.ext)
+		if err != nil && filepath.Dir(p.out) != p.stageDir {
+			part, err = createStaged(filepath.Dir(p.out), stagedPrefix+"*"+src.ext)
+		}
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		name := part.Name()
-		if err := part.Close(); err != nil {
-			_ = os.Remove(name)
-			return "", err
+		dir, err := os.OpenRoot(filepath.Dir(name))
+		if err != nil {
+			return nil, errors.Join(err, part.Close(), os.Remove(name))
 		}
-		return name, nil
+		if err := part.Close(); err != nil {
+			return nil, errors.Join(err, dir.Remove(filepath.Base(name)), dir.Close())
+		}
+		return &stagedPart{path: name, dir: dir}, nil
 	}
 
 	complete := func(in *installation) {
@@ -608,11 +696,13 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 			}
 			return os.Remove(aside)
 		}
-		if err := replaceStagedFile(in.part, p.out); err != nil {
+		if err := stagedRename(in.part.path, p.out); err != nil {
 			in.discard()
 			skipTrack(p.track, errors.Join(err, dropAside()))
 			return
 		}
+		_ = in.part.dir.Close()
+		in.part.dir = nil
 		if in.stale != "" {
 			if err := removeReplaced(in.stale); err != nil {
 				skipTrack(p.track, errors.Join(fmt.Errorf("remove replaced file %s: %w", in.stale, err), os.Remove(p.out), dropAside()))
@@ -650,8 +740,14 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 		taskSvc.Update(taskID, func(tk *tasks.Task) { tk.Progress = progress })
 	}
 
-	// Reload under editMu again: an edit made during the encode either moves the target or, when it changed the tags, voids the encode.
+	// Cross-filesystem copies finish before editMu; the locked revalidation below leaves only a local rename.
 	install := func(batch []*encodedPart) (voided []pendingTrack, abort bool) {
+		for _, e := range batch {
+			if e.err == nil {
+				e.err = prepareStagedFile(e.part, e.pub.out)
+			}
+		}
+
 		editMu.Lock()
 		defer editMu.Unlock()
 
@@ -660,10 +756,10 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 		for k, e := range batch {
 			p, stop := plan(e.src, e.i, e.track)
 			if p == nil {
-				_ = os.Remove(e.part)
+				e.part.discard()
 				if stop {
 					for _, rest := range batch[k+1:] {
-						_ = os.Remove(rest.part)
+						rest.part.discard()
 					}
 					for _, in := range ready {
 						in.discard()
@@ -672,10 +768,11 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 				}
 				continue
 			}
-			discard := func() {
-				_ = os.Remove(e.part)
-			}
+			discard := e.part.discard
 			changed := p.start != e.pub.start || p.end != e.pub.end || !slices.Equal(p.tags, e.pub.tags) || filepath.Dir(p.out) != filepath.Dir(e.pub.out)
+			if info, err := e.part.dir.Stat(filepath.Base(e.part.path)); err == nil && !sameIdentity(e.part.path, info) {
+				changed = true
+			}
 			if changed && (e.err == nil || ctx.Err() == nil) {
 				discard()
 				voided = append(voided, e.pendingTrack)
@@ -755,7 +852,7 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 	encode := func(it pendingTrack) (abort bool) {
 		editMu.Lock()
 		p, stop := plan(it.src, it.i, it.track)
-		var part string
+		var part *stagedPart
 		var err error
 		if p != nil {
 			part, err = stage(it.src, p)
@@ -770,8 +867,8 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 			settle(it.src)
 			return false
 		}
-		e := &encodedPart{pendingTrack: it, pub: p, part: part, err: saveSegment(ctx, it.src.tmp, p.start, p.end, part, p.tags...)}
-		if info, statErr := os.Stat(part); statErr == nil {
+		e := &encodedPart{pendingTrack: it, pub: p, part: part, err: saveSegment(ctx, it.src.tmp, p.start, p.end, part.path, p.tags...)}
+		if info, statErr := part.dir.Stat(filepath.Base(part.path)); statErr == nil {
 			e.size = info.Size()
 		}
 		heldBytes += e.size
@@ -782,7 +879,7 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 
 	abandon := func() {
 		for _, e := range queue {
-			_ = os.Remove(e.part)
+			e.part.discard()
 			heldBytes -= e.size
 		}
 		queue = nil
