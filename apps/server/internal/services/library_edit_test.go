@@ -561,6 +561,27 @@ func TestMergingArtistsRefusesTracksThatWouldPlayTheSameFile(t *testing.T) {
 	}
 }
 
+func TestMergingArtistsChecksIncomingFilesAgainstANestedDownloadRoot(t *testing.T) {
+	f := newRegroupFixture(t)
+	f.localRoot = filepath.Dir(f.root)
+	setLocalPath(f, f.localRoot)
+	into := f.artistNamed("Main")
+	fromLive, intoLive := f.album("Live"), f.albumBy("Live", into)
+	localSong := f.localTrack(fromLive, "Song", filepath.Join(filepath.Base(f.root), "Channel", "Live", "01 - Song.flac"))
+	f.downloadedBy(intoLive, into, 2, "Song")
+
+	err := MergeArtists(f.app, f.artist.Id, into.Id)
+	if !errors.Is(err, ErrInvalidEdit) || !errors.Is(err, errAmbiguousDownloadedFile) {
+		t.Fatalf("got %v, want the incoming local recording's playback collision refused", err)
+	}
+	if !exists(local(f, filepath.Join(filepath.Base(f.root), "Channel", "Live", "01 - Song.flac"))) || exists(filepath.Join(f.root, "Main", "Live", "01 - Song.flac")) {
+		t.Fatal("a refused merge moved the local recording")
+	}
+	if got := f.reload(localSong).GetString("album"); got != fromLive.Id {
+		t.Fatalf("a refused merge changed the local track's album to %q", got)
+	}
+}
+
 func TestMergingArtistsMergesFoldersWhoseTracksKeepTheirOwnFile(t *testing.T) {
 	f := newRegroupFixture(t)
 	into := f.artistNamed("Main")
@@ -575,6 +596,45 @@ func TestMergingArtistsMergesFoldersWhoseTracksKeepTheirOwnFile(t *testing.T) {
 		if got := localFile(f.app, f.reload(track), localRoots(f.app)); got != filepath.Join(f.root, "Main", "Live", want) {
 			t.Fatalf("%s is found at %q", track.GetString("title"), got)
 		}
+	}
+}
+
+func TestPlanningFolderMergesCombinesDistinctFilesFromAllSources(t *testing.T) {
+	root := t.TempDir()
+	one, two, into := filepath.Join(root, "One"), filepath.Join(root, "Two"), filepath.Join(root, "Into")
+	writeFile(t, filepath.Join(one, "nested", "a.flac"))
+	writeFile(t, filepath.Join(two, "nested", "b.flac"))
+
+	moves, err := planFolderMerges([]folderMerge{{root: root, from: one, to: into}, {root: root, from: two, to: into}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkDestinations(moves); err != nil {
+		t.Fatalf("the merge planned duplicate destinations: %v", err)
+	}
+	if err := applyMoves(moves); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a.flac", "b.flac"} {
+		if !exists(filepath.Join(into, "nested", name)) {
+			t.Fatalf("%s did not merge into the shared nested destination", name)
+		}
+	}
+}
+
+func TestPlanningFolderMergesRefusesCrossSourceFilenameCollisionsBeforeMoving(t *testing.T) {
+	root := t.TempDir()
+	one, two, into := filepath.Join(root, "One"), filepath.Join(root, "Two"), filepath.Join(root, "Into")
+	writeFile(t, filepath.Join(one, "first.flac"))
+	writeFile(t, filepath.Join(one, "nested", "same.flac"))
+	writeFile(t, filepath.Join(two, "nested", "same.flac"))
+
+	moves, err := planFolderMerges([]folderMerge{{root: root, from: one, to: into}, {root: root, from: two, to: into}})
+	if !errors.Is(err, ErrNameTaken) || moves != nil {
+		t.Fatalf("got moves %+v and error %v, want a preflight collision", moves, err)
+	}
+	if exists(into) || !exists(filepath.Join(one, "first.flac")) || !exists(filepath.Join(two, "nested", "same.flac")) {
+		t.Fatal("a refused merge changed a source or created its destination")
 	}
 }
 

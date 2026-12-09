@@ -5,15 +5,27 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
+	"github.com/KevinBonnoron/melody-manager/api/internal/ffmpeg"
 	"github.com/KevinBonnoron/melody-manager/api/internal/providers"
 	"github.com/pocketbase/pocketbase/core"
 )
+
+func physicalFixture(t *testing.T, path string) string {
+	t.Helper()
+	resolved, err := resolvePhysical(path)
+	if err != nil {
+		t.Fatalf("resolve fixture %q: %v", path, err)
+	}
+	return resolved
+}
 
 // A track record carries an operator-supplied path, so anything outside the configured music
 // directory must not resolve to a servable file.
@@ -319,6 +331,125 @@ func TestAFailureNeverAnswersInItsOwnWords(t *testing.T) {
 	}
 }
 
+func TestDownloadPrefixRetriesWhileProbeCapacityIsBusy(t *testing.T) {
+	const total = 4 * prefixChunk
+	requests := make(chan int64, total/prefixChunk+1)
+	chunk := make([]byte, prefixChunk)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var offset int64
+		if _, err := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-", &offset); err != nil || offset < 0 || offset >= total {
+			http.Error(w, "bad range", http.StatusBadRequest)
+			return
+		}
+		end := min(offset+prefixChunk, int64(total))
+		requests <- offset
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", offset, end-1, total))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(chunk[:end-offset])
+	}))
+	t.Cleanup(server.Close)
+
+	wasProbeDuration := probeDuration
+	t.Cleanup(func() { probeDuration = wasProbeDuration })
+	calls := 0
+	secondProbe := make(chan struct{})
+	releaseProbe := make(chan struct{})
+	probeDuration = func(ctx context.Context, _ string) (float64, error) {
+		calls++
+		switch calls {
+		case 1:
+			return 0, ffmpeg.ErrProbesBusy
+		case 2:
+			close(secondProbe)
+			select {
+			case <-releaseProbe:
+				return 10, nil
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			}
+		default:
+			return 0, fmt.Errorf("unexpected duration probe %d", calls)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	type downloadResult struct {
+		path string
+		err  error
+	}
+	result := make(chan downloadResult, 1)
+	go func() {
+		path, err := downloadPrefix(ctx, server.URL, 1)
+		result <- downloadResult{path: path, err: err}
+	}()
+	const testWait = 2 * time.Second
+	joinAfterCancel := func() {
+		t.Helper()
+		select {
+		case got := <-result:
+			if got.path != "" {
+				_ = os.Remove(got.path)
+			}
+		case <-time.After(testWait):
+			t.Error("the download worker did not exit after cancellation")
+		}
+	}
+	select {
+	case <-secondProbe:
+	case got := <-result:
+		if got.path != "" {
+			_ = os.Remove(got.path)
+		}
+		t.Fatalf("download returned %q, %v without waiting for probe capacity", got.path, got.err)
+	case <-time.After(testWait):
+		close(releaseProbe)
+		cancel()
+		joinAfterCancel()
+		t.Fatal("download did not retry the busy duration probe")
+	}
+	if got := len(requests); got != 1 {
+		t.Errorf("%d ranges requested while the retry was pending, want only the first", got)
+	}
+	close(releaseProbe)
+
+	var got downloadResult
+	select {
+	case got = <-result:
+	case <-time.After(testWait):
+		cancel()
+		joinAfterCancel()
+		t.Fatal("download did not finish after probe capacity became available")
+	}
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	t.Cleanup(func() { _ = os.Remove(got.path) })
+	if calls != 2 {
+		t.Fatalf("%d duration probes, want the busy attempt and one retry", calls)
+	}
+	for _, want := range []int64{0, prefixChunk} {
+		select {
+		case offset := <-requests:
+			if offset != want {
+				t.Fatalf("requested offset %d, want %d", offset, want)
+			}
+		case <-time.After(testWait):
+			t.Fatalf("no range request arrived at offset %d", want)
+		}
+	}
+	if len(requests) != 0 {
+		t.Fatal("the busy probe made the download take the whole source")
+	}
+	info, err := os.Stat(got.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := int64(2 * prefixChunk); info.Size() != want {
+		t.Fatalf("downloaded %d bytes, want the measured prefix of %d", info.Size(), want)
+	}
+}
+
 func TestALinkWithoutARegularFileBehindItIsNoRecording(t *testing.T) {
 	f := newRegroupFixture(t)
 	track := f.track(f.album("Album"), "Song", nil)
@@ -334,8 +465,9 @@ func TestALinkWithoutARegularFileBehindItIsNoRecording(t *testing.T) {
 		}
 	}
 
+	want := physicalFixture(t, filepath.Join(dir, "03 - Song.m4a"))
 	found, err := findLocalFile(f.app, track, localRoots(f.app), nil, lookupMove)
-	if err != nil || found.path != filepath.Join(dir, "03 - Song.m4a") || found.link {
+	if err != nil || found.path != want || found.link {
 		t.Fatalf("found %+v (%v), want the one regular file", found, err)
 	}
 }
@@ -348,9 +480,10 @@ func TestAnUnreadableLinkOfAnotherTitleDoesNotHideARecording(t *testing.T) {
 		t.Skipf("no symlinks here: %v", err)
 	}
 
+	want := physicalFixture(t, filepath.Join(dir, "01 - Song.m4a"))
 	for _, mode := range []lookupMode{lookupPlay, lookupExact, lookupMove} {
 		found, err := findLocalFile(f.app, track, localRoots(f.app), nil, mode)
-		if err != nil || found.path != filepath.Join(dir, "01 - Song.m4a") {
+		if err != nil || found.path != want {
 			t.Fatalf("mode %d: found %+v (%v), want the recording the stray link has nothing to do with", mode, found, err)
 		}
 	}
@@ -364,7 +497,8 @@ func TestPlaybackKeepsARecordingWhenAnotherMatchingEntryCannotBeInspected(t *tes
 		t.Skipf("no symlinks here: %v", err)
 	}
 
-	if found, err := findLocalFile(f.app, track, localRoots(f.app), nil, lookupPlay); err != nil || found.path != filepath.Join(dir, "01 - Song.m4a") {
+	want := physicalFixture(t, filepath.Join(dir, "01 - Song.m4a"))
+	if found, err := findLocalFile(f.app, track, localRoots(f.app), nil, lookupPlay); err != nil || found.path != want {
 		t.Fatalf("found %+v (%v), want the recording that can be read", found, err)
 	}
 	if _, err := findLocalFile(f.app, track, localRoots(f.app), nil, lookupExact); err == nil {
@@ -387,7 +521,8 @@ func TestPlaybackReturnsTheFirstPlayableMatchWithoutLookingAtTheLaterOnes(t *tes
 		return was(path)
 	}
 
-	if found, err := findLocalFile(f.app, track, localRoots(f.app), nil, lookupPlay); err != nil || found.path != filepath.Join(dir, "01 - Song.m4a") || len(looked) != 0 {
+	want := physicalFixture(t, filepath.Join(dir, "01 - Song.m4a"))
+	if found, err := findLocalFile(f.app, track, localRoots(f.app), nil, lookupPlay); err != nil || found.path != want || len(looked) != 0 {
 		t.Fatalf("found %+v (%v) after looking at %v, want the first match with no later candidate inspected", found, err, looked)
 	}
 	if _, err := findLocalFile(f.app, track, localRoots(f.app), nil, lookupExact); err != nil || len(looked) == 0 {
@@ -439,7 +574,8 @@ func TestPlaybackKeepsAnInspectionErrorUntilItFindsAContainedRecording(t *testin
 	}
 	inside := filepath.Join(dir, "03 - Song.m4a")
 	writeFile(t, inside)
-	if found, err := findLocalFile(f.app, track, localRoots(f.app), nil, lookupPlay); err != nil || found.path != inside {
+	want := physicalFixture(t, inside)
+	if found, err := findLocalFile(f.app, track, localRoots(f.app), nil, lookupPlay); err != nil || found.path != want {
 		t.Fatalf("found %+v, %v; want the usable contained recording", found, err)
 	}
 }
@@ -458,7 +594,8 @@ func TestALocalOriginOnlyTraversesAnExistingDirectoryBeforeDotDot(t *testing.T) 
 		t.Fatalf("found %+v (%v), want a broken origin while its intermediate directory is missing", found, err)
 	}
 	mkdirs(t, filepath.Join(dir, "missing"))
-	if found, err := findLocalFile(f.app, track, localRoots(f.app), nil, lookupPlay); err != nil || found.path != filepath.Join(dir, "01.flac") {
+	want := physicalFixture(t, filepath.Join(dir, "01.flac"))
+	if found, err := findLocalFile(f.app, track, localRoots(f.app), nil, lookupPlay); err != nil || found.path != want {
 		t.Fatalf("found %+v (%v), want the recording reached through an existing directory and ..", found, err)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -43,6 +44,9 @@ func TestAGuardedUpdateIsRefusedWhileThePathIsHeld(t *testing.T) {
 func TestAHoldWaitsForAGuardedUpdateToFinish(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "01.flac")
 	entered, leave, held := make(chan struct{}), make(chan struct{}), make(chan func(), 1)
+	var leaveOnce sync.Once
+	releaseWriter := func() { leaveOnce.Do(func() { close(leave) }) }
+	defer releaseWriter()
 	go func() {
 		_ = UnlessInMotion(path, func() error {
 			close(entered)
@@ -59,7 +63,7 @@ func TestAHoldWaitsForAGuardedUpdateToFinish(t *testing.T) {
 		t.Fatal("a hold began while a guarded update was running")
 	case <-time.After(100 * time.Millisecond):
 	}
-	close(leave)
+	releaseWriter()
 	select {
 	case release := <-held:
 		release()

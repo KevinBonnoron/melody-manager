@@ -46,10 +46,31 @@ func TestAStalledMediaReadDoesNotHoldUpAnEdit(t *testing.T) {
 	f := newRegroupFixture(t)
 	file := local(f, "Channel/Album/01.flac")
 	writeFile(t, file)
-	started, _ := stallingProbe(t)
+	other := f.album("Other")
+	started, releaseProbe := stallingProbe(t)
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
 	imported := make(chan error, 1)
+	edited := make(chan error, 1)
+	importPending, editPending := true, false
+	defer func() {
+		cancel()
+		releaseProbe()
+		if importPending {
+			select {
+			case <-imported:
+			case <-time.After(10 * time.Second):
+				t.Error("the import worker was not joined")
+			}
+		}
+		if editPending {
+			select {
+			case <-edited:
+			case <-time.After(10 * time.Second):
+				t.Error("the edit worker was not joined")
+			}
+		}
+	}()
+	defer cancel()
 	go func() { imported <- ImportLocalPath(ctx, f.app, file, nil) }()
 	started()
 
@@ -62,9 +83,25 @@ func TestAStalledMediaReadDoesNotHoldUpAnEdit(t *testing.T) {
 		t.Error("an unrelated edit could not begin while a file was being read")
 	}
 
+	editPending = true
+	go func() { edited <- EditAlbums(f.app, []string{other.Id}, AlbumEdit{Year: SetTo(2021)}) }()
+	select {
+	case err := <-edited:
+		editPending = false
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a metadata-only edit waited for a stalled media read")
+	}
+	if got := f.reload(other).GetInt("year"); got != 2021 {
+		t.Fatalf("year = %d, want the metadata-only edit's 2021", got)
+	}
+
 	cancel()
 	select {
 	case <-imported:
+		importPending = false
 	case <-time.After(10 * time.Second):
 		t.Fatal("the import never finished")
 	}
@@ -77,9 +114,16 @@ func TestAKnownFileIsInspectedBeforeTheGateIsTaken(t *testing.T) {
 	f.save(track)
 	file := local(f, "Channel/Album/01.flac")
 
+	oldInspect := presenceRegularFile
+	defer func() { presenceRegularFile = oldInspect }()
+	checks := 0
+	presenceRegularFile = func(path string) (bool, error) {
+		checks++
+		return oldInspect(path)
+	}
 	inspectedFirst := func(write func() error) error {
-		if err := os.Remove(file); err != nil {
-			t.Fatal(err)
+		if checks != 2 {
+			t.Errorf("%d filesystem inspections happened before the gate, want both", checks)
 		}
 		return write()
 	}
@@ -87,7 +131,7 @@ func TestAKnownFileIsInspectedBeforeTheGateIsTaken(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := f.reload(track).GetString("availability"); got != AvailabilityFile {
-		t.Fatalf("availability = %q: the file was inspected inside the gate, where a stalled share holds up the watcher's root switch", got)
+		t.Fatalf("availability = %q: the file was not restored after both inspections", got)
 	}
 }
 
@@ -381,6 +425,64 @@ func TestAFileThatIsThereIsNotMarkedGoneAndTheGateIsNotEntered(t *testing.T) {
 	}
 }
 
+func TestAFileThatReappearsBeforeThePresenceSaveIsNotMarkedGone(t *testing.T) {
+	f := newRegroupFixture(t)
+	track := f.localTrack(f.album("Album"), "One", "Channel/Album/01.flac")
+	file := local(f, "Channel/Album/01.flac")
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	oldInspect := presenceRegularFile
+	defer func() { presenceRegularFile = oldInspect }()
+	checks := 0
+	presenceRegularFile = func(path string) (bool, error) {
+		checks++
+		if checks == 2 {
+			writeFile(t, file)
+		}
+		return oldInspect(path)
+	}
+	gate := func(write func() error) error {
+		t.Error("the presence save was entered after the file reappeared")
+		return write()
+	}
+
+	if changed, err := SetLocalFilePresence(f.app, file, false, gate); err != nil || changed != 0 {
+		t.Fatalf("changed %d, %v; want the reappeared file left alone", changed, err)
+	}
+	if got := f.reload(track).GetString("availability"); got != AvailabilityFile {
+		t.Fatalf("availability = %q, want the reappeared file kept present", got)
+	}
+}
+
+func TestAnUnchangedPresenceRecordDoesNotHideTheSecondInspectionError(t *testing.T) {
+	f := newRegroupFixture(t)
+	track := f.localTrack(f.album("Album"), "One", "Channel/Album/01.flac")
+	track.Set("availability", AvailabilityNone)
+	f.save(track)
+	file := local(f, "Channel/Album/01.flac")
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	oldInspect := presenceRegularFile
+	defer func() { presenceRegularFile = oldInspect }()
+	calls := 0
+	presenceRegularFile = func(path string) (bool, error) {
+		calls++
+		if calls == 2 {
+			return false, os.ErrPermission
+		}
+		return oldInspect(path)
+	}
+
+	if changed, err := SetLocalFilePresence(f.app, file, false, nil); err == nil || changed != 0 {
+		t.Fatalf("changed %d, err %v; want the second inspection error reported", changed, err)
+	}
+	if calls != 2 {
+		t.Fatalf("inspections = %d, want both presence checks", calls)
+	}
+}
+
 func TestANewFilesFoldersAreResolvedOutsideTheGateAndRecheckedAtAdmission(t *testing.T) {
 	setup := func(t *testing.T) (*regroupFixture, string, *downloadFolders, *bool) {
 		f := newRegroupFixture(t)
@@ -455,6 +557,107 @@ func TestANewFilesFoldersAreResolvedOutsideTheGateAndRecheckedAtAdmission(t *tes
 	})
 }
 
+func TestDownloadFolderRevisionIncludesPlaybackLayoutMetadata(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(f *regroupFixture, track, album, other *core.Record)
+	}{
+		{name: "track title", change: func(f *regroupFixture, track, _, _ *core.Record) {
+			track.Set("title", "Renamed")
+			f.save(track)
+		}},
+		{name: "track artists", change: func(f *regroupFixture, track, _, other *core.Record) {
+			track.Set("artists", []string{other.Id})
+			f.save(track)
+		}},
+		{name: "track album including merge relocation", change: func(f *regroupFixture, track, _, _ *core.Record) {
+			into := f.album("Into")
+			track.Set("album", into.Id)
+			f.save(track)
+		}},
+		{name: "album name", change: func(f *regroupFixture, _, album, _ *core.Record) {
+			album.Set("name", "Renamed")
+			f.save(album)
+		}},
+		{name: "album artists", change: func(f *regroupFixture, track, album, other *core.Record) {
+			album.Set("artists", []string{other.Id})
+			f.save(album)
+		}},
+		{name: "album video origin", change: func(f *regroupFixture, _, album, _ *core.Record) {
+			album.Set("videoOrigin", "https://example.com/video")
+			f.save(album)
+		}},
+		{name: "artist name", change: func(f *regroupFixture, _, _, _ *core.Record) {
+			artist := f.reload(f.artist)
+			artist.Set("name", "Renamed")
+			f.save(artist)
+		}},
+		{name: "track source", change: func(f *regroupFixture, track, _, _ *core.Record) {
+			track.Set("source", localSource)
+			f.save(track)
+		}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			f := newRegroupFixture(t)
+			album := f.album("Album")
+			track := f.downloadedBy(album, f.artist, 1, "Song")
+			other := f.artistNamed("Other")
+			folders := newDownloadFolders(f.app)
+			loads := 0
+			load := folders.load
+			folders.load = func() (map[string]bool, error) {
+				loads++
+				return load()
+			}
+			if _, err := folders.refresh(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := folders.refresh(); err != nil || loads != 1 {
+				t.Fatalf("loads = %d, %v; want an unchanged snapshot reused", loads, err)
+			}
+			moves := folderMoves.Load()
+			test.change(f, f.reload(track), f.reload(album), other)
+			if folderMoves.Load() != moves {
+				t.Fatal("the metadata-only change was counted as a disk move")
+			}
+			if folders.current() {
+				t.Fatal("the playback layout change left the old folder snapshot current")
+			}
+			if _, err := folders.refresh(); err != nil || loads != 2 {
+				t.Fatalf("loads = %d, %v; want the changed layout reloaded", loads, err)
+			}
+		})
+	}
+}
+
+func TestAPlaybackLayoutEditBeforeImportAdmissionRefreshesFolders(t *testing.T) {
+	f := newRegroupFixture(t)
+	album := f.album("Old")
+	f.downloadedBy(album, f.artist, 1, "Song")
+	file := filepath.Join(f.root, "Channel", "New", "01.flac")
+	writeFile(t, file)
+	_, releaseProbe := stallingProbe(t)
+	releaseProbe()
+	folders := newDownloadFolders(f.app)
+	oldSpellings := scanGuardSpellings
+	defer func() { scanGuardSpellings = oldSpellings }()
+	scanGuardSpellings = func(path string) []string {
+		changed := f.reload(album)
+		changed.Set("name", "New")
+		f.save(changed)
+		return oldSpellings(path)
+	}
+
+	if albumID, err := importFile(t.Context(), f.app, file, nil, folders); err != nil || albumID != "" {
+		t.Fatalf("album %q, %v; want the new download folder left out of the local library", albumID, err)
+	}
+	if _, err := f.app.FindFirstRecordByData("tracks", "origin", "file://"+file); err == nil {
+		t.Fatal("a download was imported as a local track after a metadata-only rename")
+	}
+}
+
 func TestAStalledBackfillInspectionDoesNotHoldUpAnUnrelatedEdit(t *testing.T) {
 	for _, step := range []string{"guard resolution", "content recheck"} {
 		t.Run(step, func(t *testing.T) {
@@ -471,9 +674,13 @@ func TestAStalledBackfillInspectionDoesNotHoldUpAnUnrelatedEdit(t *testing.T) {
 					return oldSpellings(path)
 				}
 			} else {
+				stalled := false
 				scanRestat = func(path string) (os.FileInfo, error) {
-					close(entered)
-					<-release
+					if !stalled {
+						stalled = true
+						close(entered)
+						<-release
+					}
 					return oldStat(path)
 				}
 			}

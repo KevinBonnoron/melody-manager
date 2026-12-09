@@ -131,12 +131,10 @@ func ResyncAlbum(ctx context.Context, app core.App, taskSvc *tasks.Service, audi
 			name = album.GetString("name")
 		}
 		follow := taskSvc.Create("download", name)
-		downloadTracks(ctx, app, taskSvc, audio, follow.ID, albumID, recut)
-		if got, ok := taskSvc.Get(follow.ID); ok && (got.Status == tasks.Failed || got.Error != "") {
-			skipped += max(got.Skipped, 1)
-			if firstSkip == nil {
-				firstSkip = fmt.Errorf("re-downloading the new cuts: %s", got.Error)
-			}
+		outcome := downloadTracks(ctx, app, taskSvc, audio, follow.ID, albumID, recut)
+		skipped += outcome.failed
+		if outcome.err != nil && firstSkip == nil {
+			firstSkip = fmt.Errorf("re-downloading the new cuts: %w", outcome.err)
 		}
 	}
 	// Only tracks still pending were never installed or already reported by the follow-up.
@@ -477,7 +475,13 @@ func matchChapters(tracks []*core.Record, chapters []ytdlp.Chapter) (matches []c
 	}
 	pairs := heaviestPairs(overlaps)
 	best := pairsWeight(overlaps, pairs)
-	paired := make(map[int]bool, len(pairs))
+	paired := make(map[int]bool, len(pairs)+len(identified))
+	for i, chapter := range identified {
+		if !trackSpan(tracks[i]).timed {
+			paired[i] = true
+			matches = append(matches, chapterMatch{track: tracks[i], chapter: chapter})
+		}
+	}
 	for _, pair := range pairs {
 		paired[pair[0]] = true
 		if _, named := identified[pair[0]]; named {
@@ -536,8 +540,84 @@ func pairsWeight(weight [][]float64, pairs [][2]int) float64 {
 	return sum
 }
 
-// heaviestPairs is the Hungarian algorithm: rows and columns pair once each for the greatest total weight; weightless pairs are dropped.
+// heaviestPairs ignores isolated rows and columns and solves each positive-weight component separately.
 func heaviestPairs(weight [][]float64) [][2]int {
+	n := len(weight)
+	if n == 0 || len(weight[0]) == 0 {
+		return nil
+	}
+	m := len(weight[0])
+	rowEdges := make([][]int, n)
+	colEdges := make([][]int, m)
+	for i, row := range weight {
+		for j, w := range row {
+			if w > 0 {
+				rowEdges[i] = append(rowEdges[i], j)
+				colEdges[j] = append(colEdges[j], i)
+			}
+		}
+	}
+
+	rowSeen := make([]bool, n)
+	colSeen := make([]bool, m)
+	var pairs [][2]int
+	for start := range n {
+		if len(rowEdges[start]) == 0 || rowSeen[start] {
+			continue
+		}
+		rowSeen[start] = true
+		rowStack := []int{start}
+		var colStack, rows, cols []int
+		for len(rowStack) > 0 || len(colStack) > 0 {
+			for len(rowStack) > 0 {
+				i := rowStack[len(rowStack)-1]
+				rowStack = rowStack[:len(rowStack)-1]
+				rows = append(rows, i)
+				for _, j := range rowEdges[i] {
+					if !colSeen[j] {
+						colSeen[j] = true
+						colStack = append(colStack, j)
+					}
+				}
+			}
+			for len(colStack) > 0 {
+				j := colStack[len(colStack)-1]
+				colStack = colStack[:len(colStack)-1]
+				cols = append(cols, j)
+				for _, i := range colEdges[j] {
+					if !rowSeen[i] {
+						rowSeen[i] = true
+						rowStack = append(rowStack, i)
+					}
+				}
+			}
+		}
+		slices.Sort(rows)
+		slices.Sort(cols)
+		component := make([][]float64, len(rows))
+		for a, i := range rows {
+			component[a] = make([]float64, len(cols))
+			for b, j := range cols {
+				component[a][b] = weight[i][j]
+			}
+		}
+		for _, pair := range heaviestPairsDense(component) {
+			pairs = append(pairs, [2]int{rows[pair[0]], cols[pair[1]]})
+		}
+	}
+
+	// The dense solver emits by column, or by the original row when transposed.
+	sort.Slice(pairs, func(a, b int) bool {
+		if n > m {
+			return pairs[a][0] < pairs[b][0]
+		}
+		return pairs[a][1] < pairs[b][1]
+	})
+	return pairs
+}
+
+// heaviestPairsDense is the Hungarian algorithm: rows and columns pair once each for the greatest total weight; weightless pairs are dropped.
+func heaviestPairsDense(weight [][]float64) [][2]int {
 	n := len(weight)
 	if n == 0 || len(weight[0]) == 0 {
 		return nil
@@ -551,7 +631,7 @@ func heaviestPairs(weight [][]float64) [][2]int {
 				transposed[j][i] = weight[i][j]
 			}
 		}
-		pairs := heaviestPairs(transposed)
+		pairs := heaviestPairsDense(transposed)
 		for k := range pairs {
 			pairs[k][0], pairs[k][1] = pairs[k][1], pairs[k][0]
 		}

@@ -666,6 +666,11 @@ func checkLinks(moves []move) error {
 	// The destination is read as it will be: entries land with the moves, and what moves away is gone.
 	planned := func(p string) (pathEntry, bool, error) {
 		for _, r := range entries {
+			if r.to != p && pathUnder(p, r.to) {
+				return pathEntry{dir: true}, false, nil
+			}
+		}
+		for _, r := range entries {
 			if pathUnder(r.to, p) {
 				rel, err := filepath.Rel(r.to, p)
 				if err != nil {
@@ -712,7 +717,7 @@ func checkLinks(moves []move) error {
 			// The text is followed link by link, so a `..` after a link applies to where that link leads.
 			before := physicalPath(filepath.Dir(path) + string(filepath.Separator) + target)
 			dst := filepath.Join(physicalPath(m.to), rel)
-			after, err := walkPathWith(filepath.Dir(dst)+string(filepath.Separator)+target, planned, nil)
+			after, err := walkPathWith(filepath.Dir(dst)+string(filepath.Separator)+target, planned, nil, true)
 			if err != nil {
 				return invalidf("the link %s cannot be followed once its folder moved to %s: %v", path, m.to, err)
 			}
@@ -1444,23 +1449,13 @@ func MergeArtists(app core.App, fromID, intoID string) error {
 	plan := func() (moves []move, err error) {
 		err = func() error {
 			var entries []playbackEntry
+			var merges []folderMerge
 			roots := localRoots(app)
 			folders := newPlaybackFolders(app, roots)
 			fromDir, intoDir := sanitizeFilename(from.GetString("name")), sanitizeFilename(into.GetString("name"))
 			if fromDir != intoDir {
 				for _, root := range roots {
-					merging, err := mergeMoves(root, filepath.Join(root, fromDir), filepath.Join(root, intoDir), renames)
-					if err != nil {
-						return err
-					}
-					for _, m := range merging {
-						incoming, err := incomingEntries(root, m, nil)
-						if err != nil {
-							return err
-						}
-						entries = append(entries, incoming...)
-					}
-					moves = append(moves, merging...)
+					merges = append(merges, folderMerge{root: root, from: filepath.Join(root, fromDir), to: filepath.Join(root, intoDir), renames: renames})
 				}
 				if err := checkSharedSourceFolder(folders, from); err != nil {
 					return err
@@ -1489,21 +1484,28 @@ func MergeArtists(app core.App, fromID, intoID string) error {
 				for _, root := range roots {
 					for _, name := range names {
 						m := dirMove(root, name, AlbumDirectoryName(album), name, AlbumDirectoryName(survivor))
-						merging, err := mergeMoves(root, m.from, m.to, nil)
-						if err != nil {
-							return err
-						}
-						for _, step := range merging {
-							incoming, err := incomingEntries(root, step, nil)
-							if err != nil {
-								return err
-							}
-							entries = append(entries, incoming...)
-						}
-						moves = append(moves, merging...)
+						merges = append(merges, folderMerge{root: root, from: m.from, to: m.to})
 					}
 				}
 			}
+			merging, err := planFolderMerges(merges)
+			if err != nil {
+				return err
+			}
+			for _, m := range merging {
+				root, match := rootOf(app, m.from), -1
+				for _, request := range merges {
+					if pathUnder(request.from, m.from) && len(request.from) > match {
+						root, match = request.root, len(request.from)
+					}
+				}
+				incoming, err := incomingEntries(root, m, nil)
+				if err != nil {
+					return err
+				}
+				entries = append(entries, incoming...)
+			}
+			moves = append(moves, merging...)
 			carried := func(t *core.Record) bool {
 				_, joined := merged[t.GetString("album")]
 				return joined || firstOf(t.GetStringSlice("artists")) == fromID
@@ -1730,45 +1732,140 @@ func absPath(path string) string {
 	return path
 }
 
-// A folder resolving outside root is refused, so a symlink cannot lead the moves out of the library; renames lead entries to other names.
-func mergeMoves(root, from, to string, renames map[string]string) ([]move, error) {
-	if !isDir(from) {
-		return nil, nil
+type folderMerge struct {
+	root    string
+	from    string
+	to      string
+	renames map[string]string
+}
+
+func planFolderMerges(requests []folderMerge) ([]move, error) {
+	type group struct {
+		root    string
+		to      string
+		from    []string
+		renames map[string]string
 	}
-	for _, dir := range []string{from, to} {
-		if _, ok := withinRoot(root, dir); !ok {
-			return nil, fmt.Errorf("%w: %s resolves outside the library", ErrNameTaken, dir)
+	groups := map[string]int{}
+	var ordered []group
+	for _, request := range requests {
+		key := request.root + "\x00" + request.to
+		i, ok := groups[key]
+		if !ok {
+			i = len(ordered)
+			groups[key] = i
+			ordered = append(ordered, group{root: request.root, to: request.to})
+		}
+		ordered[i].from = append(ordered[i].from, request.from)
+		if len(request.renames) > 0 {
+			if ordered[i].renames == nil {
+				ordered[i].renames = map[string]string{}
+			}
+			for from, to := range request.renames {
+				ordered[i].renames[from] = to
+			}
 		}
 	}
-	if !exists(to) && len(renames) == 0 {
-		return []move{{from: from, to: to}}, nil
+
+	var moves []move
+	for _, group := range ordered {
+		merging, err := mergeMoves(group.root, group.to, group.renames, group.from...)
+		if err != nil {
+			return nil, err
+		}
+		moves = append(moves, merging...)
+	}
+	return moves, nil
+}
+
+// A folder resolving outside root is refused, so a symlink cannot lead the moves out of the library; renames lead entries to other names.
+func mergeMoves(root, to string, renames map[string]string, from ...string) ([]move, error) {
+	var sources []string
+	seen := map[string]bool{}
+	for _, src := range from {
+		if !isDir(src) {
+			continue
+		}
+		if _, ok := withinRoot(root, src); !ok {
+			return nil, fmt.Errorf("%w: %s resolves outside the library", ErrNameTaken, src)
+		}
+		physical := physicalPath(src)
+		if seen[physical] {
+			continue
+		}
+		seen[physical] = true
+		sources = append(sources, src)
+	}
+	if len(sources) == 0 {
+		return nil, nil
+	}
+	if _, ok := withinRoot(root, to); !ok {
+		return nil, fmt.Errorf("%w: %s resolves outside the library", ErrNameTaken, to)
+	}
+	if !exists(to) && len(sources) == 1 && len(renames) == 0 {
+		return []move{{from: sources[0], to: to}}, nil
 	}
 	if exists(to) && !isDir(to) {
 		return nil, fmt.Errorf("%w: %s", ErrNameTaken, to)
 	}
 
-	entries, err := os.ReadDir(from)
-	if err != nil {
-		return nil, err
+	type incoming struct {
+		from []string
+		dirs bool
 	}
-	var moves []move
-	for _, entry := range entries {
-		name := entry.Name()
-		if renamed, ok := renames[name]; ok {
-			name = renamed
+	entries := map[string]*incoming{}
+	for _, src := range sources {
+		contents, err := os.ReadDir(src)
+		if err != nil {
+			return nil, err
 		}
-		src, dst := filepath.Join(from, entry.Name()), filepath.Join(to, name)
+		for _, entry := range contents {
+			name := entry.Name()
+			if renamed, ok := renames[name]; ok {
+				name = renamed
+			}
+			group := entries[name]
+			if group == nil {
+				group = &incoming{dirs: true}
+				entries[name] = group
+			}
+			group.from = append(group.from, filepath.Join(src, entry.Name()))
+			group.dirs = group.dirs && entry.IsDir()
+		}
+	}
+
+	names := make([]string, 0, len(entries))
+	for name := range entries {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	var moves []move
+	for _, name := range names {
+		group := entries[name]
+		dst := filepath.Join(to, name)
 		switch {
-		case !exists(dst):
-			moves = append(moves, move{from: src, to: dst})
-		case entry.IsDir() && isDir(dst):
-			nested, err := mergeMoves(root, src, dst, nil)
+		case exists(dst):
+			if !group.dirs || !isDir(dst) {
+				return nil, fmt.Errorf("%w: %s", ErrNameTaken, dst)
+			}
+			nested, err := mergeMoves(root, dst, nil, group.from...)
 			if err != nil {
 				return nil, err
 			}
 			moves = append(moves, nested...)
-		default:
+		case len(group.from) == 1:
+			moves = append(moves, move{from: group.from[0], to: dst})
+		case !group.dirs:
 			return nil, fmt.Errorf("%w: %s", ErrNameTaken, dst)
+		default:
+			nested, err := mergeMoves(root, dst, nil, group.from...)
+			if err != nil {
+				return nil, err
+			}
+			if len(nested) == 0 {
+				nested = []move{{from: group.from[0], to: dst}}
+			}
+			moves = append(moves, nested...)
 		}
 	}
 

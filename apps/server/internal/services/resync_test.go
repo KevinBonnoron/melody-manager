@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -834,8 +835,9 @@ func TestResyncRejectsAJobForAnAlbumAlreadyBeingResynced(t *testing.T) {
 	f.track(album, "One", map[string]any{"startTime": 0, "endTime": 100})
 	f.track(other, "Two", map[string]any{"startTime": 0, "endTime": 100})
 	wasExtract := extractTrackInfo
-	t.Cleanup(func() { extractTrackInfo = wasExtract })
 	entered, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	releaseFirst := func() { releaseOnce.Do(func() { close(release) }) }
 	extractTrackInfo = func(_ context.Context, origin, _ string) (*ytdlp.TrackInfo, error) {
 		if origin == "https://youtu.be/One" {
 			select {
@@ -850,24 +852,38 @@ func TestResyncRejectsAJobForAnAlbumAlreadyBeingResynced(t *testing.T) {
 	}
 
 	svc := tasks.New()
-	first := svc.Create("resync", "Chapters")
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		ResyncAlbum(t.Context(), f.app, svc, nil, first.ID, album.Id)
-	}()
+	var workers []<-chan struct{}
 	t.Cleanup(func() {
-		select {
-		case <-release:
-		default:
-			close(release)
+		releaseFirst()
+		for _, done := range workers {
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Error("a resync worker did not finish")
+			}
 		}
+		extractTrackInfo = wasExtract
+	})
+	start := func(taskID, albumID string) <-chan struct{} {
+		done := make(chan struct{})
+		workers = append(workers, done)
+		go func() {
+			defer close(done)
+			ResyncAlbum(t.Context(), f.app, svc, nil, taskID, albumID)
+		}()
+		return done
+	}
+	join := func(done <-chan struct{}, what string) {
+		t.Helper()
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):
-			t.Error("the first resync did not finish")
+			t.Fatalf("%s did not finish", what)
 		}
-	})
+	}
+
+	first := svc.Create("resync", "Chapters")
+	firstDone := start(first.ID, album.Id)
 	select {
 	case <-entered:
 	case <-time.After(5 * time.Second):
@@ -875,25 +891,25 @@ func TestResyncRejectsAJobForAnAlbumAlreadyBeingResynced(t *testing.T) {
 	}
 
 	second := svc.Create("resync", "Chapters")
-	ResyncAlbum(t.Context(), f.app, svc, nil, second.ID, album.Id)
+	join(start(second.ID, album.Id), "the overlapping resync")
 	if got, _ := svc.Get(second.ID); got.Status != tasks.Failed || !strings.Contains(got.Error, "already running") {
 		t.Fatalf("second task = %+v, want the overlapping job rejected", got)
 	}
 
 	otherTask := svc.Create("resync", "Other")
-	ResyncAlbum(t.Context(), f.app, svc, nil, otherTask.ID, other.Id)
+	join(start(otherTask.ID, other.Id), "the unrelated resync")
 	if got, _ := svc.Get(otherTask.ID); got.Status != tasks.Completed || got.Error != "" {
 		t.Fatalf("other album task = %+v, want an unrelated album to proceed", got)
 	}
 
-	close(release)
-	<-done
+	releaseFirst()
+	join(firstDone, "the first resync")
 	if got, _ := svc.Get(first.ID); got.Status != tasks.Completed || got.Error != "" {
 		t.Fatalf("first task = %+v, want it to finish", got)
 	}
 
 	third := svc.Create("resync", "Chapters")
-	ResyncAlbum(t.Context(), f.app, svc, nil, third.ID, album.Id)
+	join(start(third.ID, album.Id), "the resync after completion")
 	if got, _ := svc.Get(third.ID); got.Status != tasks.Completed || got.Error != "" {
 		t.Fatalf("task after completion = %+v, want the album resyncable again", got)
 	}
@@ -992,5 +1008,97 @@ func TestResyncKeepsIdentifiedTitlesWhenTheRemainingUntimedNumbersAreAmbiguous(t
 	}
 	if got := f.reload(custom).GetString("title"); got != "Custom" {
 		t.Fatalf("Custom became %q, want it left alone", got)
+	}
+}
+
+func TestResyncCountsEveryRecutWhenAllDownloadsFail(t *testing.T) {
+	f := newRegroupFixture(t)
+	album := f.album("Chapters")
+	first := f.track(album, "One", map[string]any{"startTime": 0, "endTime": 100})
+	second := f.track(album, "Two", map[string]any{"startTime": 100, "endTime": 200})
+	second.Set("origin", first.GetString("origin"))
+	f.save(second)
+	saveSegment = func(context.Context, string, float64, float64, string, ...ffmpeg.Tag) error {
+		return errors.New("ffmpeg is away")
+	}
+
+	task := resyncWith(t, f, album,
+		ytdlp.Chapter{Title: "One", StartTime: 0, EndTime: 90},
+		ytdlp.Chapter{Title: "Two", StartTime: 100, EndTime: 190},
+	)
+	if task.Skipped != 2 || !strings.Contains(task.Error, "ffmpeg is away") {
+		t.Fatalf("task = %+v, want both failed recuts counted", task)
+	}
+	for _, title := range []string{"One", "Two"} {
+		path := filepath.Join(f.root, "Channel", "Chapters", "01 - "+title+".m4a")
+		if data, err := os.ReadFile(path); err != nil || string(data) != title {
+			t.Fatalf("%s holds %q (%v), want its old audio", title, data, err)
+		}
+	}
+}
+
+func TestResyncLeavesARecutPendingWhenItsTrackMovesDuringEncoding(t *testing.T) {
+	f := newRegroupFixture(t)
+	album, elsewhere := f.album("Chapters"), f.album("Elsewhere")
+	track := f.track(album, "Song", map[string]any{"startTime": 0, "endTime": 100})
+	saveSegment = func(_ context.Context, _ string, _, _ float64, out string, _ ...ffmpeg.Tag) error {
+		moved := f.reload(track)
+		moved.Set("album", elsewhere.Id)
+		f.save(moved)
+		return os.WriteFile(out, []byte("new cut"), 0o644)
+	}
+
+	task := resyncWith(t, f, album, ytdlp.Chapter{Title: "Song", StartTime: 0, EndTime: 90})
+	if task.Skipped != 1 || !strings.Contains(task.Error, "Song") {
+		t.Fatalf("task = %+v, want the moved recut left pending and reported", task)
+	}
+	path := filepath.Join(f.root, "Channel", "Chapters", "01 - Song.m4a")
+	if data, err := os.ReadFile(path); err != nil || string(data) != "Song" {
+		t.Fatalf("the old audio holds %q (%v), want it left alone", data, err)
+	}
+	if names := entryNames(t, f.root); !slices.Equal(names, []string{"Channel"}) {
+		t.Fatalf("the download root holds %v, want the staged cut discarded", names)
+	}
+}
+
+func TestMatchChaptersAssignsUntimedTitlesAlongsideTimedTracks(t *testing.T) {
+	f := newRegroupFixture(t)
+	album := f.album("Chapters")
+	named := f.track(album, "Named", nil)
+	conflict := f.track(album, "Conflict", map[string]any{"startTime": 0, "endTime": 100})
+	timed := f.track(album, "Worker", map[string]any{"startTime": 100, "endTime": 200})
+	chapters := []ytdlp.Chapter{
+		{Title: "Named", StartTime: 0, EndTime: 100},
+		{Title: "Other", StartTime: 100, EndTime: 200},
+		{Title: "Conflict", StartTime: 200, EndTime: 300},
+	}
+
+	matches, ambiguous, unmatched := matchChapters([]*core.Record{timed, named, conflict}, chapters)
+	if len(ambiguous) != 0 || len(unmatched) != 1 || unmatched[0].Id != conflict.Id {
+		t.Fatalf("ambiguous = %v, unmatched = %v, want only the timed title conflict unmatched", ambiguous, unmatched)
+	}
+	if len(matches) != 2 || matches[0].track.Id != named.Id || matches[0].chapter != 0 || matches[1].track.Id != timed.Id || matches[1].chapter != 1 {
+		t.Fatalf("matches = %+v, want the untimed title and timed overlap assigned directly", matches)
+	}
+}
+
+func TestHeaviestPairsSolvesPositiveComponentsWithoutIsolatedRowsOrColumns(t *testing.T) {
+	weight := [][]float64{
+		{0, 0, 0, 0, 0, 0},
+		{0, 5, 4, 0, 0, 0},
+		{0, 3, 1, 0, 0, 0},
+		{0, 0, 0, 0, 6, 5},
+		{0, 0, 0, 0, 4, 2},
+	}
+	want := [][2]int{{2, 1}, {1, 2}, {4, 4}, {3, 5}}
+	pairs := heaviestPairs(weight)
+	if !slices.Equal(pairs, want) {
+		t.Fatalf("pairs = %v, want %v", pairs, want)
+	}
+	if got := pairsWeight(weight, pairs); got != 16 {
+		t.Fatalf("weight = %v, want 16", got)
+	}
+	if pairs := heaviestPairs([][]float64{{0, 0}, {0, 0}}); len(pairs) != 0 {
+		t.Fatalf("zero-overlap pairs = %v, want none", pairs)
 	}
 }

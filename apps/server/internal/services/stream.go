@@ -463,6 +463,9 @@ func sameFormat(input, format string) bool {
 }
 
 const prefixChunk = 4 << 20
+const probeRetryDelay = 25 * time.Millisecond
+
+var probeDuration = ffmpeg.ProbeDuration
 
 const extractionTimeout = 5 * time.Minute
 
@@ -495,7 +498,26 @@ func downloadPrefix(ctx context.Context, url string, seconds float64) (string, e
 				need = total
 				continue
 			}
-			duration, err := ffmpeg.ProbeDuration(ctx, path)
+			var duration float64
+			for {
+				duration, err = probeDuration(ctx, path)
+				if !errors.Is(err, ffmpeg.ErrProbesBusy) {
+					break
+				}
+				timer := time.NewTimer(probeRetryDelay)
+				select {
+				case <-ctx.Done():
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
+					_ = os.Remove(path)
+					return "", ctx.Err()
+				case <-timer.C:
+				}
+			}
 			if err != nil || duration <= 0 {
 				need = total // cannot tell; take everything
 				continue
@@ -766,11 +788,21 @@ func findLocalFile(app core.App, track *core.Record, roots []string, cache *loca
 		}
 
 		dir := playbackDir(root, artist, AlbumDirectoryName(album))
+		type checkedPath struct {
+			path string
+			ok   bool
+			err  error
+		}
+		checkedPaths := map[string]checkedPath{}
 		files, err := playableFiles(dir, func(f playable) bool {
 			return f.matches(title) || (mode == lookupMove && strings.HasSuffix(f.title, " - "+title))
 		}, func(f playable) bool {
-			_, ok, _ := containedPath(root, filepath.Join(dir, f.name))
-			return !unique && f.matches(title) && ok
+			if unique || !f.matches(title) {
+				return false
+			}
+			p, ok, err := containedPath(root, filepath.Join(dir, f.name))
+			checkedPaths[f.name] = checkedPath{path: p, ok: ok, err: err}
+			return ok
 		})
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -791,7 +823,10 @@ func findLocalFile(app core.App, track *core.Record, roots []string, cache *loca
 				}
 				continue
 			}
-			p, ok, err := containedPath(root, filepath.Join(dir, file.name))
+			p, ok, err := checkedPaths[file.name].path, checkedPaths[file.name].ok, checkedPaths[file.name].err
+			if unique {
+				p, ok, err = containedPath(root, filepath.Join(dir, file.name))
+			}
 			if err != nil {
 				if unique {
 					return foundFile{}, err
