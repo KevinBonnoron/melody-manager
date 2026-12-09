@@ -115,6 +115,12 @@ var (
 	scheduleRetry = func(delay time.Duration, work func()) { time.AfterFunc(delay, work) }
 )
 
+func init() {
+	services.SetLocalPathLock(func(path string) func() {
+		return lockPath(generation.Load(), path)
+	})
+}
+
 // generation counts the watched roots, so work scheduled for one root is dropped once another replaces it.
 var generation atomic.Uint64
 
@@ -229,18 +235,19 @@ func importSettled(app core.App, path string, gen uint64, attempt int) {
 	}
 	// The file may have gone while it was imported, and its removal been heard before the record existed.
 	if _, err := stat(path); errors.Is(err, fs.ErrNotExist) {
-		markGone(app, path, gen)
+		markGone(app, path, gen, attempt)
 	}
 }
 
 // A path an edit holds cannot be judged gone, so it is checked again once the hold ends.
-func markGone(app core.App, path string, gen uint64) {
+func markGone(app core.App, path string, gen uint64, attempt int) {
 	_, err := markPresence(app, path, false, gateFor(gen))
 	switch {
 	case errors.Is(err, services.ErrPathInMotion):
 		reconcileLater(app, path, gen)
 	case err != nil:
 		slog.Warn("marking a file gone failed", "path", path, "error", err)
+		retryReconcile(app, path, gen, attempt)
 	}
 }
 
@@ -323,7 +330,7 @@ func reconcile(app core.App, path string, gen uint64, attempt int) {
 	info, err := stat(path)
 	missing := errors.Is(err, fs.ErrNotExist)
 	if missing {
-		markGone(app, path, gen)
+		markGone(app, path, gen, attempt)
 	}
 	unlock()
 

@@ -578,6 +578,46 @@ func TestARemovalTheMoveGuardRefusedIsRetriedOnceTheHoldEnds(t *testing.T) {
 	}
 }
 
+func TestARemovalWhosePresenceInspectionFailsIsRetried(t *testing.T) {
+	h := newHarness(t)
+	file := filepath.Join(t.TempDir(), "01.flac")
+	record := markPresence
+	var calls atomic.Int32
+	second, releaseSecond := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseSecond) }) }
+	defer release()
+	markPresence = func(app core.App, path string, present bool, gate func(func() error) error) (int, error) {
+		if calls.Add(1) == 1 {
+			return 0, os.ErrPermission
+		}
+		close(second)
+		<-releaseSecond
+		return record(app, path, present, gate)
+	}
+
+	reconcile(nil, file, generation.Load(), 0)
+	select {
+	case <-second:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the failed presence inspection was not retried")
+	}
+	if _, gone := h.seen(); len(gone) != 0 {
+		t.Fatalf("marked gone %v after the second filesystem inspection failed", gone)
+	}
+	release()
+	done := make(chan struct{})
+	go func() { h.work.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the failed presence inspection was not retried")
+	}
+	if _, gone := h.seen(); !slices.Equal(gone, []string{file}) || calls.Load() != 2 {
+		t.Fatalf("marked gone %v after %d attempts, want the file once on the second", gone, calls.Load())
+	}
+}
+
 func TestAFileThatCannotBeInspectedWhileSettlingIsRetriedAndThenImported(t *testing.T) {
 	h := newHarness(t)
 	file := filepath.Join(t.TempDir(), "01.flac")

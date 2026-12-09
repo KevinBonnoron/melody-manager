@@ -360,7 +360,7 @@ func applyTrackEdit(app core.App, tracks []*core.Record, ch trackChange) ([]stri
 				found, _ := lookupLocalFile(app, track, roots, nil, false)
 				entry.file = found != ""
 				if src.path != "" {
-					keySources = append(keySources, keySource{track: track, album: album})
+					keySources = append(keySources, keySource{track: track, album: album, title: track.GetString("title"), keys: entry.keys})
 				}
 			}
 
@@ -403,7 +403,7 @@ func applyTrackEdit(app core.App, tracks []*core.Record, ch trackChange) ([]stri
 			if proj >= 0 {
 				projections[proj].dst = dst
 			}
-			if dst == src.path {
+			if resolvedDestination(dst) == physicalPath(src.path) {
 				continue
 			}
 			if !resolvesWithin(src.root, dst) {
@@ -417,6 +417,9 @@ func applyTrackEdit(app core.App, tracks []*core.Record, ch trackChange) ([]stri
 				arriving[physicalPath(dst)] = track.Id
 			}
 			moves = append(moves, move{from: src.path, to: dst})
+		}
+		if err := checkSplitMoves(moves); err != nil {
+			return nil, err
 		}
 		entries = append(entries, linkedArrivals(roots, arriving)...)
 		sharers, err := keySharers(folders, keySources)
@@ -548,6 +551,7 @@ func sharedKeyError(folders *playbackFolders, track, album *core.Record) error {
 type keySource struct {
 	track *core.Record
 	album *core.Record
+	title string
 	keys  []playKey
 }
 
@@ -591,8 +595,13 @@ func keySharers(folders *playbackFolders, sources []keySource) (map[string]*core
 	}
 	byTitle := map[string][]keySource{}
 	for i, s := range sources {
-		sources[i].keys = playbackKeys(folders.app, folders.roots, s.track, s.album, s.track.GetString("title"))
-		title := playTitle(s.track.GetString("title"))
+		title := s.title
+		if s.keys == nil {
+			sources[i].keys = playbackKeys(folders.app, folders.roots, s.track, s.album, s.track.GetString("title"))
+			title = s.track.GetString("title")
+		}
+		sources[i].title = title
+		title = playTitle(title)
 		byTitle[title] = append(byTitle[title], sources[i])
 	}
 	titles := map[string]bool{}

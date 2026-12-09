@@ -292,6 +292,27 @@ func TestMovingTracksIntoANewAlbumCreditsItToTheFirstTrack(t *testing.T) {
 	}
 }
 
+func TestMovingATrackOntoItsOwnFileThroughAnAlbumAliasOnlyChangesItsRelation(t *testing.T) {
+	f := newRegroupFixture(t)
+	from, into := f.album("From"), f.album("Into")
+	track := f.track(from, "Song", nil)
+	if err := os.Symlink("From", filepath.Join(f.root, "Channel", "Into")); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+	source := filepath.Join(f.root, "Channel", "From", "01 - Song.m4a")
+	destination := filepath.Join(f.root, "Channel", "Into", "01 - Song.m4a")
+
+	if err := f.moveTo(into.Id, track); err != nil {
+		t.Fatalf("the destination already names the track's own file: %v", err)
+	}
+	if got := f.reload(track); got.GetString("album") != into.Id {
+		t.Fatalf("album = %q, want %q", got.GetString("album"), into.Id)
+	}
+	if !sameFile(source, destination) || !exists(source) {
+		t.Fatal("the same-entry move changed the file on disk")
+	}
+}
+
 func TestMovingALocalTrackOntoAFileAlreadyThereChangesNothing(t *testing.T) {
 	f := newRegroupFixture(t)
 	from, into := f.album("From"), f.album("Into")
@@ -552,6 +573,46 @@ func TestMovingALocalFileIntoAFolderRefusesToReplaceAStreamedTracksRecording(t *
 
 	if err := f.moveTo(into.Id, other); err != nil {
 		t.Fatalf("a file no streamed track would play was refused: %v", err)
+	}
+}
+
+func TestMovingAndRetitlingATrackUsesItsOriginalPlaybackOwnership(t *testing.T) {
+	f := newRegroupFixture(t)
+	from, into := f.album("From"), f.album("Into")
+	moving := f.track(from, "Song", nil)
+	f.track(from, "Retitled", nil)
+
+	title := "Retitled"
+	if _, _, err := editTracks(f, TrackEdit{Title: &title, Album: &AlbumTarget{AlbumID: into.Id}}, moving); err != nil {
+		t.Fatalf("the source had no sharer at its original key: %v", err)
+	}
+	if got := f.reload(moving); got.GetString("album") != into.Id || got.GetString("title") != title {
+		t.Fatalf("the move and retitle were not saved: album %q, title %q", got.GetString("album"), got.GetString("title"))
+	}
+	if !exists(filepath.Join(f.root, "Channel", "Into", "01 - Retitled.m4a")) || !exists(filepath.Join(f.root, "Channel", "From", "01 - Retitled.m4a")) {
+		t.Fatal("the moving file and the unselected track's file did not stay distinct")
+	}
+}
+
+func TestMovingTracksRefusesToSplitTheirSharedSourceBeforeDeduplication(t *testing.T) {
+	f := newRegroupFixture(t)
+	other := f.artistNamed("Other")
+	from, aliased, into := f.album("From"), f.albumBy("From", other), f.album("Into")
+	one := f.track(from, "Song", nil)
+	mkdirs(t, filepath.Join(f.root, "Other"))
+	if err := os.Symlink(filepath.Join("..", "Channel", "From"), filepath.Join(f.root, "Other", "From")); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+	two := f.track(aliased, "Song", nil)
+	two.Set("artists", []string{other.Id})
+	f.save(two)
+
+	_, _, err := editTracks(f, TrackEdit{Album: &AlbumTarget{AlbumID: into.Id}}, one, two)
+	if !errors.Is(err, ErrInvalidEdit) || !strings.Contains(err.Error(), "both") {
+		t.Fatalf("got %v, want the shared source's conflicting destinations refused", err)
+	}
+	if !exists(filepath.Join(f.root, "Channel", "From", "01 - Song.m4a")) || f.reload(one).GetString("album") != from.Id || f.reload(two).GetString("album") != aliased.Id {
+		t.Fatal("a refused split move changed a file or track")
 	}
 }
 

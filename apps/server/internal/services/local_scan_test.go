@@ -4,7 +4,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/pocketbase/pocketbase/core"
 
@@ -131,6 +133,60 @@ func TestAProbeOfAFileThatWasReplacedDoesNotOverwriteTheReplacementsMeasure(t *t
 		}
 	})
 
+	t.Run("replaced after the probe while admission is delayed", func(t *testing.T) {
+		f, known, path := measured(t)
+		_, releaseProbe := stallingProbe(t)
+		releaseProbe()
+		oldStat := scanRestat
+		second, releaseSecond := make(chan struct{}), make(chan struct{})
+		var releaseOnce, unlockOnce sync.Once
+		calls := 0
+		scanRestat = func(path string) (os.FileInfo, error) {
+			calls++
+			if calls == 2 {
+				close(second)
+				<-releaseSecond
+			}
+			return oldStat(path)
+		}
+		editMu.Lock()
+		unlock := func() { unlockOnce.Do(editMu.Unlock) }
+		release := func() { releaseOnce.Do(func() { close(releaseSecond) }) }
+		done := make(chan error, 1)
+		finished := false
+		defer func() {
+			release()
+			unlock()
+			if !finished {
+				select {
+				case <-done:
+				case <-time.After(5 * time.Second):
+					t.Error("the delayed measurement worker was not joined")
+				}
+			}
+			scanRestat = oldStat
+		}()
+		go func() { done <- remeasureChanged(t.Context(), f.app, path, []*core.Record{f.reload(known)}) }()
+		select {
+		case <-second:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the measurement did not reach its admission recheck")
+		}
+		if err := os.WriteFile(path, []byte("a longer replacement recording"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		release()
+		unlock()
+		err := <-done
+		finished = true
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := f.reload(known).GetInt("duration"); got != 1800 {
+			t.Fatalf("duration = %d, want the stored 1800 after the delayed admission saw a replacement", got)
+		}
+	})
+
 	t.Run("unchanged while it was probed", func(t *testing.T) {
 		f, known, path := measured(t)
 		_, release := stallingProbe(t)
@@ -210,6 +266,18 @@ func TestABackfillDoesNotOverwriteAnEditThatCommitsDuringItsRead(t *testing.T) {
 
 	editedDuring := false
 	tried := false
+	saveChecked := false
+	backfillSaving := true
+	f.app.OnRecordUpdate("tracks").BindFunc(func(e *core.RecordEvent) error {
+		if backfillSaving && e.Record.Id == track.Id {
+			saveChecked = true
+			if editMu.TryLock() {
+				editMu.Unlock()
+				t.Error("the backfill released editMu before app.Save")
+			}
+		}
+		return e.Next()
+	})
 	err := updateTracksAt(f.app, path, []string{track.Id}, func(rec *core.Record) bool {
 		// A concurrent edit can only interleave where the edit lock is free.
 		if !tried {
@@ -233,6 +301,10 @@ func TestABackfillDoesNotOverwriteAnEditThatCommitsDuringItsRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	backfillSaving = false
+	if !saveChecked {
+		t.Fatal("the backfill never reached its track save hook")
+	}
 	if !editedDuring {
 		setYear(2021)
 	}
@@ -246,6 +318,119 @@ func TestABackfillDoesNotOverwriteAnEditThatCommitsDuringItsRead(t *testing.T) {
 	}
 	if meta.TrackNumber == nil || *meta.TrackNumber != 1 {
 		t.Fatalf("track number %+v, want the backfilled 1", meta.TrackNumber)
+	}
+}
+
+func TestScanAndRemovalSharePathAdmission(t *testing.T) {
+	f := newRegroupFixture(t)
+	setLocalPath(f, f.localRoot)
+	track := f.localTrack(f.album("Album"), "One", "Channel/Album/01.flac")
+	path := local(f, "Channel/Album/01.flac")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	track.Set("availability", AvailabilityNone)
+	track.Set("metadata", map[string]any{"measuredFrom": info.ModTime().Unix(), "trackNumber": 1})
+	f.save(track)
+
+	oldLock, oldInspect := scanPathLock, presenceRegularFile
+	var admission sync.Mutex
+	scanPathLock = func(string) func() {
+		admission.Lock()
+		return admission.Unlock
+	}
+	checking, releaseCheck := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseCheck) }) }
+	calls := 0
+	presenceRegularFile = func(path string) (bool, error) {
+		there, err := oldInspect(path)
+		if there {
+			calls++
+			if calls == 2 {
+				close(checking)
+				<-releaseCheck
+			}
+		}
+		return there, err
+	}
+	type outcome struct {
+		result ScanResult
+		err    error
+	}
+	scanned := make(chan outcome, 1)
+	removed := make(chan error, 1)
+	scanPending, removalPending := true, false
+	defer func() {
+		release()
+		if scanPending {
+			select {
+			case <-scanned:
+			case <-time.After(5 * time.Second):
+				t.Error("the scan worker was not joined")
+			}
+		}
+		if removalPending {
+			select {
+			case <-removed:
+			case <-time.After(5 * time.Second):
+				t.Error("the removal worker was not joined")
+			}
+		}
+		scanPathLock, presenceRegularFile = oldLock, oldInspect
+	}()
+
+	go func() {
+		result, err := ScanLocal(t.Context(), f.app)
+		scanned <- outcome{result: result, err: err}
+	}()
+	select {
+	case <-checking:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the scan did not reach its presence save")
+	}
+
+	removalWaiting := make(chan struct{})
+	removalPending = true
+	go func() {
+		if err := os.Remove(path); err != nil {
+			removed <- err
+			return
+		}
+		close(removalWaiting)
+		admission.Lock()
+		_, err := SetLocalFilePresence(f.app, path, false, nil)
+		admission.Unlock()
+		removed <- err
+	}()
+	select {
+	case <-removalWaiting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the removal did not start")
+	}
+	release()
+
+	select {
+	case got := <-scanned:
+		scanPending = false
+		if got.err != nil || got.result.Restored != 1 {
+			t.Fatalf("scan = %+v, %v; want the present file restored before the later removal", got.result, got.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the scan did not finish")
+	}
+	select {
+	case err := <-removed:
+		removalPending = false
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the removal did not finish")
+	}
+	if got := f.reload(track).GetString("availability"); got != AvailabilityNone {
+		t.Fatalf("availability = %q, want the later removal to win", got)
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
@@ -101,8 +102,14 @@ func trackArtists(app core.App, track, album *core.Record) string {
 type publication struct {
 	track      *core.Record
 	out        string
+	stageDir   string
 	start, end float64
 	tags       []ffmpeg.Tag
+}
+
+type downloadResult struct {
+	failed int
+	err    error
 }
 
 const maxPublishAttempts = 3
@@ -116,6 +123,7 @@ var (
 	removeReplaced = os.Remove
 	inspectOutput  = os.Lstat
 	checkRetained  = checkRetainedDownloads
+	stagedRename   = os.Rename
 )
 
 // A same-titled file that cannot be attributed to the track, or more than one, is an error and is left alone.
@@ -329,14 +337,70 @@ func setAside(path string) (string, error) {
 	return name, err
 }
 
+func replaceStagedFile(from, to string) error {
+	err := stagedRename(from, to)
+	if !errors.Is(err, syscall.EXDEV) {
+		return err
+	}
+	info, err := os.Stat(from)
+	if err != nil {
+		return err
+	}
+	holder, err := os.CreateTemp(filepath.Dir(to), stagedPrefix+"*"+filepath.Ext(to))
+	if err != nil {
+		return err
+	}
+	name := holder.Name()
+	if err := errors.Join(holder.Close(), os.Remove(name)); err != nil {
+		return err
+	}
+	if err := copyMove(from, name, info.Mode(), os.Remove); err != nil {
+		return err
+	}
+	// The copy lands beside the output, so replacing the earlier file stays atomic.
+	if err := stagedRename(name, to); err != nil {
+		return errors.Join(err, os.Remove(name))
+	}
+	return nil
+}
+
 // DownloadAlbum downloads an album's tracks to the provider's configured downloadPath and
 // points each track at the local file.
 func DownloadAlbum(ctx context.Context, app core.App, taskSvc *tasks.Service, audio *cache.Cache, taskID, albumID string) {
-	downloadTracks(ctx, app, taskSvc, audio, taskID, albumID, nil)
+	_ = downloadTracks(ctx, app, taskSvc, audio, taskID, albumID, nil)
 }
 
-func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, audio *cache.Cache, taskID, albumID string, only recutFiles) {
+func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, audio *cache.Cache, taskID, albumID string, only recutFiles) (result downloadResult) {
+	requested := len(only)
+	total := requested
+	done, gone := 0, 0
+	var firstErr error
+	defer func() {
+		if only == nil {
+			result.failed = max(total-gone-done, 0)
+		} else {
+			result.failed = max(requested-done-len(only), 0)
+		}
+		if result.err == nil {
+			result.err = firstErr
+		}
+	}()
+
+	// Failed recuts are removed from the pending set; tracks that moved or were deleted stay for resync to reconcile.
+	forgetFailed := func(id string) {
+		if only == nil {
+			return
+		}
+		track, err := app.FindRecordById("tracks", id)
+		if err == nil && track.GetString("album") == albumID {
+			delete(only, id)
+		}
+	}
 	fail := func(err error) {
+		for id := range only {
+			forgetFailed(id)
+		}
+		result.err = err
 		taskSvc.Update(taskID, func(t *tasks.Task) { t.Status = tasks.Failed; t.Error = err.Error() })
 	}
 
@@ -361,7 +425,7 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 	}
 	groups := map[string][]*core.Record{}
 	var order []string
-	total := 0
+	total = 0
 	for _, t := range trackRecs {
 		// A local file has no source to download from.
 		if isLocalTrack(t) || t.GetString("source") == localSource {
@@ -381,8 +445,6 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 		return
 	}
 
-	done, gone := 0, 0
-	var firstErr error
 	taskSvc.Update(taskID, func(t *tasks.Task) { t.Status = tasks.Running; t.Progress = 5 })
 
 	// A deleted record is skipped, not published; any other lookup failure is reported and the loop goes on.
@@ -428,11 +490,18 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 		t, err := app.FindRecordById("tracks", stale.Id)
 		if err != nil {
 			lookupFailed("track", stale.Id, err)
+			if !errors.Is(err, sql.ErrNoRows) {
+				delete(only, stale.Id)
+			}
+			return nil, false
+		}
+		if only != nil && t.GetString("album") != albumID {
 			return nil, false
 		}
 		trackAlbum, err := app.FindRecordById("albums", t.GetString("album"))
 		if err != nil {
 			lookupFailed("album", t.GetString("album"), err)
+			delete(only, stale.Id)
 			return nil, false
 		}
 		if err := sharedKeyError(newPlaybackFolders(app, localRoots(app)), t, trackAlbum); err != nil {
@@ -489,12 +558,22 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 			out = filepath.Join(albumDir, fmt.Sprintf("%02d - %s%s", number, playTitle(t.GetString("title")), src.ext))
 		}
 
-		return &publication{track: t, out: out, start: start, end: end, tags: tags}, false
+		stageDir := src.dir
+		stageDepth := -1
+		for _, root := range localRoots(app) {
+			if _, inside := withinRoot(root, out); inside {
+				if depth := len(physicalPath(root)); depth > stageDepth {
+					stageDir, stageDepth = root, depth
+				}
+			}
+		}
+
+		return &publication{track: t, out: out, stageDir: stageDir, start: start, end: end, tags: tags}, false
 	}
 
-	// The staged file is reserved with the plan, under editMu, so an edit cannot move the folder in between.
+	// The destination root stays put when an edit moves an artist or album folder.
 	stage := func(src *source, p *publication) (string, error) {
-		part, err := os.CreateTemp(filepath.Dir(p.out), stagedPrefix+"*"+src.ext)
+		part, err := os.CreateTemp(p.stageDir, stagedPrefix+"*"+src.ext)
 		if err != nil {
 			return "", err
 		}
@@ -529,7 +608,7 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 			}
 			return os.Remove(aside)
 		}
-		if err := os.Rename(in.part, p.out); err != nil {
+		if err := replaceStagedFile(in.part, p.out); err != nil {
 			in.discard()
 			skipTrack(p.track, errors.Join(err, dropAside()))
 			return
@@ -593,10 +672,8 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 				}
 				continue
 			}
-			// A folder moved by an edit carried the staged file with it.
 			discard := func() {
 				_ = os.Remove(e.part)
-				_ = os.Remove(filepath.Join(filepath.Dir(p.out), filepath.Base(e.part)))
 			}
 			changed := p.start != e.pub.start || p.end != e.pub.end || !slices.Equal(p.tags, e.pub.tags) || filepath.Dir(p.out) != filepath.Dir(e.pub.out)
 			if changed && (e.err == nil || ctx.Err() == nil) {
@@ -781,6 +858,11 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 			if firstErr == nil {
 				firstErr = fmt.Errorf("%s: %w", grp[0].GetString("title"), err)
 			}
+			for _, track := range grp {
+				if wanted(track) {
+					forgetFailed(track.Id)
+				}
+			}
 			continue
 		}
 		ext := filepath.Ext(tmp)
@@ -825,4 +907,5 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 			t.Error = fmt.Sprintf("%d of %d tracks failed, first: %v", total-gone-done, total-gone, firstErr)
 		}
 	})
+	return result
 }

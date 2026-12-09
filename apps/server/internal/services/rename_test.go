@@ -57,6 +57,18 @@ func TestCheckDestinationsRefusesATakenName(t *testing.T) {
 	}
 }
 
+func TestCheckDestinationsRefusesDuplicatePlannedNames(t *testing.T) {
+	root := t.TempDir()
+	destination := filepath.Join(root, "new", "song.flac")
+	err := checkDestinations([]move{
+		{from: filepath.Join(root, "one"), to: destination},
+		{from: filepath.Join(root, "two"), to: destination},
+	})
+	if !errors.Is(err, ErrNameTaken) {
+		t.Fatalf("got %v, want ErrNameTaken before either move", err)
+	}
+}
+
 func TestApplyMovesRenamesEveryRoot(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "one", "Old", "track.flac"))
@@ -373,6 +385,34 @@ func TestPruneEmptyStopsAtTheRootAndAtWhatIsUsed(t *testing.T) {
 	pruneEmpty(filepath.Join(root, "Busy Artist", "Kept"), root)
 	if !exists(filepath.Join(root, "Busy Artist", "Kept", "track.flac")) {
 		t.Fatal("a folder with something in it must survive")
+	}
+}
+
+func TestCheckLinksRequiresProjectedIntermediateDirectories(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		target  string
+		refused bool
+	}{
+		{name: "missing intermediate", target: "../Missing/song.flac", refused: true},
+		{name: "missing final target", target: "../Shared/missing.flac"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			old := filepath.Join(root, "Old")
+			mkdirs(t, old, filepath.Join(root, "Shared"))
+			if err := os.Symlink(tc.target, filepath.Join(old, "link.flac")); err != nil {
+				t.Skipf("no symlinks here: %v", err)
+			}
+
+			err := checkLinks([]move{{from: old, to: filepath.Join(root, "New")}})
+			if tc.refused && !errors.Is(err, ErrInvalidEdit) {
+				t.Fatalf("got %v, want a missing intermediate directory refusal", err)
+			}
+			if !tc.refused && err != nil {
+				t.Fatalf("a missing final target was refused: %v", err)
+			}
+		})
 	}
 }
 

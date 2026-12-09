@@ -38,13 +38,20 @@ func planned(moves []move) []move {
 }
 
 func checkDestinations(moves []move) error {
+	seen := make(map[string]bool, len(moves))
 	for _, m := range moves {
-		if exists(m.to) {
+		dst := resolvedDestination(m.to)
+		if seen[dst] || exists(m.to) {
 			return fmt.Errorf("%w: %s", ErrNameTaken, m.to)
 		}
+		seen[dst] = true
 	}
 
 	return nil
+}
+
+func resolvedDestination(path string) string {
+	return filepath.Join(physicalPath(filepath.Dir(path)), filepath.Base(path))
 }
 
 func applyMoves(moves []move) error {
@@ -244,10 +251,10 @@ func lstatEntry(path string) (pathEntry, bool, error) {
 }
 
 func walkPath(path string, visit func(pathStep)) (string, error) {
-	return walkPathWith(path, lstatEntry, visit)
+	return walkPathWith(path, lstatEntry, visit, false)
 }
 
-func walkPathWith(path string, inspect inspector, visit func(pathStep)) (string, error) {
+func walkPathWith(path string, inspect inspector, visit func(pathStep), requireDirs bool) (string, error) {
 	if !filepath.IsAbs(path) {
 		cwd, err := os.Getwd()
 		if err != nil {
@@ -292,6 +299,9 @@ func walkPathWith(path string, inspect inspector, visit func(pathStep)) (string,
 			return unresolved(next), err
 		}
 		if missing {
+			if requireDirs && slices.ContainsFunc(pending, func(p pathPart) bool { return p.name != "" && p.name != "." }) {
+				return unresolved(next), syscall.ENOTDIR
+			}
 			show(pathStep{location: next, namedBy: part.namedBy})
 			resolved = next
 			continue

@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -14,21 +16,61 @@ import (
 func TestAProbeThatNeverAnswersIsGivenUpOn(t *testing.T) {
 	bin := t.TempDir()
 	started := filepath.Join(t.TempDir(), "started")
+	if err := syscall.Mkfifo(started, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("PROBE_STARTED", started)
-	if err := os.WriteFile(filepath.Join(bin, "ffprobe"), []byte("#!/bin/sh\n: > \"$PROBE_STARTED\"\nexec sleep 60\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "ffprobe"), []byte("#!/bin/sh\nprintf 'started\\n' > \"$PROBE_STARTED\"\nexec sleep 60\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	signal, err := os.OpenFile(started, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childStarted := make(chan struct{})
+	readDone := make(chan struct{})
+	go func() {
+		var b [1]byte
+		if _, err := signal.Read(b[:]); err == nil {
+			close(childStarted)
+		}
+		close(readDone)
+	}()
+	const testWait = 2 * time.Second
+	t.Cleanup(func() {
+		_, _ = signal.Write([]byte{0})
+		select {
+		case <-readDone:
+		case <-time.After(testWait):
+			t.Error("the child-start reader did not exit")
+		}
+		_ = signal.Close()
+	})
 	was := probeTimeout
 	t.Cleanup(func() { probeTimeout = was })
 	probeTimeout = 200 * time.Millisecond
 
 	start := time.Now()
-	if _, err := ProbeDuration(context.Background(), "stalled.flac"); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("got %v, want the probe deadline", err)
+	result := make(chan error, 1)
+	go func() {
+		_, err := ProbeDuration(context.Background(), "stalled.flac")
+		result <- err
+	}()
+	select {
+	case <-childStarted:
+	case err := <-result:
+		t.Fatalf("the probe returned %v before its child reported starting", err)
+	case <-time.After(testWait):
+		t.Fatal("the stalled probe did not report starting")
 	}
-	if _, err := os.Stat(started); err != nil {
-		t.Fatalf("the stalled probe did not start: %v", err)
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("got %v, want the probe deadline", err)
+		}
+	case <-time.After(testWait):
+		t.Fatal("the probe did not return after its deadline")
 	}
 	if elapsed := time.Since(start); elapsed > 10*time.Second {
 		t.Fatalf("the probe held its caller for %v", elapsed)
@@ -37,26 +79,75 @@ func TestAProbeThatNeverAnswersIsGivenUpOn(t *testing.T) {
 
 func TestAProbeThatOutlivesItsKillDoesNotHoldItsCallerOrAccumulate(t *testing.T) {
 	wasTimeout, wasOutput, wasSlots := probeTimeout, probeOutput, probeSlots
-	t.Cleanup(func() { probeTimeout, probeOutput, probeSlots = wasTimeout, wasOutput, wasSlots })
 	probeTimeout = 100 * time.Millisecond
 	probeSlots = make(chan struct{}, 2)
 	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
+	entered := make(chan struct{}, 4)
+	var running sync.WaitGroup
 	var started atomic.Int32
 	probeOutput = func(context.Context, string) ([]byte, error) {
+		running.Add(1)
+		defer running.Done()
 		started.Add(1)
+		entered <- struct{}{}
 		<-release
 		return nil, errors.New("gone")
 	}
+	const testWait = 2 * time.Second
+	t.Cleanup(func() {
+		close(release)
+		done := make(chan struct{})
+		go func() {
+			running.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(testWait):
+			t.Error("probe callers or workers did not exit")
+		}
+		probeTimeout, probeOutput, probeSlots = wasTimeout, wasOutput, wasSlots
+	})
 
-	for range 4 {
-		start := time.Now()
-		if _, err := ProbeDuration(context.Background(), "stalled.flac"); err == nil {
-			t.Fatal("a probe that never answered reported a duration")
+	for i := range 4 {
+		ctx, cancel := context.WithCancel(context.Background())
+		result := make(chan error, 1)
+		running.Add(1)
+		go func() {
+			defer running.Done()
+			_, err := ProbeDuration(ctx, "stalled.flac")
+			result <- err
+		}()
+		if i < 2 {
+			select {
+			case <-entered:
+			case err := <-result:
+				cancel()
+				t.Fatalf("probe %d returned %v before its worker reported starting", i+1, err)
+			case <-time.After(testWait):
+				cancel()
+				t.Fatalf("probe %d's worker did not report starting", i+1)
+			}
+			if got := len(probeSlots); got != i+1 {
+				cancel()
+				t.Fatalf("%d probe slots held, want %d while the workers are stuck", got, i+1)
+			}
 		}
-		if elapsed := time.Since(start); elapsed > 2*time.Second {
-			t.Fatalf("the caller waited %v for a process that would not exit", elapsed)
+		cancel()
+		select {
+		case err := <-result:
+			if i < 2 && !errors.Is(err, context.Canceled) {
+				t.Fatalf("probe %d got %v, want caller cancellation", i+1, err)
+			}
+			if i >= 2 && !errors.Is(err, ErrProbesBusy) {
+				t.Fatalf("probe %d got %v, want full probe capacity", i+1, err)
+			}
+		case <-time.After(testWait):
+			t.Fatalf("probe %d held its caller after cancellation", i+1)
 		}
+	}
+	if got := len(probeSlots); got != 2 {
+		t.Fatalf("%d probe slots held, want the 2 the cap allows while they are stuck", got)
 	}
 	if got := started.Load(); got != 2 {
 		t.Fatalf("%d probes were started, want the 2 the cap allows while they are stuck", got)

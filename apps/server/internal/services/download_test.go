@@ -7,9 +7,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 
 	"github.com/KevinBonnoron/melody-manager/api/internal/ffmpeg"
@@ -204,6 +206,7 @@ func TestDownloadAlbumRefusesToTakeAnotherTracksPlaybackKey(t *testing.T) {
 
 func TestDownloadAlbumReplacesTheFileOfATrackWhoseNumberChanged(t *testing.T) {
 	f := newRegroupFixture(t)
+	setLocalPath(f, filepath.Dir(f.root))
 	album := f.album("Album")
 	f.track(album, "Song", map[string]any{"trackNumber": 2})
 
@@ -215,8 +218,8 @@ func TestDownloadAlbumReplacesTheFileOfATrackWhoseNumberChanged(t *testing.T) {
 	}
 	albumDir := filepath.Join(f.root, "Channel", "Album")
 	saveSegment = func(_ context.Context, _ string, _, _ float64, out string, _ ...ffmpeg.Tag) error {
-		if filepath.Dir(out) != albumDir {
-			t.Errorf("segment staged in %s, want the folder it is filed in", filepath.Dir(out))
+		if filepath.Dir(out) != f.root {
+			t.Errorf("segment staged in %s, want the destination root %s", filepath.Dir(out), f.root)
 		}
 		return os.WriteFile(out, []byte("segment"), 0o644)
 	}
@@ -844,6 +847,39 @@ func TestDownloadAlbumSeesAnAliasThatAppearedWhileItEncoded(t *testing.T) {
 	}
 }
 
+func TestReplaceStagedFileCopiesAcrossFilesystemsAtomically(t *testing.T) {
+	dir := t.TempDir()
+	from, to := filepath.Join(dir, "source.m4a"), filepath.Join(dir, "output.m4a")
+	if err := os.WriteFile(from, []byte("new audio"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(to, []byte("old audio"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	was := stagedRename
+	t.Cleanup(func() { stagedRename = was })
+	calls := 0
+	stagedRename = func(oldPath, newPath string) error {
+		if calls++; calls == 1 {
+			return syscall.EXDEV
+		}
+		return os.Rename(oldPath, newPath)
+	}
+
+	if err := replaceStagedFile(from, to); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(to); err != nil || string(data) != "new audio" {
+		t.Fatalf("the output holds %q (%v), want the copied audio", data, err)
+	}
+	if _, err := os.Stat(from); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the staged source remains (%v)", err)
+	}
+	if names := entryNames(t, dir); !slices.Equal(names, []string{"output.m4a"}) {
+		t.Fatalf("the folder holds %v, want only the replaced output", names)
+	}
+}
+
 func TestAnExistingOutputThatIsNotTheTracksFileIsNeverReplaced(t *testing.T) {
 	f := newRegroupFixture(t)
 	track := f.track(f.album("Album"), "Song", nil)
@@ -1222,6 +1258,79 @@ func TestDownloadAlbumPublishesValidTracksWhenAnotherFolderCannotBeMade(t *testi
 	}
 }
 
+func TestDownloadTracksResultSurvivesClearingTaskHistory(t *testing.T) {
+	f := newRegroupFixture(t)
+	album := f.album("Album")
+	track := f.track(album, "Song", map[string]any{"startTime": 0, "endTime": 100})
+	path := filepath.Join(f.root, "Channel", "Album", "01 - Song.m4a")
+	want, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saveSegment = func(context.Context, string, float64, float64, string, ...ffmpeg.Tag) error {
+		return errors.New("cannot cut")
+	}
+
+	svc := tasks.New()
+	task := svc.Create("download", "Album")
+	outcome := downloadTracks(t.Context(), f.app, svc, nil, task.ID, album.Id, recutFiles{track.Id: want})
+	svc.ClearCompleted()
+	if outcome.failed != 1 || outcome.err == nil || !strings.Contains(outcome.err.Error(), "cannot cut") {
+		t.Fatalf("outcome = %+v, want the failed recut reported without task history", outcome)
+	}
+	if len(svc.List()) != 0 {
+		t.Fatal("the completed task history was not cleared")
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "Song" {
+		t.Fatalf("the old audio holds %q (%v), want it left alone", data, err)
+	}
+}
+
+type flakyLookupApp struct {
+	core.App
+	lookups *int
+}
+
+func (a flakyLookupApp) FindRecordById(collection any, id string, options ...func(*dbx.SelectQuery) error) (*core.Record, error) {
+	if collection == "albums" {
+		*a.lookups++
+		if *a.lookups == 2 {
+			return nil, errors.New("album lookup failed")
+		}
+	}
+	return a.App.FindRecordById(collection, id, options...)
+}
+
+func TestDownloadTracksCountsARecutDroppedByALookupFailure(t *testing.T) {
+	f := newRegroupFixture(t)
+	album := f.album("Album")
+	first := f.track(album, "One", map[string]any{"startTime": 0, "endTime": 100})
+	second := f.track(album, "Two", map[string]any{"startTime": 0, "endTime": 100})
+	second.Set("origin", first.GetString("origin"))
+	f.save(second)
+	one, err := os.Stat(filepath.Join(f.root, "Channel", "Album", "01 - One.m4a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := os.Stat(filepath.Join(f.root, "Channel", "Album", "01 - Two.m4a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookups := 0
+	app := flakyLookupApp{App: f.app, lookups: &lookups}
+	svc := tasks.New()
+	task := svc.Create("download", "Album")
+
+	outcome := downloadTracks(t.Context(), app, svc, nil, task.ID, album.Id, recutFiles{first.Id: one, second.Id: two})
+	if outcome.failed != 1 || outcome.err == nil || !strings.Contains(outcome.err.Error(), "album lookup failed") {
+		t.Fatalf("outcome = %+v, want exactly one failed recut", outcome)
+	}
+	got, _ := svc.Get(task.ID)
+	if got.Skipped != 1 {
+		t.Fatalf("task = %+v, want the lookup failure counted once", got)
+	}
+}
+
 func TestDownloadAlbumSeesALinkMadeAfterAnEarlierBatchWasInstalled(t *testing.T) {
 	f := newRegroupFixture(t)
 	album, other := f.album("Album"), f.album("Other")
@@ -1232,18 +1341,28 @@ func TestDownloadAlbumSeesALinkMadeAfterAnEarlierBatchWasInstalled(t *testing.T)
 	wasBudget := tempBytes
 	tempBytes = 1
 	t.Cleanup(func() { tempBytes = wasBudget })
-	linked := filepath.Join(f.root, "Channel", "Album", "01 - B.m4a")
 	link := filepath.Join(f.root, "Channel", "Other", "01 - Encore.m4a")
-	encodes := 0
-	saveSegment = func(_ context.Context, _ string, _, _ float64, out string, _ ...ffmpeg.Tag) error {
-		if encodes++; encodes == 2 {
-			first := filepath.Join(f.root, "Channel", "Album", "01 - A.m4a")
+	var encoded []string
+	saveSegment = func(_ context.Context, _ string, _, _ float64, out string, tags ...ffmpeg.Tag) error {
+		title := ""
+		for _, tag := range tags {
+			if tag.Name == "title" {
+				title = tag.Value
+			}
+		}
+		if title == "" {
+			t.Fatal("an encode had no title tag")
+		}
+		encoded = append(encoded, title)
+		if len(encoded) == 2 {
+			first := filepath.Join(f.root, "Channel", "Album", "01 - "+encoded[0]+".m4a")
 			if data, err := os.ReadFile(first); err != nil || string(data) != "segment" {
-				t.Errorf("first batch holds %q (%v), want it installed before creating the link", data, err)
+				t.Errorf("the first encoded track %s holds %q (%v), want it installed before creating the link", encoded[0], data, err)
 			}
 			if err := os.Remove(link); err != nil {
 				t.Error(err)
 			}
+			linked := filepath.Join(f.root, "Channel", "Album", "01 - "+title+".m4a")
 			if err := os.Symlink(linked, link); err != nil {
 				t.Skipf("no symlinks here: %v", err)
 			}
@@ -1255,9 +1374,14 @@ func TestDownloadAlbumSeesALinkMadeAfterAnEarlierBatchWasInstalled(t *testing.T)
 	if task.Status != tasks.Completed || task.Skipped != 1 {
 		t.Fatalf("task = %+v, want only the track linked after the first flush refused", task)
 	}
-	for title, want := range map[string]string{"A": "segment", "B": "B", "C": "segment"} {
-		if data, err := os.ReadFile(filepath.Join(f.root, "Channel", "Album", "01 - "+title+".m4a")); err != nil || string(data) != want {
-			t.Fatalf("%s holds %q (%v), want %q", title, data, err, want)
+	if len(encoded) != 3 {
+		t.Fatalf("%d tracks encoded (%v), want all three", len(encoded), encoded)
+	}
+	want := map[string]string{"A": "segment", "B": "segment", "C": "segment"}
+	want[encoded[1]] = encoded[1]
+	for title, contents := range want {
+		if data, err := os.ReadFile(filepath.Join(f.root, "Channel", "Album", "01 - "+title+".m4a")); err != nil || string(data) != contents {
+			t.Fatalf("%s holds %q (%v), want %q", title, data, err, contents)
 		}
 	}
 }
