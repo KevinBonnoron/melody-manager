@@ -847,26 +847,49 @@ func TestDownloadAlbumSeesAnAliasThatAppearedWhileItEncoded(t *testing.T) {
 	}
 }
 
-func TestReplaceStagedFileCopiesAcrossFilesystemsAtomically(t *testing.T) {
+func TestPrepareStagedFileCopiesAcrossFilesystemsAtomically(t *testing.T) {
 	dir := t.TempDir()
-	from, to := filepath.Join(dir, "source.m4a"), filepath.Join(dir, "output.m4a")
+	sourceDir, outputDir := filepath.Join(dir, "source"), filepath.Join(dir, "output")
+	if err := os.Mkdir(sourceDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(outputDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	from, to := filepath.Join(sourceDir, "source.m4a"), filepath.Join(outputDir, "output.m4a")
 	if err := os.WriteFile(from, []byte("new audio"), 0o640); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(to, []byte("old audio"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	root, err := os.OpenRoot(sourceDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := &stagedPart{path: from, dir: root}
+	defer part.discard()
 	was := stagedRename
 	t.Cleanup(func() { stagedRename = was })
 	calls := 0
 	stagedRename = func(oldPath, newPath string) error {
-		if calls++; calls == 1 {
+		calls++
+		if calls == 1 {
+			if oldPath == from || newPath == to {
+				t.Error("the filesystem probe touched a user path")
+			}
 			return syscall.EXDEV
 		}
 		return os.Rename(oldPath, newPath)
 	}
 
-	if err := replaceStagedFile(from, to); err != nil {
+	if err := prepareStagedFile(part, to); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(to); err != nil || string(data) != "old audio" {
+		t.Fatalf("preparation changed the output to %q (%v)", data, err)
+	}
+	if err := stagedRename(part.path, to); err != nil {
 		t.Fatal(err)
 	}
 	if data, err := os.ReadFile(to); err != nil || string(data) != "new audio" {
@@ -875,8 +898,192 @@ func TestReplaceStagedFileCopiesAcrossFilesystemsAtomically(t *testing.T) {
 	if _, err := os.Stat(from); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the staged source remains (%v)", err)
 	}
-	if names := entryNames(t, dir); !slices.Equal(names, []string{"output.m4a"}) {
-		t.Fatalf("the folder holds %v, want only the replaced output", names)
+	if names := entryNames(t, sourceDir); len(names) != 0 {
+		t.Fatalf("the source folder retains %v", names)
+	}
+	if names := entryNames(t, outputDir); !slices.Equal(names, []string{"output.m4a"}) {
+		t.Fatalf("the output folder holds %v, want only the replaced output", names)
+	}
+}
+
+func TestPrepareStagedFileOnOneFilesystemLeavesBothPathsAlone(t *testing.T) {
+	dir := t.TempDir()
+	sourceDir, outputDir := filepath.Join(dir, "source"), filepath.Join(dir, "output")
+	if err := os.Mkdir(sourceDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(outputDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	from, to := filepath.Join(sourceDir, "source.m4a"), filepath.Join(outputDir, "output.m4a")
+	if err := os.WriteFile(from, []byte("new audio"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(to, []byte("old audio"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	root, err := os.OpenRoot(sourceDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := &stagedPart{path: from, dir: root}
+	defer part.discard()
+	if err := prepareStagedFile(part, to); err != nil || part.path != from {
+		t.Fatalf("prepared = %q, %v, want the original staged path", part.path, err)
+	}
+	if data, err := os.ReadFile(from); err != nil || string(data) != "new audio" {
+		t.Fatalf("the staged source holds %q (%v)", data, err)
+	}
+	if data, err := os.ReadFile(to); err != nil || string(data) != "old audio" {
+		t.Fatalf("preparation changed the output to %q (%v)", data, err)
+	}
+	if names := entryNames(t, sourceDir); !slices.Equal(names, []string{"source.m4a"}) {
+		t.Fatalf("the source folder retains probe files: %v", names)
+	}
+	if names := entryNames(t, outputDir); !slices.Equal(names, []string{"output.m4a"}) {
+		t.Fatalf("the output folder retains probe files: %v", names)
+	}
+}
+
+func TestDownloadAlbumPreparesACrossFilesystemCopyWithoutTheEditLock(t *testing.T) {
+	f := newRegroupFixture(t)
+	album, other := f.album("Album"), f.album("Other")
+	f.track(album, "Song", nil)
+	stubDownloads(t)
+	wasFilesystem, wasCopy := stagedFilesystem, copyStaged
+	t.Cleanup(func() { stagedFilesystem, copyStaged = wasFilesystem, wasCopy })
+	stagedFilesystem = func(*stagedPart, string) (bool, error) { return false, nil }
+	started, release := make(chan struct{}, 1), make(chan struct{})
+	copyStaged = func(from *stagedPart, to string) (*stagedPart, error) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		return wasCopy(from, to)
+	}
+
+	svc := tasks.New()
+	task := svc.Create("download", "Album")
+	done := make(chan struct{})
+	edited := make(chan error, 1)
+	released, downloadJoined, editStarted, editJoined := false, false, false, false
+	unblock := func() {
+		if !released {
+			close(release)
+			released = true
+		}
+	}
+	defer func() {
+		unblock()
+		if !downloadJoined {
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Error("the download worker was not joined")
+			}
+		}
+		if editStarted && !editJoined {
+			select {
+			case <-edited:
+			case <-time.After(5 * time.Second):
+				t.Error("the edit worker was not joined")
+			}
+		}
+	}()
+	go func() {
+		defer close(done)
+		DownloadAlbum(t.Context(), f.app, svc, nil, task.ID, album.Id)
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the prepared copy did not start")
+	}
+
+	name := "Renamed"
+	editStarted = true
+	go func() { edited <- EditAlbums(f.app, []string{other.Id}, AlbumEdit{Name: &name}) }()
+	select {
+	case err := <-edited:
+		editJoined = true
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("an unrelated album edit waited for the prepared copy")
+	}
+	unblock()
+	select {
+	case <-done:
+		downloadJoined = true
+	case <-time.After(5 * time.Second):
+		t.Fatal("the download did not finish after its prepared copy was released")
+	}
+	if got, _ := svc.Get(task.ID); got.Status != tasks.Completed || got.Error != "" {
+		t.Fatalf("task = %+v, want the prepared copy published", got)
+	}
+}
+
+func TestDownloadAlbumRechecksRetainedPlayersAfterPreparingACopy(t *testing.T) {
+	f := newRegroupFixture(t)
+	album, other := f.album("Album"), f.album("Other")
+	f.track(album, "Song", nil)
+	f.track(other, "Encore", nil)
+	stubDownloads(t)
+	wasFilesystem, wasCopy := stagedFilesystem, copyStaged
+	t.Cleanup(func() { stagedFilesystem, copyStaged = wasFilesystem, wasCopy })
+	stagedFilesystem = func(*stagedPart, string) (bool, error) { return false, nil }
+	out := filepath.Join(f.root, "Channel", "Album", "01 - Song.m4a")
+	link := filepath.Join(f.root, "Channel", "Other", "01 - Encore.m4a")
+	copyStaged = func(from *stagedPart, to string) (*stagedPart, error) {
+		prepared, err := wasCopy(from, to)
+		if err != nil {
+			return nil, err
+		}
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(out, link); err != nil {
+			t.Skipf("no symlinks here: %v", err)
+		}
+		return prepared, nil
+	}
+
+	if task := runDownload(t, f, album); task.Status != tasks.Failed || task.Error == "" {
+		t.Fatalf("task = %+v, want the newly retained file refused", task)
+	}
+	if data, err := os.ReadFile(out); err != nil || string(data) != "Song" {
+		t.Fatalf("the retained output holds %q (%v), want its original audio", data, err)
+	}
+	if names := entryNames(t, filepath.Dir(out)); !slices.Equal(names, []string{"01 - Song.m4a"}) {
+		t.Fatalf("the output folder holds %v, want the prepared part discarded", names)
+	}
+}
+
+func TestDownloadAlbumCleansAPreparedCopyWhenTheFinalRenameFails(t *testing.T) {
+	f := newRegroupFixture(t)
+	album := f.album("Album")
+	f.track(album, "Song", nil)
+	stubDownloads(t)
+	wasFilesystem, wasRename := stagedFilesystem, stagedRename
+	t.Cleanup(func() { stagedFilesystem, stagedRename = wasFilesystem, wasRename })
+	stagedFilesystem = func(*stagedPart, string) (bool, error) { return false, nil }
+	stagedRename = func(string, string) error { return os.ErrPermission }
+
+	if task := runDownload(t, f, album); task.Status != tasks.Failed || task.Error == "" {
+		t.Fatalf("task = %+v, want the failed publication reported", task)
+	}
+	dir := filepath.Join(f.root, "Channel", "Album")
+	if data, err := os.ReadFile(filepath.Join(dir, "01 - Song.m4a")); err != nil || string(data) != "Song" {
+		t.Fatalf("the output holds %q (%v), want its original audio", data, err)
+	}
+	if names := entryNames(t, dir); !slices.Equal(names, []string{"01 - Song.m4a"}) {
+		t.Fatalf("the output folder holds %v, want no prepared or backup files", names)
+	}
+	if names := entryNames(t, f.root); !slices.Equal(names, []string{"Channel"}) {
+		t.Fatalf("the download root holds %v, want no staged file", names)
 	}
 }
 
@@ -1014,6 +1221,128 @@ func TestDownloadAlbumRetriesAnEncodeWhoseFolderAnEditMoved(t *testing.T) {
 	}
 	if names := entryNames(t, dir); !slices.Equal(names, []string{"01 - Song.m4a"}) {
 		t.Fatalf("the moved folder holds %v, want the audio alone", names)
+	}
+}
+
+func TestDownloadAlbumFallsBackBesideTheOutputAndCleansItAfterAFolderMove(t *testing.T) {
+	f := newRegroupFixture(t)
+	album := f.album("Album")
+	f.track(album, "Song", nil)
+	stubDownloads(t)
+	wasCreate := createStaged
+	t.Cleanup(func() { createStaged = wasCreate })
+	createStaged = func(dir, pattern string) (*os.File, error) {
+		if dir == f.root {
+			return nil, &os.PathError{Op: "create", Path: dir, Err: os.ErrPermission}
+		}
+		return os.CreateTemp(dir, pattern)
+	}
+
+	encodes := 0
+	saveSegment = func(_ context.Context, _ string, _, _ float64, out string, _ ...ffmpeg.Tag) error {
+		encodes++
+		dir := filepath.Join(f.root, "Channel", "Album")
+		if encodes == 1 {
+			if filepath.Dir(out) != dir {
+				t.Errorf("segment staged in %s, want the fallback beside its output", filepath.Dir(out))
+			}
+			name := "Renamed"
+			if err := EditAlbums(f.app, []string{album.Id}, AlbumEdit{Name: &name}); err != nil {
+				t.Error(err)
+			}
+			return &os.PathError{Op: "open", Path: out, Err: os.ErrNotExist}
+		}
+		dir = filepath.Join(f.root, "Channel", "Renamed")
+		if filepath.Dir(out) != dir {
+			t.Errorf("retry staged in %s, want the moved output folder %s", filepath.Dir(out), dir)
+		}
+		return os.WriteFile(out, []byte("segment"), 0o644)
+	}
+
+	if task := runDownload(t, f, album); task.Status != tasks.Completed || task.Error != "" || encodes != 2 {
+		t.Fatalf("task = %+v after %d encodes, want one retry in the moved folder", task, encodes)
+	}
+	dir := filepath.Join(f.root, "Channel", "Renamed")
+	if names := entryNames(t, dir); !slices.Equal(names, []string{"01 - Song.m4a"}) {
+		t.Fatalf("the moved folder holds %v, want no destination-local part left behind", names)
+	}
+}
+
+func TestDownloadAlbumCleansFallbackPartsAfterAnEntryLevelMerge(t *testing.T) {
+	f := newRegroupFixture(t)
+	album := f.album("Album")
+	into := f.artistNamed("Main")
+	survivor := f.albumBy("Album", into)
+	track := f.track(album, "Song", nil)
+	f.downloadedBy(survivor, into, 1, "Other")
+	stubDownloads(t)
+	wasCreate := createStaged
+	t.Cleanup(func() { createStaged = wasCreate })
+	createStaged = func(dir, pattern string) (*os.File, error) {
+		if dir == f.root {
+			return nil, os.ErrPermission
+		}
+		return os.CreateTemp(dir, pattern)
+	}
+	encodes := 0
+	saveSegment = func(_ context.Context, _ string, _, _ float64, out string, _ ...ffmpeg.Tag) error {
+		encodes++
+		if err := os.WriteFile(out, []byte("segment"), 0o644); err != nil {
+			return err
+		}
+		if encodes == 1 {
+			return MergeArtists(f.app, f.artist.Id, into.Id)
+		}
+		return nil
+	}
+
+	if task := runDownload(t, f, album); task.Status != tasks.Completed || task.Error != "" || encodes != 2 {
+		t.Fatalf("task = %+v after %d encodes, want publication retried after the merge", task, encodes)
+	}
+	path := localFile(f.app, f.reload(track), localRoots(f.app))
+	if data, err := os.ReadFile(path); err != nil || string(data) != "segment" {
+		t.Fatalf("the published file holds %q (%v), want the retried segment", data, err)
+	}
+	if err := filepath.WalkDir(f.root, func(path string, entry os.DirEntry, err error) error {
+		if err == nil && strings.HasPrefix(entry.Name(), stagedPrefix) {
+			t.Errorf("the merge left a staged file at %s", path)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDownloadAlbumCleansAMovedFallbackPartWhenItsTrackIsDeleted(t *testing.T) {
+	f := newRegroupFixture(t)
+	album := f.album("Album")
+	track := f.track(album, "Song", nil)
+	stubDownloads(t)
+	wasCreate := createStaged
+	t.Cleanup(func() { createStaged = wasCreate })
+	createStaged = func(dir, pattern string) (*os.File, error) {
+		if dir == f.root {
+			return nil, os.ErrPermission
+		}
+		return os.CreateTemp(dir, pattern)
+	}
+	saveSegment = func(_ context.Context, _ string, _, _ float64, out string, _ ...ffmpeg.Tag) error {
+		name := "Renamed"
+		if err := EditAlbums(f.app, []string{album.Id}, AlbumEdit{Name: &name}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.app.Delete(f.reload(track)); err != nil {
+			t.Fatal(err)
+		}
+		return &os.PathError{Op: "open", Path: out, Err: os.ErrNotExist}
+	}
+
+	if task := runDownload(t, f, album); task.Status != tasks.Completed || task.Error != "" {
+		t.Fatalf("task = %+v, want the deleted track skipped", task)
+	}
+	dir := filepath.Join(f.root, "Channel", "Renamed")
+	if names := entryNames(t, dir); !slices.Equal(names, []string{"01 - Song.m4a"}) {
+		t.Fatalf("the moved folder holds %v, want no destination-local part left behind", names)
 	}
 }
 

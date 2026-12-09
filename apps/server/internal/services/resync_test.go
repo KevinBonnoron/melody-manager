@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 
 	"github.com/KevinBonnoron/melody-manager/api/internal/domain"
@@ -1058,6 +1059,59 @@ func TestResyncLeavesARecutPendingWhenItsTrackMovesDuringEncoding(t *testing.T) 
 	}
 	if names := entryNames(t, f.root); !slices.Equal(names, []string{"Channel"}) {
 		t.Fatalf("the download root holds %v, want the staged cut discarded", names)
+	}
+}
+
+type returningRecutApp struct {
+	core.App
+	trackID, albumID, elsewhereID string
+	encoded                       *bool
+	returned                      bool
+}
+
+func (a *returningRecutApp) FindRecordById(collection any, id string, options ...func(*dbx.SelectQuery) error) (*core.Record, error) {
+	record, err := a.App.FindRecordById(collection, id, options...)
+	if err != nil || collection != "tracks" || id != a.trackID || !*a.encoded || a.returned || record.GetString("album") != a.elsewhereID {
+		return record, err
+	}
+	a.returned = true
+	record.Set("album", a.albumID)
+	if err := a.App.Save(record); err != nil {
+		return nil, err
+	}
+	record.Set("album", a.elsewhereID)
+	return record, nil
+}
+
+func TestResyncCountsAStillPendingRecutWhoseTrackReturned(t *testing.T) {
+	f := newRegroupFixture(t)
+	album, elsewhere := f.album("Chapters"), f.album("Elsewhere")
+	track := f.track(album, "Song", map[string]any{"startTime": 0, "endTime": 100})
+	encoded := false
+	app := &returningRecutApp{App: f.app, trackID: track.Id, albumID: album.Id, elsewhereID: elsewhere.Id, encoded: &encoded}
+	saveSegment = func(_ context.Context, _ string, _, _ float64, out string, _ ...ffmpeg.Tag) error {
+		moved := f.reload(track)
+		moved.Set("album", elsewhere.Id)
+		f.save(moved)
+		encoded = true
+		return os.WriteFile(out, []byte("new cut"), 0o644)
+	}
+	wasExtract := extractTrackInfo
+	t.Cleanup(func() { extractTrackInfo = wasExtract })
+	extractTrackInfo = func(context.Context, string, string) (*ytdlp.TrackInfo, error) {
+		return &ytdlp.TrackInfo{Chapters: []ytdlp.Chapter{{Title: "Song", StartTime: 0, EndTime: 90}}}, nil
+	}
+	svc := tasks.New()
+	task := svc.Create("resync", "Chapters")
+	ResyncAlbum(t.Context(), app, svc, nil, task.ID, album.Id)
+
+	got, _ := svc.Get(task.ID)
+	if !app.returned || got.Skipped != 1 || !strings.Contains(got.Error, "returned to the album") || !strings.Contains(got.Error, "new cut was not installed") {
+		t.Fatalf("task = %+v, returned = %v, want the pending returned track counted once", got, app.returned)
+	}
+	path := filepath.Join(f.root, "Channel", "Chapters", "01 - Song.m4a")
+	if data, err := os.ReadFile(path); err != nil || string(data) != "Song" {
+		t.Fatalf("the old audio holds %q (%v), want it left alone", data, err)
 	}
 }
 

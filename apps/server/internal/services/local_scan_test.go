@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -453,5 +454,316 @@ func TestScanSkipsAFileAnEditIsMoving(t *testing.T) {
 	}
 	if count, err := f.app.CountRecords("tracks"); err != nil || count != 1 {
 		t.Fatalf("got %d tracks (%v), want the one that was there: a held file was imported", count, err)
+	}
+}
+
+func TestScanReportsMeasurementDeferredBySustainedContention(t *testing.T) {
+	f := newRegroupFixture(t)
+	known := f.localTrack(f.album("Album"), "One", "Channel/Album/01.flac")
+	known.Set("duration", 1800)
+	known.Set("metadata", map[string]any{"measuredFrom": 1, "trackNumber": 1})
+	f.save(known)
+	setLocalPath(f, f.localRoot)
+	_, releaseProbe := stallingProbe(t)
+	releaseProbe()
+
+	editMu.Lock()
+	result, err := ScanLocal(t.Context(), f.app)
+	editMu.Unlock()
+	if !errors.Is(err, errMeasurementDeferred) {
+		t.Fatalf("scan = %+v, %v; want deferred measurement reported", result, err)
+	}
+	if got := f.reload(known).GetInt("duration"); got != 1800 {
+		t.Fatalf("duration = %d, want the discarded probe to leave 1800 stored", got)
+	}
+}
+
+func TestMeasurementAdmissionRechecksContentAfterContention(t *testing.T) {
+	f := newRegroupFixture(t)
+	known := f.localTrack(f.album("Album"), "One", "Channel/Album/01.flac")
+	path := local(f, "Channel/Album/01.flac")
+	expected, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStat := scanRestat
+	defer func() { scanRestat = oldStat }()
+	checks := 0
+	var replacementErr error
+	scanRestat = func(path string) (os.FileInfo, error) {
+		checks++
+		if checks == 2 {
+			if replacementErr = os.WriteFile(path, []byte("a replacement recording"), 0o644); replacementErr != nil {
+				return nil, replacementErr
+			}
+		}
+		return oldStat(path)
+	}
+	changed := false
+	editMu.Lock()
+	err = updateTracksAtCheckedGated(f.app, path, []string{known.Id}, expected, nil, func(*core.Record) bool {
+		changed = true
+		return true
+	})
+	editMu.Unlock()
+	if replacementErr != nil {
+		t.Fatal(replacementErr)
+	}
+	if err != nil || checks != 2 || changed {
+		t.Fatalf("admission = %v, checks = %d, changed = %v; want changed content discarded on the fresh check", err, checks, changed)
+	}
+}
+
+func TestScanRejectsWritesThroughStaleAdmission(t *testing.T) {
+	f := newRegroupFixture(t)
+	known := f.localTrack(f.album("Album"), "One", "Channel/Album/01.flac")
+	knownPath := local(f, "Channel/Album/01.flac")
+	info, err := os.Stat(knownPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	known.Set("availability", AvailabilityNone)
+	known.Set("metadata", map[string]any{"measuredFrom": info.ModTime().Unix(), "trackNumber": 1})
+	f.save(known)
+	newPath := local(f, "Aaa/Single/01.flac")
+	writeFile(t, newPath)
+	_, releaseProbe := stallingProbe(t)
+	releaseProbe()
+
+	gateCalls := 0
+	options := LocalScanOptions{
+		Root: f.localRoot,
+		Gate: func(func() error) error {
+			gateCalls++
+			return nil
+		},
+	}
+	result, err := ScanLocal(t.Context(), f.app, options)
+	if err != nil || result.Added != 0 || result.Restored != 0 {
+		t.Fatalf("scan = %+v, %v; want every stale write rejected", result, err)
+	}
+	if gateCalls < 2 {
+		t.Fatalf("gate calls = %d, want both presence and import admission", gateCalls)
+	}
+	if got := f.reload(known).GetString("availability"); got != AvailabilityNone {
+		t.Fatalf("availability = %q, want stale presence rejected", got)
+	}
+	if _, err := f.app.FindFirstRecordByData("tracks", "origin", "file://"+newPath); err == nil {
+		t.Fatal("a stale scan published its new track")
+	}
+}
+
+func TestPlaybackLayoutRevisionWaitsForCommit(t *testing.T) {
+	f := newRegroupFixture(t)
+	album := f.album("Album")
+	track := f.downloadedBy(album, f.artist, 1, "Song")
+	revision := playbackLayoutRevisionFor(f.app)
+	before := revision.value.Load()
+
+	rollback := errors.New("rollback")
+	err := f.app.RunInTransaction(func(txApp core.App) error {
+		changed, err := txApp.FindRecordById("tracks", track.Id)
+		if err != nil {
+			return err
+		}
+		changed.Set("title", "Rolled back")
+		if err := txApp.Save(changed); err != nil {
+			return err
+		}
+		return rollback
+	})
+	if !errors.Is(err, rollback) {
+		t.Fatalf("transaction error = %v, want rollback", err)
+	}
+	if got := revision.value.Load(); got != before {
+		t.Fatalf("revision = %d after rollback, want %d", got, before)
+	}
+
+	refusing := true
+	f.app.OnRecordUpdate("tracks").BindFunc(func(e *core.RecordEvent) error {
+		if refusing && e.Record.Id == track.Id {
+			return errors.New("refused")
+		}
+		return e.Next()
+	})
+	changed := f.reload(track)
+	changed.Set("title", "Refused")
+	if err := f.app.Save(changed); err == nil {
+		t.Fatal("the pre-write refusal was ignored")
+	}
+	if got := revision.value.Load(); got != before {
+		t.Fatalf("revision = %d after refused write, want %d", got, before)
+	}
+
+	var afterCommit uint64
+	f.app.OnRecordAfterUpdateSuccess("tracks").BindFunc(func(e *core.RecordEvent) error {
+		afterCommit = revision.value.Load()
+		return e.Next()
+	})
+	refusing = false
+	changed = f.reload(track)
+	changed.Set("title", "Committed")
+	if err := f.app.Save(changed); err != nil {
+		t.Fatal(err)
+	}
+	if got := revision.value.Load(); got != before+1 || afterCommit != before+1 {
+		t.Fatalf("revision = %d, after-commit observer = %d; want %d", got, afterCommit, before+1)
+	}
+}
+
+func TestScanRechecksANewFileAfterPathAdmissionDelay(t *testing.T) {
+	f := newRegroupFixture(t)
+	path := local(f, "Aaa/Single/01.flac")
+	writeFile(t, path)
+	_, releaseProbe := stallingProbe(t)
+	releaseProbe()
+
+	oldLock := scanPathLock
+	defer func() { scanPathLock = oldLock }()
+	var admission sync.Mutex
+	entered := make(chan struct{})
+	scanPathLock = func(string) func() {
+		close(entered)
+		admission.Lock()
+		return admission.Unlock
+	}
+	admission.Lock()
+	locked := true
+	type outcome struct {
+		result ScanResult
+		err    error
+	}
+	done := make(chan outcome, 1)
+	workerDone := make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer func() {
+		cancel()
+		if locked {
+			admission.Unlock()
+		}
+		select {
+		case <-workerDone:
+		case <-time.After(5 * time.Second):
+			t.Error("the delayed scan worker was not joined")
+		}
+	}()
+	go func() {
+		defer close(workerDone)
+		result, err := ScanLocal(ctx, f.app, LocalScanOptions{Root: f.localRoot, PathLock: scanPathLock})
+		done <- outcome{result, err}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the scan never reached new-file admission")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	admission.Unlock()
+	locked = false
+
+	select {
+	case got := <-done:
+		if got.err != nil || got.result.Added != 0 {
+			t.Fatalf("scan = %+v, %v; want the file removed during admission left out", got.result, got.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the delayed scan did not finish")
+	}
+	if count, err := f.app.CountRecords("tracks"); err != nil || count != 0 {
+		t.Fatalf("tracks = %d (%v), want none", count, err)
+	}
+}
+
+func TestRemovalAfterANewFileScanPublishesMarksItGone(t *testing.T) {
+	f := newRegroupFixture(t)
+	path := local(f, "Aaa/Single/01.flac")
+	writeFile(t, path)
+	_, releaseProbe := stallingProbe(t)
+	releaseProbe()
+
+	oldLock := scanPathLock
+	defer func() { scanPathLock = oldLock }()
+	var admission sync.Mutex
+	scanPathLock = func(string) func() {
+		admission.Lock()
+		return admission.Unlock
+	}
+	saving, releaseSave := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseSave) }) }
+	defer release()
+	f.app.OnRecordCreate("tracks").BindFunc(func(e *core.RecordEvent) error {
+		close(saving)
+		<-releaseSave
+		return e.Next()
+	})
+	type outcome struct {
+		result ScanResult
+		err    error
+	}
+	scanned := make(chan outcome, 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	var workers sync.WaitGroup
+	defer func() {
+		cancel()
+		release()
+		done := make(chan struct{})
+		go func() { workers.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("the scan and removal workers were not joined")
+		}
+	}()
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		result, err := ScanLocal(ctx, f.app, LocalScanOptions{Root: f.localRoot, PathLock: scanPathLock})
+		scanned <- outcome{result, err}
+	}()
+	select {
+	case <-saving:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the scan never reached its new-track save")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	removed := make(chan error, 1)
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		admission.Lock()
+		defer admission.Unlock()
+		_, err := SetLocalFilePresence(f.app, path, false, nil)
+		removed <- err
+	}()
+	cancel()
+	release()
+
+	select {
+	case got := <-scanned:
+		if got.err != nil || got.result.Added != 1 {
+			t.Fatalf("scan = %+v, %v; want the read file published before removal", got.result, got.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the scan did not publish")
+	}
+	select {
+	case err := <-removed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the later removal did not finish")
+	}
+	track, err := f.app.FindFirstRecordByData("tracks", "origin", "file://"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := track.GetString("availability"); got != AvailabilityNone {
+		t.Fatalf("availability = %q, want the later removal to win", got)
 	}
 }

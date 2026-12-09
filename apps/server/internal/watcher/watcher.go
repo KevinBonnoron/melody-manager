@@ -39,7 +39,8 @@ func Start(app core.App, taskSvc *tasks.Service) {
 		dir, _ := cfg["path"].(string)
 		if dir != current {
 			generationMu.Lock()
-			generation.Add(1)
+			gen := generation.Add(1)
+			watchedRoot = dir
 			generationMu.Unlock()
 			if watch != nil {
 				close(stop)
@@ -52,10 +53,12 @@ func Start(app core.App, taskSvc *tasks.Service) {
 					addTree(w, dir)
 					stop = make(chan struct{})
 					watch = w
-					go run(app, w, stop, generation.Load())
+					go run(app, w, stop, gen)
 				}
 
-				services.ScanLocalTask(context.Background(), app, taskSvc)
+				options := localScanOptions(gen)
+				options.Root = dir
+				services.ScanLocalTask(context.Background(), app, taskSvc, options)
 			}
 		}
 		waitForChange(0)
@@ -116,15 +119,27 @@ var (
 )
 
 func init() {
-	services.SetLocalPathLock(func(path string) func() {
-		return lockPath(generation.Load(), path)
+	services.SetLocalScanDefaults(func() services.LocalScanOptions {
+		generationMu.RLock()
+		defer generationMu.RUnlock()
+		options := localScanOptions(generation.Load())
+		options.Root = watchedRoot
+		return options
 	})
+}
+
+func localScanOptions(gen uint64) services.LocalScanOptions {
+	return services.LocalScanOptions{
+		PathLock: func(path string) func() { return lockPath(gen, path) },
+		Gate:     gateFor(gen),
+	}
 }
 
 // generation counts the watched roots, so work scheduled for one root is dropped once another replaces it.
 var generation atomic.Uint64
 
 var generationMu sync.RWMutex
+var watchedRoot string
 
 func current(gen uint64) bool { return generation.Load() == gen }
 
