@@ -1,6 +1,7 @@
 import type { TFunction } from 'i18next';
 import { Cast, HardDrive, Music2, Speaker } from 'lucide-react';
 import type { ComponentType } from 'react';
+import i18n from '@/i18n';
 import type { ConfigSchemaItem, PluginManifest } from '@/shared';
 import { BandcampIcon, SoundCloudIcon, SpotifyIcon, YoutubeIcon } from './brand-icons';
 
@@ -75,16 +76,17 @@ function buildFieldsFromSchema(t: TFunction, manifest: PluginManifest, schema: C
   }));
 }
 
-const providerInfoCache = new WeakMap<PluginManifest[], WeakMap<TFunction, Record<string, ProviderInfo>>>();
+// react-i18next hands every component its own `t`, so the language is the only stable key.
+const providerInfoCache = new WeakMap<PluginManifest[], Map<string, Record<string, ProviderInfo>>>();
 
 export function getProviderInfoFromManifests(t: TFunction, manifests: PluginManifest[]): Record<string, ProviderInfo> {
-  let byTranslator = providerInfoCache.get(manifests);
-  if (!byTranslator) {
-    byTranslator = new WeakMap();
-    providerInfoCache.set(manifests, byTranslator);
+  let byLanguage = providerInfoCache.get(manifests);
+  if (!byLanguage) {
+    byLanguage = new Map();
+    providerInfoCache.set(manifests, byLanguage);
   }
 
-  const cached = byTranslator.get(t);
+  const cached = byLanguage.get(i18n.language);
   if (cached) {
     return cached;
   }
@@ -103,6 +105,6 @@ export function getProviderInfoFromManifests(t: TFunction, manifests: PluginMani
     };
   }
 
-  byTranslator.set(t, result);
+  byLanguage.set(i18n.language, result);
   return result;
 }
