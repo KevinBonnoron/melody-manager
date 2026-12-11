@@ -73,6 +73,7 @@ function detectUrlSource(url: string): string | null {
 }
 
 const INDEX_SETTLE_MS = 400;
+const NO_LIBRARY_RESULTS = { tracks: [] as Track[], albums: [] as Album[], artists: [] as Artist[] };
 
 interface Props {
   variant?: 'overlay' | 'page';
@@ -136,26 +137,33 @@ export function SearchExperience({ variant = 'page', initialQuery = '', onNaviga
   const isUrlPreviewOpen = urlImportable && supportsTrackPreview(urlMatch) && openPreviews.has(trimmedQuery);
   useRecordSearch(query, !urlMatch);
 
-  const libraryResults = useMemo(() => {
-    if (!trimmedQuery || urlMatch || (scope !== ALL && scope !== 'library' && !isLocalScope)) {
-      return { tracks: [] as Track[], albums: [] as Album[], artists: [] as Artist[] };
+  const librarySearch = useMemo(() => {
+    if (!trimmedQuery || urlMatch) {
+      return NO_LIBRARY_RESULTS;
     }
 
-    const results = {
+    return {
       tracks: trackFuse.search(trimmedQuery, { limit: 10 }).map((r) => r.item),
       albums: albumFuse.search(trimmedQuery, { limit: 5 }).map((r) => r.item),
       artists: artistFuse.search(trimmedQuery, { limit: 5 }).map((r) => r.item),
     };
+  }, [trimmedQuery, urlMatch, trackFuse, albumFuse, artistFuse]);
+
+  const libraryResults = useMemo(() => {
+    if (scope !== ALL && scope !== 'library' && !isLocalScope) {
+      return NO_LIBRARY_RESULTS;
+    }
+
     if (!isLocalScope) {
-      return results;
+      return librarySearch;
     }
 
     return {
-      tracks: results.tracks.filter((track) => track.source === 'local'),
-      albums: results.albums.filter((album) => localAlbumIds?.has(album.id)),
-      artists: results.artists.filter((artist) => localArtistIds?.has(artist.id)),
+      tracks: librarySearch.tracks.filter((track) => track.source === 'local'),
+      albums: librarySearch.albums.filter((album) => localAlbumIds?.has(album.id)),
+      artists: librarySearch.artists.filter((artist) => localArtistIds?.has(artist.id)),
     };
-  }, [trimmedQuery, urlMatch, scope, isLocalScope, localAlbumIds, localArtistIds, trackFuse, albumFuse, artistFuse]);
+  }, [librarySearch, scope, isLocalScope, localAlbumIds, localArtistIds]);
 
   const libraryCount = libraryResults.tracks.length + libraryResults.albums.length + libraryResults.artists.length;
 
@@ -277,10 +285,10 @@ export function SearchExperience({ variant = 'page', initialQuery = '', onNaviga
   const activeKey = items[cursor]?.key;
 
   useEffect(() => {
-    if (activeKey) {
-      surfaceRef.current?.querySelector(`[data-key="${CSS.escape(activeKey)}"]`)?.scrollIntoView({ block: 'nearest' });
+    if (selectedKey) {
+      surfaceRef.current?.querySelector(`[data-key="${CSS.escape(selectedKey)}"]`)?.scrollIntoView({ block: 'nearest' });
     }
-  }, [activeKey]);
+  }, [selectedKey]);
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: keyboard-only container handler
