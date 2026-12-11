@@ -275,7 +275,19 @@ func TestAHoldWaitsForTheImportOfANewFileToBePersisted(t *testing.T) {
 		_, err := ImportLocalPath(ctx, f.app, file, nil)
 		imported <- err
 	}()
-	<-entered
+	select {
+	case <-entered:
+	case err := <-imported:
+		t.Fatalf("the import ended before persisting its artist: %v", err)
+	case <-time.After(5 * time.Second):
+		cancel()
+		close(leave)
+		select {
+		case <-imported:
+		case <-time.After(5 * time.Second):
+		}
+		t.Fatal("the import never reached the artist save")
+	}
 
 	held := make(chan func(), 1)
 	go func() { held <- HoldPaths(filepath.Dir(file)) }()
