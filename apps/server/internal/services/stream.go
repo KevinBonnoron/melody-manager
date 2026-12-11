@@ -35,18 +35,30 @@ func StreamTrack(ctx context.Context, app core.App, reg *providers.Registry, aud
 	if err != nil {
 		return e.NotFoundError("track not found", err)
 	}
+	for retried := false; ; retried = true {
+		input := localFile(app, track, localRoots(app))
+		if input == "" {
+			break
+		}
+		err := serveInput(ctx, e, audio, track.GetString("origin"), input, transcode, nil)
+		// A folder edit can move the file after it was chosen; the track says where it is now.
+		if errors.Is(err, fs.ErrNotExist) && !retried {
+			if fresh, findErr := app.FindRecordById("tracks", trackID); findErr == nil {
+				track = fresh
+				continue
+			}
+		}
+		if err != nil {
+			return streamError(e, track.GetString("source"), err)
+		}
+		return nil
+	}
+
 	var meta domain.TrackMetadata
 	_ = track.UnmarshalJSONField("metadata", &meta)
 	source := track.GetString("source")
 	sourceURL := track.GetString("origin")
 	hasSegment := meta.StartTime != nil && meta.EndTime != nil
-
-	if input := localFile(app, track, localRoots(app)); input != "" {
-		if err := serveInput(ctx, e, audio, sourceURL, input, transcode, nil); err != nil {
-			return streamError(e, source, err)
-		}
-		return nil
-	}
 
 	sr := reg.StreamResolver(source)
 	if sr == nil {
@@ -210,7 +222,51 @@ var peaksInflight sync.Map
 
 var extractPeaks = ffmpeg.Peaks
 
+var errInputChanged = errors.New("the audio file changed while it was being read")
+
+var errLocalUnavailable = errors.New("the local audio could not be checked in time")
+
+const inputAttempts = 3
+
+var localValidationTimeout = 5 * time.Second
+
 func TrackPeaks(ctx context.Context, app core.App, reg *providers.Registry, audio *cache.Cache, trackID, userID string) ([]float64, error) {
+	for range inputAttempts {
+		peaks, err := trackPeaks(ctx, app, reg, audio, trackID, userID)
+		if !errors.Is(err, errInputChanged) {
+			return peaks, err
+		}
+	}
+	return nil, errInputChanged
+}
+
+// A stalled mount must not hold a request that the cache could answer, so the lookup is given up on when it does not finish in time.
+func localPeaksKey(ctx context.Context, app core.App, track *core.Record, trackID, sourceURL string, meta domain.TrackMetadata) (string, string, error) {
+	type resolved struct {
+		input, key string
+		err        error
+	}
+	done := make(chan resolved, 1)
+	go func() {
+		input := localFile(app, track, localRoots(app))
+		key, err := peaksKey(trackID, sourceURL, input, meta)
+		done <- resolved{input: input, key: key, err: err}
+	}()
+	timer := time.NewTimer(localValidationTimeout)
+	defer timer.Stop()
+	select {
+	case r := <-done:
+		return r.input, r.key, r.err
+	case <-timer.C:
+		return "", "", errLocalUnavailable
+	case <-ctx.Done():
+		return "", "", ctx.Err()
+	}
+}
+
+// trackPeaks reports errInputChanged when the local file was replaced while it was decoded, since
+// the decoder opens the path on its own and the output cannot be told apart from the old file's.
+func trackPeaks(ctx context.Context, app core.App, reg *providers.Registry, audio *cache.Cache, trackID, userID string) ([]float64, error) {
 	track, err := app.FindRecordById("tracks", trackID)
 	if err != nil {
 		return nil, err
@@ -218,11 +274,14 @@ func TrackPeaks(ctx context.Context, app core.App, reg *providers.Registry, audi
 	var meta domain.TrackMetadata
 	_ = track.UnmarshalJSONField("metadata", &meta)
 	sourceURL := track.GetString("origin")
-	input := localFile(app, track, localRoots(app))
-	key, err := peaksKey(trackID, sourceURL, input, meta)
+	input, key, err := localPeaksKey(ctx, app, track, trackID, sourceURL, meta)
+	if errors.Is(err, errLocalUnavailable) {
+		return []float64{}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
+	localInput := input
 	if cached, ok := peaksCache.Get(key); ok {
 		return cached, nil
 	}
@@ -281,6 +340,15 @@ func TrackPeaks(ctx context.Context, app core.App, reg *providers.Registry, audi
 	peaks, err := extractPeaks(ctx, input, 800)
 	if err != nil {
 		return nil, err
+	}
+	if localInput != "" {
+		current, err := peaksKey(trackID, sourceURL, localInput, meta)
+		if err != nil {
+			return nil, err
+		}
+		if current != key {
+			return nil, errInputChanged
+		}
 	}
 	peaksCache.Add(key, peaks)
 	return peaks, nil
@@ -469,7 +537,7 @@ func serveTranscode(ctx context.Context, e *core.RequestEvent, audio *cache.Cach
 var saveTranscode = ffmpeg.SaveTranscode
 
 func transcodeFile(ctx context.Context, audio *cache.Cache, sourceURL, input, format string) (string, func(), error) {
-	produce := func(ctx context.Context) (string, error) {
+	produce := func(ctx context.Context, key string) (string, error) {
 		src := input
 		if isRemote(input) {
 			full, err := downloadPrefix(ctx, input, 0)
@@ -493,6 +561,16 @@ func transcodeFile(ctx context.Context, audio *cache.Cache, sourceURL, input, fo
 			_ = os.Remove(path)
 			return "", errors.New("transcode produced no audio")
 		}
+		// The decoder opens the path on its own, so only a version unchanged since it finished vouches for the key.
+		if key != "" {
+			if current, err := transcodeKey(sourceURL, input, format); err != nil || current != key {
+				_ = os.Remove(path)
+				if err == nil {
+					err = errInputChanged
+				}
+				return "", err
+			}
+		}
 		return path, nil
 	}
 
@@ -500,15 +578,21 @@ func transcodeFile(ctx context.Context, audio *cache.Cache, sourceURL, input, fo
 	defer cancel()
 
 	if audio == nil {
-		path, err := produce(work)
+		path, err := produce(work, "")
 		return path, func() { _ = os.Remove(path) }, err
 	}
-	key, err := transcodeKey(sourceURL, input, format)
-	if err != nil {
-		return "", func() {}, err
+	for range inputAttempts {
+		key, err := transcodeKey(sourceURL, input, format)
+		if err != nil {
+			return "", func() {}, err
+		}
+		path, err := audio.Fetch(work, key, func(ctx context.Context) (string, error) { return produce(ctx, key) })
+		if errors.Is(err, errInputChanged) {
+			continue
+		}
+		return path, func() {}, err
 	}
-	path, err := audio.Fetch(work, key, produce)
-	return path, func() {}, err
+	return "", func() {}, errInputChanged
 }
 
 const transcodeRecipe = 2
@@ -617,7 +701,9 @@ func downloadPrefix(ctx context.Context, url string, seconds float64) (string, e
 							}
 						}
 					case <-timer.C:
-						duration, err = probeDuration(ctx, path)
+						if retryCtx.Err() == nil {
+							duration, err = probeDuration(ctx, path)
+						}
 					}
 				}
 				cancelRetry()

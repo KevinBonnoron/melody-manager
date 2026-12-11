@@ -59,9 +59,12 @@ an empty list rather than an error: the waveform is decoration.
 
 Local conversions and waveforms are cached by the installed file's identity,
 size and modification time. Replacing a recording, including a chapter recut,
-does not reuse the previous audio's results. Unchanged files reuse their cached
-results while their version remains tracked; a server restart or version-cache
-eviction can require conversion again.
+does not reuse the previous audio's results. Unchanged files can reuse their
+cached results only while both the file version and the result itself remain
+cached. Waveform results are kept for at most 500 recordings and 24 hours, and
+converted audio is subject to the audio cache's own limits, both independent of
+the file-version registry. A server restart, version-cache eviction or result
+expiry can require the work to be done again.
 
 ### `GET /api/albums/{id}/cover`
 
