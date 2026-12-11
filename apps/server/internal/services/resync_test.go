@@ -1478,40 +1478,79 @@ func TestResyncStreamOnlyTrackKeepsRecordedInstalledCut(t *testing.T) {
 	}
 }
 
-func referenceTied(weight [][]float64) map[[2]int]bool {
-	pairs := heaviestPairs(weight)
-	best := pairsWeight(weight, pairs)
-	tied := map[[2]int]bool{}
-	for _, pair := range pairs {
-		kept := weight[pair[0]][pair[1]]
-		weight[pair[0]][pair[1]] = 0
-		if pairsWeight(weight, heaviestPairs(weight)) >= best-1e-9 {
-			tied[pair] = true
+// nearOptimalAssignments lists every assignment, by exhaustive search, that weighs within the tie tolerance of the heaviest.
+func nearOptimalAssignments(weight [][]float64) (best float64, near [][][2]int) {
+	type assignment struct {
+		pairs [][2]int
+		total float64
+	}
+	var all []assignment
+	used := make([]bool, len(weight[0]))
+	var current [][2]int
+	var walk func(row int, total float64)
+	walk = func(row int, total float64) {
+		if row == len(weight) {
+			all = append(all, assignment{slices.Clone(current), total})
+			best = max(best, total)
+			return
 		}
-		weight[pair[0]][pair[1]] = kept
+		walk(row+1, total)
+		for j, w := range weight[row] {
+			if used[j] || w <= 0 {
+				continue
+			}
+			used[j] = true
+			current = append(current, [2]int{row, j})
+			walk(row+1, total+w)
+			current = current[:len(current)-1]
+			used[j] = false
+		}
+	}
+	walk(0, 0)
+	for _, a := range all {
+		if a.total >= best-1e-9 {
+			near = append(near, a.pairs)
+		}
 	}
 
-	return tied
+	return best, near
 }
 
-func TestHeaviestComponentPairsTiesMatchSolvingWithoutEachPair(t *testing.T) {
+func TestHeaviestComponentPairsTiesMatchExhaustiveSearch(t *testing.T) {
 	random := rand.New(rand.NewPCG(1, 2))
-	for round := range 4000 {
-		n, m := 1+random.IntN(7), 1+random.IntN(7)
+	for round := range 3000 {
+		n, m := 1+random.IntN(5), 1+random.IntN(5)
 		weight := make([][]float64, n)
 		for i := range weight {
 			weight[i] = make([]float64, m)
 			for j := range weight[i] {
 				if random.IntN(10) < 6 {
-					weight[i][j] = float64(1 + random.IntN(3))
+					weight[i][j] = float64(1+random.IntN(3)) + 3e-10*float64(random.IntN(3))
 				}
 			}
 		}
+		best, near := nearOptimalAssignments(weight)
 		pairs, tied := heaviestComponentPairs(positiveComponents(weight), n, m)
-		want := referenceTied(weight)
+
+		rows, cols := map[int]bool{}, map[int]bool{}
 		for _, pair := range pairs {
-			if tied[pair] != want[pair] {
-				t.Fatalf("round %d: weight %v pair %v tied = %v, want %v", round, weight, pair, tied[pair], want[pair])
+			if rows[pair[0]] || cols[pair[1]] || weight[pair[0]][pair[1]] <= 0 {
+				t.Fatalf("round %d: weight %v pairs %v are not an assignment of positive pairs", round, weight, pairs)
+			}
+			rows[pair[0]], cols[pair[1]] = true, true
+		}
+		if got := pairsWeight(weight, pairs); got < best-1e-12 {
+			t.Fatalf("round %d: weight %v pairs %v weigh %v, want the exhaustive optimum %v", round, weight, pairs, got, best)
+		}
+		for _, pair := range pairs {
+			want := slices.ContainsFunc(near, func(assignment [][2]int) bool { return !slices.Contains(assignment, pair) })
+			if tied[pair] != want {
+				t.Fatalf("round %d: weight %v pair %v tied = %v, want %v", round, weight, pair, tied[pair], want)
+			}
+		}
+		for pair := range tied {
+			if !slices.Contains(pairs, pair) {
+				t.Fatalf("round %d: weight %v tied %v is not a selected pair of %v", round, weight, pair, pairs)
 			}
 		}
 	}
@@ -1571,4 +1610,148 @@ func TestMatchChaptersLargeOverlapGraphIsDecidedQuickly(t *testing.T) {
 			t.Fatalf("matching took %v", elapsed)
 		}
 	})
+}
+
+func TestHeaviestComponentPairsTieToleranceCoversTheWholeAlternate(t *testing.T) {
+	const rows = 5
+	for _, tc := range []struct {
+		name string
+		slip float64
+		tied bool
+	}{
+		{"exact tie", 0, true},
+		{"alternate within tolerance", 1e-10, true},
+		{"each edge within tolerance but the cycle is not", 3e-10, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			weight := make([][]float64, rows)
+			for i := range weight {
+				weight[i] = make([]float64, rows)
+				weight[i][i] = 10
+				weight[i][(i+1)%rows] = 10 - tc.slip
+			}
+			pairs, tied := heaviestComponentPairs(positiveComponents(weight), rows, rows)
+			if len(pairs) != rows {
+				t.Fatalf("pairs = %v, want every row paired", pairs)
+			}
+			for _, pair := range pairs {
+				if tied[pair] != tc.tied {
+					t.Fatalf("pair %v tied = %v, want %v", pair, tied[pair], tc.tied)
+				}
+			}
+		})
+	}
+}
+
+func TestMatchChaptersTieToleranceCoversTheWholeAlternate(t *testing.T) {
+	tracks := func() []*core.Record { return chapterTracks(3)[1:] }
+	chapters := func(d float64) []ytdlp.Chapter {
+		return []ytdlp.Chapter{
+			{Title: "A", StartTime: 5, EndTime: 15 + d},
+			{Title: "B", StartTime: 15 + d, EndTime: 25 + d},
+			{Title: "C", StartTime: 25 + d, EndTime: 35},
+		}
+	}
+
+	matches, ambiguous, unmatched := matchChapters(tracks(), chapters(3.75e-10))
+	if len(unmatched) != 0 || len(ambiguous) != 1 || ambiguous[0].Id != "track00002" || len(matches) != 1 || matches[0].track.Id != "track00001" || matches[0].chapter != 0 {
+		t.Fatalf("matches = %+v, ambiguous = %v, unmatched = %v, want only the track whose move costs within the tolerance undecided", matches, ambiguous, unmatched)
+	}
+
+	matches, ambiguous, unmatched = matchChapters(tracks(), chapters(0))
+	if len(unmatched) != 0 || len(ambiguous) != 2 || len(matches) != 0 {
+		t.Fatalf("matches = %+v, ambiguous = %v, unmatched = %v, want both tracks undecided when the shift loses nothing", matches, ambiguous, unmatched)
+	}
+}
+
+func TestResyncReportsStartOnlyChapterTracksWhenTheSourceReturnsNoChapters(t *testing.T) {
+	f := newRegroupFixture(t)
+	album := f.album("Chapters")
+	startOnly := f.track(album, "Start", map[string]any{"startTime": 10})
+	f.track(album, "Plain", nil)
+
+	wasExtract := extractTrackInfo
+	t.Cleanup(func() { extractTrackInfo = wasExtract })
+	extractTrackInfo = func(context.Context, string, string) (*ytdlp.TrackInfo, error) { return &ytdlp.TrackInfo{}, nil }
+	svc := tasks.New()
+	task := svc.Create("resync", "Chapters")
+	ResyncAlbum(t.Context(), f.app, svc, nil, task.ID, album.Id)
+
+	got, _ := svc.Get(task.ID)
+	if got.Status != tasks.Completed || got.Skipped != 1 || !strings.Contains(got.Error, "returned no chapters") {
+		t.Fatalf("task = %+v, want only the start-only chapter track counted", got)
+	}
+	if meta := metadataOf(f, startOnly); meta["startTime"] != float64(10) {
+		t.Fatalf("metadata = %v, want the start kept", meta)
+	}
+}
+
+type failingMembershipApp struct {
+	orderedResyncApp
+	origin string
+	err    error
+}
+
+func (a failingMembershipApp) FindRecordsByFilter(collection any, filter, sort string, limit, offset int, params ...dbx.Params) ([]*core.Record, error) {
+	if collection == "tracks" && strings.Contains(filter, "origin = {:o}") {
+		for _, p := range params {
+			if p["o"] == a.origin {
+				return nil, a.err
+			}
+		}
+	}
+	return a.orderedResyncApp.FindRecordsByFilter(collection, filter, sort, limit, offset, params...)
+}
+
+func TestResyncLaterOriginLookupFailureStillFinalizesQueuedRecuts(t *testing.T) {
+	lookupErr := errors.New("membership lookup failed")
+	for _, cancelled := range []bool{false, true} {
+		name := "recut runs"
+		if cancelled {
+			name = "recut not attempted"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newRegroupFixture(t)
+			album := f.album("Chapters")
+			f.track(album, "Alpha", map[string]any{"startTime": 0, "endTime": 100})
+			later := f.track(album, "Zulu", map[string]any{"startTime": 0, "endTime": 100})
+			path := filepath.Join(f.root, "Channel", "Chapters", "01 - Alpha.m4a")
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			wasExtract := extractTrackInfo
+			t.Cleanup(func() { extractTrackInfo = wasExtract })
+			extractTrackInfo = func(_ context.Context, origin, _ string) (*ytdlp.TrackInfo, error) {
+				if origin == later.GetString("origin") {
+					if cancelled {
+						cancel()
+					}
+					return &ytdlp.TrackInfo{}, nil
+				}
+				return &ytdlp.TrackInfo{Chapters: []ytdlp.Chapter{{Title: "Alpha", StartTime: 0, EndTime: 90}}}, nil
+			}
+			svc := tasks.New()
+			task := svc.Create("resync", "Chapters")
+			app := failingMembershipApp{orderedResyncApp{f.app}, later.GetString("origin"), lookupErr}
+			ResyncAlbum(ctx, app, svc, nil, task.ID, album.Id)
+
+			got, _ := svc.Get(task.ID)
+			if got.Status != tasks.Failed || !strings.Contains(got.Error, lookupErr.Error()) {
+				t.Fatalf("task = %+v, want the lookup failure reported", got)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cancelled {
+				if string(data) != "Alpha" || got.Skipped != 1 || !strings.Contains(got.Error, "not attempted") {
+					t.Fatalf("task = %+v, file = %q, want the queued recut reported as not attempted and the old cut kept", got, data)
+				}
+				return
+			}
+			if string(data) != "cut 0-90" || got.Skipped != 0 {
+				t.Fatalf("task = %+v, file = %q, want the queued recut finished despite the lookup failure", got, data)
+			}
+		})
+	}
 }
