@@ -320,17 +320,21 @@ func validateLocal(ctx context.Context, shareKey string, run func() localCheck) 
 	}
 }
 
-func peaksLookupKey(track *core.Record, meta domain.TrackMetadata) string {
-	key := fmt.Sprintf("%q", []string{track.Id, track.GetString("origin"), track.GetString("album"), track.GetString("title"), strings.Join(track.GetStringSlice("artists"), ",")})
+func peaksLookupKey(track *core.Record, meta domain.TrackMetadata, layout downloadFolderRevision) string {
+	key := fmt.Sprintf("%q#%d-%d-%q", []string{track.Id, track.GetString("origin"), track.GetString("album"), track.GetString("title"), strings.Join(track.GetStringSlice("artists"), ",")}, layout.moves, layout.layout, layout.roots)
 	if meta.StartTime != nil && meta.EndTime != nil {
 		key += fmt.Sprintf("#%g-%g", *meta.StartTime, *meta.EndTime)
 	}
 	return key
 }
 
-func localPeaksKey(ctx context.Context, app core.App, track *core.Record, trackID, sourceURL string, meta domain.TrackMetadata) (string, string, error) {
+func playbackLayout(app core.App) downloadFolderRevision {
+	return newDownloadFolders(app).currentRevision()
+}
+
+func localPeaksKey(ctx context.Context, app core.App, track *core.Record, trackID, sourceURL string, meta domain.TrackMetadata, layout downloadFolderRevision) (string, string, error) {
 	resolve, keyOf := resolveLocalAudio, peaksKeyOf
-	r := validateLocal(ctx, peaksLookupKey(track, meta), func() localCheck {
+	r := validateLocal(ctx, peaksLookupKey(track, meta, layout), func() localCheck {
 		input := resolve(app, track)
 		key, err := keyOf(trackID, sourceURL, input, meta)
 		return localCheck{input: input, key: key, err: err}
@@ -340,7 +344,10 @@ func localPeaksKey(ctx context.Context, app core.App, track *core.Record, trackI
 
 // trackPeaks reports errInputChanged when the local file was replaced while it was decoded, since
 // the decoder opens the path on its own and the output cannot be told apart from the old file's.
+// It reports it too when an edit changed the playback layout while the file was being located: the
+// check can have resolved, or failed to resolve, a path that no longer plays the track.
 func trackPeaks(ctx context.Context, app core.App, reg *providers.Registry, audio *cache.Cache, trackID, userID string) ([]float64, error) {
+	layout := playbackLayout(app)
 	track, err := app.FindRecordById("tracks", trackID)
 	if err != nil {
 		return nil, err
@@ -348,7 +355,10 @@ func trackPeaks(ctx context.Context, app core.App, reg *providers.Registry, audi
 	var meta domain.TrackMetadata
 	_ = track.UnmarshalJSONField("metadata", &meta)
 	sourceURL := track.GetString("origin")
-	input, key, err := localPeaksKey(ctx, app, track, trackID, sourceURL, meta)
+	input, key, err := localPeaksKey(ctx, app, track, trackID, sourceURL, meta, layout)
+	if playbackLayout(app) != layout {
+		return nil, errInputChanged
+	}
 	if errors.Is(err, errLocalUnavailable) {
 		return []float64{}, nil
 	}
