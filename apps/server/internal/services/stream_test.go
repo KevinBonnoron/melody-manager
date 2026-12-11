@@ -676,6 +676,13 @@ func TestTrackPeaksCapsStalledLookupsAcrossTracks(t *testing.T) {
 			}
 		}()
 	}
+	for range slots {
+		select {
+		case <-stalled.entered:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%d lookups started, want the %d the limit allows", stalled.started.Load(), slots)
+		}
+	}
 	wg.Wait()
 	close(failures)
 	for msg := range failures {
@@ -683,6 +690,71 @@ func TestTrackPeaksCapsStalledLookupsAcrossTracks(t *testing.T) {
 	}
 	if got := stalled.started.Load(); got != slots {
 		t.Fatalf("%d lookups ran for %d tracks, want the %d the limit allows", got, tracks, slots)
+	}
+}
+
+func TestTrackPeaksRetriesACheckThatSpansALayoutChange(t *testing.T) {
+	f := newRegroupFixture(t)
+	track := f.track(f.album("Album"), "Song", nil)
+	current := filepath.Join(f.root, "Channel", "Album", "01 - Song.m4a")
+	if err := os.WriteFile(current, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(f.root, "Channel", "Old Album", "01 - Song.m4a")
+	physical := physicalFixture(t, current)
+
+	stalled := limitValidation(t, 4, 5*time.Second)
+	var lookups atomic.Int32
+	resolveLocalAudio = func(core.App, *core.Record) string {
+		if lookups.Add(1) == 1 {
+			stalled.block()
+			return moved
+		}
+		return physical
+	}
+	wasExtractPeaks := extractPeaks
+	t.Cleanup(func() { extractPeaks = wasExtractPeaks })
+	var extractions atomic.Int32
+	extractPeaks = func(context.Context, string, int) ([]float64, error) {
+		extractions.Add(1)
+		return []float64{1}, nil
+	}
+
+	type result struct {
+		peaks []float64
+		err   error
+	}
+	early := make(chan result, 1)
+	go func() {
+		peaks, err := TrackPeaks(context.Background(), f.app, providers.NewRegistry(), nil, track.Id, "")
+		early <- result{peaks, err}
+	}()
+	select {
+	case <-stalled.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the lookup did not start")
+	}
+
+	folderMoves.Add(1)
+	peaks, err := TrackPeaks(context.Background(), f.app, providers.NewRegistry(), nil, track.Id, "")
+	if err != nil || len(peaks) != 1 || peaks[0] != 1 {
+		t.Fatalf("peaks after the layout changed = %v, %v, want the current layout's", peaks, err)
+	}
+	if got := lookups.Load(); got != 2 {
+		t.Fatalf("%d lookups started, want the stale one and a fresh one for the new layout", got)
+	}
+
+	stalled.unblock()
+	select {
+	case got := <-early:
+		if got.err != nil || len(got.peaks) != 1 || got.peaks[0] != 1 {
+			t.Fatalf("peaks of the request that began before the change = %v, %v, want the current layout's", got.peaks, got.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the request that began before the change did not return")
+	}
+	if got := extractions.Load(); got != 1 {
+		t.Fatalf("%d extractions ran, want the retry to reuse the new layout's waveform", got)
 	}
 }
 
@@ -713,9 +785,38 @@ func TestTrackPeaksDoNotPublishWhenRevalidationStalls(t *testing.T) {
 		return []float64{1}, nil
 	}
 
-	peaks, err := TrackPeaks(context.Background(), f.app, providers.NewRegistry(), nil, track.Id, "")
-	if err != nil || len(peaks) != 0 {
-		t.Fatalf("peaks = %v, %v, want an unavailable waveform", peaks, err)
+	type result struct {
+		peaks []float64
+		err   error
+	}
+	done := make(chan result, 1)
+	worker := make(chan struct{})
+	t.Cleanup(func() {
+		stalled.unblock()
+		select {
+		case <-worker:
+		case <-time.After(2 * time.Second):
+			t.Error("TrackPeaks did not return once the validation was released")
+		}
+	})
+	go func() {
+		defer close(worker)
+		peaks, err := TrackPeaks(context.Background(), f.app, providers.NewRegistry(), nil, track.Id, "")
+		done <- result{peaks, err}
+	}()
+	select {
+	case <-stalled.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the revalidation did not start")
+	}
+	var got result
+	select {
+	case got = <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("TrackPeaks did not return while the revalidation was stalled")
+	}
+	if got.err != nil || len(got.peaks) != 0 {
+		t.Fatalf("peaks = %v, %v, want an unavailable waveform", got.peaks, got.err)
 	}
 	if cached, ok := peaksCache.Get(key); ok {
 		t.Fatalf("the unverified peaks were published: %v", cached)
@@ -726,7 +827,7 @@ func TestTrackPeaksDoNotPublishWhenRevalidationStalls(t *testing.T) {
 
 	stalled.unblock()
 	stallSecondCheck.Store(false)
-	peaks, err = TrackPeaks(context.Background(), f.app, providers.NewRegistry(), nil, track.Id, "")
+	peaks, err := TrackPeaks(context.Background(), f.app, providers.NewRegistry(), nil, track.Id, "")
 	if err != nil || len(peaks) != 1 || peaks[0] != 1 {
 		t.Fatalf("peaks after the mount recovered = %v, %v", peaks, err)
 	}
