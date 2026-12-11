@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.2.0](https://github.com/KevinBonnoron/melody-manager/compare/v0.1.0...v0.2.0) (2026-12-11)
+
+
+### Features
+
+* **client:** edit the library from an inspector and select items in bulk ([f73519f](https://github.com/KevinBonnoron/melody-manager/commit/f73519f6aaf5bed0a9b5303eb1c2acea9581de5b)), closes [#30](https://github.com/KevinBonnoron/melody-manager/issues/30)
+* **server:** edit albums, tracks and artists in bulk ([12bfe8b](https://github.com/KevinBonnoron/melody-manager/commit/12bfe8b04071337c9588ac99c754e92756b41edd)), closes [#30](https://github.com/KevinBonnoron/melody-manager/issues/30)
+* **server:** find artwork in several sources and fill in what is missing ([c3c55e7](https://github.com/KevinBonnoron/melody-manager/commit/c3c55e7c4ca2e80d2ed85bb412047d6774eb2085)), closes [#30](https://github.com/KevinBonnoron/melody-manager/issues/30)
+* **server:** number tracks cut from a video and Spotify tracks ([06f20c8](https://github.com/KevinBonnoron/melody-manager/commit/06f20c8814c5961b55d60fc5efe6ff6260ee4cb1)), closes [#30](https://github.com/KevinBonnoron/melody-manager/issues/30)
+* **ui:** add a popover and a dash for partly checked boxes ([3a6d7dd](https://github.com/KevinBonnoron/melody-manager/commit/3a6d7ddc5c37638f72a6327aca904c3b4a408442))
+
+
+### Bug Fixes
+
+* **server:** decide resync ties from one assignment ([fcd6b0c](https://github.com/KevinBonnoron/melody-manager/commit/fcd6b0cc4b75bae2ade430b8b28dfec965627e80))
+* **server:** guard publications against dangling links and foreign backups ([5f8e0e2](https://github.com/KevinBonnoron/melody-manager/commit/5f8e0e2811bb5a9e9a72b6f9141cad53c4bacafe))
+* **server:** harden scan admission and staged publication ([f31dddb](https://github.com/KevinBonnoron/melody-manager/commit/f31dddba3218906f507c61da68ac93d4242ec98e))
+* **server:** judge resync ties by the whole alternate assignment ([5372fe6](https://github.com/KevinBonnoron/melody-manager/commit/5372fe6e6774a55f7f2afa9682434ba732668217))
+* **server:** never cache a waveform or conversion of a replaced file ([77753cc](https://github.com/KevinBonnoron/melody-manager/commit/77753cc9fcfcc00d98ac6ce8fb715e33dd8691ea))
+* **server:** preserve library state during concurrent edits ([75011b1](https://github.com/KevinBonnoron/melody-manager/commit/75011b1bf99e8bf474d99f58fd26311649de5747))
+* **server:** preserve projected playback and recut publication ([56436ab](https://github.com/KevinBonnoron/melody-manager/commit/56436ab06a5af086525e78621f4cab2722bbb9db))
+* **server:** release watched paths before fetching artwork ([9fd5f86](https://github.com/KevinBonnoron/melody-manager/commit/9fd5f86e7bbb26ffbda7a763202969f5f6fa74b4))
+* **server:** report unattempted recuts next to earlier resync skips ([d5a98a6](https://github.com/KevinBonnoron/melody-manager/commit/d5a98a6161a04149c8727b604e67ce1408456835))
+* **server:** rescan dangling links when the layout changed before publication ([7aba547](https://github.com/KevinBonnoron/melody-manager/commit/7aba547a86edfbac03de4435d625034fab76490e))
+* **server:** scope shared waveform checks to the playback layout ([bfb9c60](https://github.com/KevinBonnoron/melody-manager/commit/bfb9c6003163ecf72eaf995c008c09713b125d62))
+* **server:** share and bound waveform validations of local files ([4b6c04b](https://github.com/KevinBonnoron/melody-manager/commit/4b6c04b815c9c53ce1bb88b969d84ffd9d8a7de9))
+* **server:** stop folder moves whose source cannot be inspected ([d4cc81b](https://github.com/KevinBonnoron/melody-manager/commit/d4cc81b532c5103f91457c46443fe864338106d4))
+* **server:** walk playback roots for dangling links outside the edit lock ([104eade](https://github.com/KevinBonnoron/melody-manager/commit/104eade74cdcb2f816c33fedc7197c826fc367b6))
+
 ## [0.1.0](https://github.com/KevinBonnoron/melody-manager/compare/v0.0.5...v0.1.0) (2026-12-04)
 
 
