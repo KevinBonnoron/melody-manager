@@ -80,18 +80,25 @@ func ResyncAlbum(ctx context.Context, app core.App, taskSvc *tasks.Service, audi
 	recut := recutFiles{}
 	queued := map[string]string{}
 	requested := map[string][2]float64{}
+	skipChapterTracks := func(origin string) (count int, err error) {
+		affected, err := app.FindRecordsByFilter("tracks", "album = {:a} && origin = {:o}", "", 0, 0, dbx.Params{"a": albumID, "o": origin})
+		if err != nil {
+			return 0, err
+		}
+		for _, track := range affected {
+			if trackSpan(track).timed {
+				markSkipped(track.Id)
+				count++
+			}
+		}
+		return count, nil
+	}
 	for _, u := range order {
 		info, err := extractTrackInfo(ctx, u, "")
 		if err != nil {
-			affected, lookupErr := app.FindRecordsByFilter("tracks", "album = {:a} && origin = {:o}", "", 0, 0, dbx.Params{"a": albumID, "o": u})
-			if lookupErr != nil {
+			if _, lookupErr := skipChapterTracks(u); lookupErr != nil {
 				fail(lookupErr)
 				return
-			}
-			for _, track := range affected {
-				if trackSpan(track).timed {
-					markSkipped(track.Id)
-				}
 			}
 			if firstSkip == nil {
 				firstSkip = fmt.Errorf("extracting chapters of %s: %w", u, err)
@@ -99,6 +106,14 @@ func ResyncAlbum(ctx context.Context, app core.App, taskSvc *tasks.Service, audi
 			continue
 		}
 		if len(info.Chapters) == 0 {
+			count, lookupErr := skipChapterTracks(u)
+			if lookupErr != nil {
+				fail(lookupErr)
+				return
+			}
+			if count > 0 && firstSkip == nil {
+				firstSkip = fmt.Errorf("%s returned no chapters, so its tracks kept their chapter", u)
+			}
 			continue
 		}
 		// Tracks come and go while the video is read, so its chapters are matched with who is in the album now.
@@ -521,23 +536,7 @@ func matchChapters(tracks []*core.Record, chapters []ytdlp.Chapter) (matches []c
 		}
 	}
 	components := positiveComponents(overlaps)
-	pairs := heaviestComponentPairs(components, len(tracks), len(chapters))
-	best := pairsWeight(overlaps, pairs)
-	componentOfRow := make([]int, len(tracks))
-	localRow := make([]int, len(tracks))
-	localCol := make([]int, len(chapters))
-	componentBest := make([]float64, len(components))
-	for k, component := range components {
-		for a, i := range component.rows {
-			componentOfRow[i], localRow[i] = k, a
-		}
-		for b, j := range component.cols {
-			localCol[j] = b
-		}
-	}
-	for _, pair := range pairs {
-		componentBest[componentOfRow[pair[0]]] += overlaps[pair[0]][pair[1]]
-	}
+	pairs, tied := heaviestComponentPairs(components, len(tracks), len(chapters))
 	paired := make(map[int]bool, len(pairs)+len(identified))
 	for i, chapter := range identified {
 		if !trackSpan(tracks[i]).timed {
@@ -551,14 +550,7 @@ func matchChapters(tracks []*core.Record, chapters []ytdlp.Chapter) (matches []c
 			matches = append(matches, chapterMatch{track: tracks[pair[0]], chapter: pair[1]})
 			continue
 		}
-		k := componentOfRow[pair[0]]
-		component := &components[k]
-		a, b := localRow[pair[0]], localCol[pair[1]]
-		kept := component.weight[a][b]
-		component.weight[a][b] = 0
-		alternative := best - componentBest[k] + pairsWeight(component.weight, heaviestPairs(component.weight))
-		component.weight[a][b] = kept
-		if alternative >= best-1e-9 {
+		if tied[pair] {
 			ambiguous = append(ambiguous, tracks[pair[0]])
 			continue
 		}
@@ -595,15 +587,6 @@ func identifiedByTitle(tracks []*core.Record, chapters []ytdlp.Chapter) (byTrack
 	}
 
 	return byTrack, len(byTrack) == len(tracks) && len(tracks) == len(chapters)
-}
-
-func pairsWeight(weight [][]float64, pairs [][2]int) float64 {
-	sum := 0.0
-	for _, pair := range pairs {
-		sum += weight[pair[0]][pair[1]]
-	}
-
-	return sum
 }
 
 type weightComponent struct {
@@ -676,20 +659,17 @@ func positiveComponents(weight [][]float64) []weightComponent {
 	return components
 }
 
-// heaviestPairs ignores isolated rows and columns and solves each positive-weight component separately.
-func heaviestPairs(weight [][]float64) [][2]int {
-	m := 0
-	if len(weight) > 0 {
-		m = len(weight[0])
-	}
-	return heaviestComponentPairs(positiveComponents(weight), len(weight), m)
-}
-
-func heaviestComponentPairs(components []weightComponent, n, m int) [][2]int {
-	var pairs [][2]int
+// heaviestComponentPairs solves each positive-weight component separately; tied holds the pairs that another assignment of equal weight avoids.
+func heaviestComponentPairs(components []weightComponent, n, m int) (pairs [][2]int, tied map[[2]int]bool) {
+	tied = map[[2]int]bool{}
 	for _, component := range components {
-		for _, pair := range heaviestPairsDense(component.weight) {
-			pairs = append(pairs, [2]int{component.rows[pair[0]], component.cols[pair[1]]})
+		componentPairs, componentTied := heaviestPairsDense(component.weight)
+		for k, pair := range componentPairs {
+			global := [2]int{component.rows[pair[0]], component.cols[pair[1]]}
+			pairs = append(pairs, global)
+			if componentTied[k] {
+				tied[global] = true
+			}
 		}
 	}
 
@@ -700,14 +680,15 @@ func heaviestComponentPairs(components []weightComponent, n, m int) [][2]int {
 		}
 		return pairs[a][1] < pairs[b][1]
 	})
-	return pairs
+	return pairs, tied
 }
 
 // heaviestPairsDense is the Hungarian algorithm: rows and columns pair once each for the greatest total weight; weightless pairs are dropped.
-func heaviestPairsDense(weight [][]float64) [][2]int {
+// tied[k] says pairs[k] is avoided by some other assignment of the same weight, read from the optimal duals without solving again.
+func heaviestPairsDense(weight [][]float64) (pairs [][2]int, tied []bool) {
 	n := len(weight)
 	if n == 0 || len(weight[0]) == 0 {
-		return nil
+		return nil, nil
 	}
 	m := len(weight[0])
 	if n > m {
@@ -718,11 +699,11 @@ func heaviestPairsDense(weight [][]float64) [][2]int {
 				transposed[j][i] = weight[i][j]
 			}
 		}
-		pairs := heaviestPairsDense(transposed)
+		pairs, tied := heaviestPairsDense(transposed)
 		for k := range pairs {
 			pairs[k][0], pairs[k][1] = pairs[k][1], pairs[k][0]
 		}
-		return pairs
+		return pairs, tied
 	}
 
 	rowCost, colCost := make([]float64, n+1), make([]float64, m+1)
@@ -768,13 +749,129 @@ func heaviestPairsDense(weight [][]float64) [][2]int {
 		}
 	}
 
-	var pairs [][2]int
+	tiedRow := tiedRows(weight, owner, rowCost, colCost)
 	for j := 1; j <= m; j++ {
 		if owner[j] != 0 && weight[owner[j]-1][j-1] > 0 {
 			pairs = append(pairs, [2]int{owner[j] - 1, j - 1})
+			tied = append(tied, tiedRow[owner[j]-1])
 		}
 	}
-	return pairs
+	return pairs, tied
+}
+
+// tiedRows marks the rows whose assigned column some other optimal assignment gives up.
+// Optimal assignments use only tight edges (reduced cost zero) and leave no column with a negative dual free, so one that
+// drops a row's column is an alternating cycle through that row, or a path from it to a free column that ends by
+// freeing a column whose dual is zero.
+func tiedRows(weight [][]float64, owner []int, rowCost, colCost []float64) []bool {
+	const eps = 1e-9
+	n, m := len(weight), len(weight[0])
+	colOf := make([]int, n)
+	for j := 1; j <= m; j++ {
+		if owner[j] != 0 {
+			colOf[owner[j]-1] = j
+		}
+	}
+	// An edge a -> b means row a could take the column of row b.
+	next := make([][]int, n)
+	previous := make([][]int, n)
+	reachesFree := make([]bool, n)
+	for a := range n {
+		for j := 1; j <= m; j++ {
+			if j == colOf[a] || -weight[a][j-1]-rowCost[a+1]-colCost[j] > eps {
+				continue
+			}
+			if owner[j] == 0 {
+				reachesFree[a] = true
+				continue
+			}
+			next[a] = append(next[a], owner[j]-1)
+			previous[owner[j]-1] = append(previous[owner[j]-1], a)
+		}
+	}
+
+	tied := make([]bool, n)
+	index, low := make([]int, n), make([]int, n)
+	onStack := make([]bool, n)
+	var stack []int
+	counter := 0
+	var connect func(a int)
+	connect = func(a int) {
+		counter++
+		index[a], low[a] = counter, counter
+		stack = append(stack, a)
+		onStack[a] = true
+		for _, b := range next[a] {
+			switch {
+			case index[b] == 0:
+				connect(b)
+				low[a] = min(low[a], low[b])
+			case onStack[b]:
+				low[a] = min(low[a], index[b])
+			}
+		}
+		if low[a] != index[a] {
+			return
+		}
+		top := len(stack) - 1
+		for stack[top] != a {
+			top--
+		}
+		cycle := stack[top:]
+		stack = stack[:top]
+		for _, b := range cycle {
+			onStack[b] = false
+			tied[b] = len(cycle) > 1
+		}
+	}
+	for a := range n {
+		if index[a] == 0 {
+			connect(a)
+		}
+	}
+
+	toFree := make([]bool, n)
+	var queue []int
+	for a := range n {
+		if reachesFree[a] {
+			toFree[a] = true
+			queue = append(queue, a)
+		}
+	}
+	for len(queue) > 0 {
+		b := queue[0]
+		queue = queue[1:]
+		for _, a := range previous[b] {
+			if !toFree[a] {
+				toFree[a] = true
+				queue = append(queue, a)
+			}
+		}
+	}
+	fromZero := make([]bool, n)
+	queue = queue[:0]
+	for a := range n {
+		if math.Abs(colCost[colOf[a]]) <= eps {
+			fromZero[a] = true
+			queue = append(queue, a)
+		}
+	}
+	for len(queue) > 0 {
+		a := queue[0]
+		queue = queue[1:]
+		for _, b := range next[a] {
+			if !fromZero[b] {
+				fromZero[b] = true
+				queue = append(queue, b)
+			}
+		}
+	}
+	for a := range n {
+		if toFree[a] && fromZero[a] {
+			tied[a] = true
+		}
+	}
+	return tied
 }
 
 type trackTimes struct {
