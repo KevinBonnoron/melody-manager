@@ -1508,7 +1508,7 @@ func nearOptimalAssignments(weight [][]float64) (best float64, near [][][2]int) 
 	}
 	walk(0, 0)
 	for _, a := range all {
-		if a.total >= best-1e-9 {
+		if best-a.total <= 1e-9 {
 			near = append(near, a.pairs)
 		}
 	}
@@ -1643,6 +1643,29 @@ func TestHeaviestComponentPairsTieToleranceCoversTheWholeAlternate(t *testing.T)
 	}
 }
 
+func TestHeaviestComponentPairsTieToleranceIsMeasuredOnTheLoss(t *testing.T) {
+	best := 16.0
+	for _, tc := range []struct {
+		name string
+		alt  float64
+		tied bool
+	}{
+		{"loss within tolerance", best - 5e-10, true},
+		{"score rounded to best minus tolerance loses more", best - 1e-9, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			weight := [][]float64{{best, tc.alt}}
+			if _, near := nearOptimalAssignments(weight); (len(near) == 2) != tc.tied {
+				t.Fatalf("oracle near-optimal assignments = %v, want tied = %v", near, tc.tied)
+			}
+			pairs, tied := heaviestComponentPairs(positiveComponents(weight), 1, 2)
+			if len(pairs) != 1 || pairs[0] != [2]int{0, 0} || tied[pairs[0]] != tc.tied {
+				t.Fatalf("pairs = %v, tied = %v, want the heavier column with tied = %v", pairs, tied, tc.tied)
+			}
+		})
+	}
+}
+
 func TestMatchChaptersTieToleranceCoversTheWholeAlternate(t *testing.T) {
 	tracks := func() []*core.Record { return chapterTracks(3)[1:] }
 	chapters := func(d float64) []ytdlp.Chapter {
@@ -1714,6 +1737,7 @@ func TestResyncLaterOriginLookupFailureStillFinalizesQueuedRecuts(t *testing.T) 
 			f := newRegroupFixture(t)
 			album := f.album("Chapters")
 			f.track(album, "Alpha", map[string]any{"startTime": 0, "endTime": 100})
+			middle := f.track(album, "Middle", map[string]any{"startTime": 0, "endTime": 100})
 			later := f.track(album, "Zulu", map[string]any{"startTime": 0, "endTime": 100})
 			path := filepath.Join(f.root, "Channel", "Chapters", "01 - Alpha.m4a")
 
@@ -1722,6 +1746,9 @@ func TestResyncLaterOriginLookupFailureStillFinalizesQueuedRecuts(t *testing.T) 
 			wasExtract := extractTrackInfo
 			t.Cleanup(func() { extractTrackInfo = wasExtract })
 			extractTrackInfo = func(_ context.Context, origin, _ string) (*ytdlp.TrackInfo, error) {
+				if origin == middle.GetString("origin") {
+					return nil, errors.New("middle extraction failed")
+				}
 				if origin == later.GetString("origin") {
 					if cancelled {
 						cancel()
@@ -1736,20 +1763,20 @@ func TestResyncLaterOriginLookupFailureStillFinalizesQueuedRecuts(t *testing.T) 
 			ResyncAlbum(ctx, app, svc, nil, task.ID, album.Id)
 
 			got, _ := svc.Get(task.ID)
-			if got.Status != tasks.Failed || !strings.Contains(got.Error, lookupErr.Error()) {
-				t.Fatalf("task = %+v, want the lookup failure reported", got)
+			if got.Status != tasks.Failed || !strings.Contains(got.Error, lookupErr.Error()) || !strings.Contains(got.Error, "middle extraction failed") {
+				t.Fatalf("task = %+v, want the lookup failure and the earlier skip reported", got)
 			}
 			data, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if cancelled {
-				if string(data) != "Alpha" || got.Skipped != 1 || !strings.Contains(got.Error, "not attempted") {
+				if string(data) != "Alpha" || got.Skipped != 2 || !strings.Contains(got.Error, "not attempted") {
 					t.Fatalf("task = %+v, file = %q, want the queued recut reported as not attempted and the old cut kept", got, data)
 				}
 				return
 			}
-			if string(data) != "cut 0-90" || got.Skipped != 0 {
+			if string(data) != "cut 0-90" || got.Skipped != 1 {
 				t.Fatalf("task = %+v, file = %q, want the queued recut finished despite the lookup failure", got, data)
 			}
 		})
