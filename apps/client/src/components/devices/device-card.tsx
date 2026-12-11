@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { providerCollection } from '@/collections/provider.collection';
 import type { ProviderIcon } from '@/components/providers/provider-info';
+import { ProviderMark } from '@/components/providers/provider-mark';
 import { RemoveProviderConfigDialog } from '@/components/providers/remove-provider-config-dialog';
 import { Button } from '@/components/ui/button';
 import { useAuthUser } from '@/hooks/use-auth-user';
@@ -30,9 +31,7 @@ export function DeviceCard({ provider, title, icon: Icon, found, onConfigure }: 
     <div className="relative flex flex-col gap-3.5 rounded-xl border bg-card px-[18px] pt-[18px] pb-4 transition-colors hover:border-[var(--plat)]" style={{ '--plat': color } as React.CSSProperties}>
       <div className="flex flex-col gap-1.5">
         <Link to="/devices/$type" params={{ type: provider.type }} className="flex min-w-0 items-center gap-3 after:absolute after:inset-0 after:content-['']">
-          <div className="grid h-[38px] w-[38px] shrink-0 place-items-center rounded-[10px] text-white shadow-[inset_0_0_0_1px_rgba(0,0,0,0.3),0_1px_2px_rgba(0,0,0,0.3)]" style={{ backgroundColor: color }}>
-            <Icon className="h-[18px] w-[18px]" />
-          </div>
+          <ProviderMark provider={provider.type} size="lg" icon={Icon} />
           <div className="min-w-0 truncate text-[15px] font-semibold">{title}</div>
         </Link>
         <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
