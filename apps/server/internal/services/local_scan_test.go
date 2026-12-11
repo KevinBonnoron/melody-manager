@@ -60,7 +60,7 @@ func TestStagedSegmentsAreNeverImported(t *testing.T) {
 	if err != nil || result.Added != 0 {
 		t.Fatalf("scan = %+v, %v; want the staged file left alone", result, err)
 	}
-	if err := ImportLocalPath(t.Context(), f.app, staged, nil); err != nil {
+	if _, err := ImportLocalPath(t.Context(), f.app, staged, nil); err != nil {
 		t.Fatal(err)
 	}
 	if count, err := f.app.CountRecords("tracks"); err != nil || count != 0 {
@@ -322,6 +322,29 @@ func TestABackfillDoesNotOverwriteAnEditThatCommitsDuringItsRead(t *testing.T) {
 	}
 }
 
+func TestABackfillReadFromAFileThatWasReplacedIsNotSaved(t *testing.T) {
+	f, _, track, path := localTypeFixture(t, "track=1", "tracktotal=8")
+	oldStat := scanRestat
+	defer func() { scanRestat = oldStat }()
+	scanRestat = func(p string) (os.FileInfo, error) {
+		if err := os.WriteFile(p, []byte("a replacement recording"), 0o644); err != nil {
+			t.Error(err)
+		}
+		return oldStat(p)
+	}
+
+	if err := numberKnownTrack(f.app, path, []*core.Record{f.reload(track)}); err != nil {
+		t.Fatal(err)
+	}
+	var meta domain.TrackMetadata
+	if err := f.reload(track).UnmarshalJSONField("metadata", &meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta.TrackNumber != nil || meta.TotalTracks != nil {
+		t.Fatalf("metadata %+v, want no numbering taken from the file that was replaced", meta)
+	}
+}
+
 func TestScanAndRemovalSharePathAdmission(t *testing.T) {
 	f := newRegroupFixture(t)
 	setLocalPath(f, f.localRoot)
@@ -390,6 +413,10 @@ func TestScanAndRemovalSharePathAdmission(t *testing.T) {
 	case <-checking:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the scan did not reach its presence save")
+	}
+	if admission.TryLock() {
+		admission.Unlock()
+		t.Fatal("the scan paused at its presence save without holding path admission")
 	}
 
 	removalWaiting := make(chan struct{})
@@ -776,6 +803,10 @@ func TestRemovalAfterANewFileScanPublishesMarksItGone(t *testing.T) {
 	case <-saving:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the scan never reached its new-track save")
+	}
+	if admission.TryLock() {
+		admission.Unlock()
+		t.Fatal("the scan paused at its new-track save without holding path admission")
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)

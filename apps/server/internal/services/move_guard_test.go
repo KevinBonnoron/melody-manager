@@ -227,7 +227,7 @@ func TestPresenceIsNotChangedWhileAMoveHoldsTheFile(t *testing.T) {
 	if _, err := SetLocalFilePresence(f.app, file, false, nil); !errors.Is(err, ErrPathInMotion) {
 		t.Fatalf("marking gone: %v, want the update refused", err)
 	}
-	if err := ImportLocalPath(t.Context(), f.app, file, nil); !errors.Is(err, ErrPathInMotion) {
+	if _, err := ImportLocalPath(t.Context(), f.app, file, nil); !errors.Is(err, ErrPathInMotion) {
 		t.Fatalf("importing: %v, want the update refused", err)
 	}
 	if got := f.reload(track).GetString("availability"); got != AvailabilityFile {
@@ -250,7 +250,7 @@ func TestANewFileIsNotImportedWhileAMoveHoldsIt(t *testing.T) {
 	writeFile(t, file)
 
 	defer HoldPaths(filepath.Dir(file))()
-	if err := ImportLocalPath(t.Context(), f.app, file, nil); !errors.Is(err, ErrPathInMotion) {
+	if _, err := ImportLocalPath(t.Context(), f.app, file, nil); !errors.Is(err, ErrPathInMotion) {
 		t.Fatalf("got %v, want the import refused", err)
 	}
 	if count, err := f.app.CountRecords("tracks"); err != nil || count != 0 {
@@ -271,7 +271,10 @@ func TestAHoldWaitsForTheImportOfANewFileToBePersisted(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	imported := make(chan error, 1)
-	go func() { imported <- ImportLocalPath(ctx, f.app, file, nil) }()
+	go func() {
+		_, err := ImportLocalPath(ctx, f.app, file, nil)
+		imported <- err
+	}()
 	<-entered
 
 	held := make(chan func(), 1)

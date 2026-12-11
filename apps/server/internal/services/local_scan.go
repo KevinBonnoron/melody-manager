@@ -268,11 +268,11 @@ func numberKnownTrackGated(app core.App, abs string, recs []*core.Record, gate f
 		return nil
 	}
 
-	place, ok := tagPlace(abs)
+	place, info, ok := tagPlace(abs)
 	if !ok {
 		return nil
 	}
-	return updateTracksAtCheckedGated(app, abs, wanting, nil, gate, func(rec *core.Record) bool {
+	return updateTracksAtCheckedGated(app, abs, wanting, info, gate, func(rec *core.Record) bool {
 		var meta domain.TrackMetadata
 		_ = rec.UnmarshalJSONField("metadata", &meta)
 		if meta.TrackNumber != nil {
@@ -287,21 +287,25 @@ func numberKnownTrackGated(app core.App, abs string, recs []*core.Record, gate f
 	})
 }
 
-func tagPlace(abs string) (trackPlace, bool) {
+func tagPlace(abs string) (trackPlace, os.FileInfo, bool) {
 	if there, err := regularFile(abs); err != nil || !there {
-		return trackPlace{}, false
+		return trackPlace{}, nil, false
 	}
 	f, err := os.Open(abs)
 	if err != nil {
-		return trackPlace{}, false
+		return trackPlace{}, nil, false
 	}
 	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return trackPlace{}, nil, false
+	}
 	m, err := tag.ReadFrom(f)
 	if err != nil {
-		return trackPlace{}, false
+		return trackPlace{}, nil, false
 	}
 	place := placeOf(m)
-	return place, place.number != nil
+	return place, info, place.number != nil
 }
 
 func remeasureChanged(ctx context.Context, app core.App, abs string, recs []*core.Record) error {
@@ -682,22 +686,22 @@ func importFile(ctx context.Context, app core.App, path string, gate func(write 
 }
 
 // ImportLocalPath imports a single local audio file if it's not already in the library (used by
-// the filesystem watcher).
-func ImportLocalPath(ctx context.Context, app core.App, path string, gate func(write func() error) error) error {
+// the filesystem watcher). It hands back the artwork fetch, nil when no album was added, so a caller
+// holding path admission can release it before the remote requests.
+func ImportLocalPath(ctx context.Context, app core.App, path string, gate func(write func() error) error) (fetchArtwork func(), err error) {
 	if !isImportable(path) {
-		return nil
+		return nil, nil
 	}
 	abs, _ := filepath.Abs(path)
 	if known, err := app.FindRecordsByFilter("tracks", "origin = {:u}", "", 0, 0, dbx.Params{"u": "file://" + abs}); err == nil && len(known) > 0 {
 		_, err := SetLocalFilePresence(app, path, true, gate)
-		return err
+		return nil, err
 	}
 	albumID, err := importFile(ctx, app, path, gate, newDownloadFolders(app))
 	if err != nil || albumID == "" {
-		return err
+		return nil, err
 	}
-	fetchNewArtwork(ctx, app, []string{albumID})
-	return nil
+	return func() { fetchNewArtwork(ctx, app, []string{albumID}) }, nil
 }
 
 // SetLocalFilePresence records that the file behind a path appeared or went away; only the write waits on gate, which may be nil.

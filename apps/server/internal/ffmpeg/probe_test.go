@@ -167,11 +167,9 @@ func TestAProbeThatOutlivesItsKillDoesNotHoldItsCallerOrAccumulate(t *testing.T)
 	probeSlots = make(chan struct{}, 2)
 	release := make(chan struct{})
 	entered := make(chan struct{}, 4)
-	var running sync.WaitGroup
+	var callers sync.WaitGroup
 	var started atomic.Int32
 	probeOutput = func(context.Context, string) ([]byte, error) {
-		running.Add(1)
-		defer running.Done()
 		started.Add(1)
 		entered <- struct{}{}
 		<-release
@@ -182,13 +180,21 @@ func TestAProbeThatOutlivesItsKillDoesNotHoldItsCallerOrAccumulate(t *testing.T)
 		close(release)
 		done := make(chan struct{})
 		go func() {
-			running.Wait()
+			callers.Wait()
 			close(done)
 		}()
 		select {
 		case <-done:
 		case <-time.After(testWait):
-			t.Error("probe callers or workers did not exit")
+			t.Error("probe callers did not exit")
+		}
+		// A worker holds its slot until its probeOutput call returns, so taking every slot proves no worker is left to read the hook, however early the test ended.
+		for range cap(probeSlots) {
+			select {
+			case probeSlots <- struct{}{}:
+			case <-time.After(testWait):
+				t.Error("a probe worker did not exit")
+			}
 		}
 		probeTimeout, probeOutput, probeSlots = wasTimeout, wasOutput, wasSlots
 	})
@@ -196,9 +202,9 @@ func TestAProbeThatOutlivesItsKillDoesNotHoldItsCallerOrAccumulate(t *testing.T)
 	for i := range 4 {
 		ctx, cancel := context.WithCancel(context.Background())
 		result := make(chan error, 1)
-		running.Add(1)
+		callers.Add(1)
 		go func() {
-			defer running.Done()
+			defer callers.Done()
 			_, err := ProbeDuration(ctx, "stalled.flac")
 			result <- err
 		}()
