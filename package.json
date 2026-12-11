@@ -27,7 +27,7 @@
     "cap:assets": "bun run --cwd apps/client cap:assets"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.9",
+    "@biomejs/biome": "2.6.10",
     "typescript": "7.0.2"
   },
   "patchedDependencies": {
