@@ -77,7 +77,7 @@ func ResyncAlbum(ctx context.Context, app core.App, taskSvc *tasks.Service, audi
 		skipped++
 		return true
 	}
-	var firstSkip error
+	var firstSkip, unattempted error
 	recut := recutFiles{}
 	queued := map[string]string{}
 	requested := map[string][2]float64{}
@@ -171,9 +171,7 @@ func ResyncAlbum(ctx context.Context, app core.App, taskSvc *tasks.Service, audi
 		}
 	}
 	if len(recut) > 0 && abort != nil && ctx.Err() != nil {
-		if firstSkip == nil {
-			firstSkip = fmt.Errorf("%d new cuts were not attempted, so their files kept the old bounds", len(recut))
-		}
+		unattempted = fmt.Errorf("%d new cuts were not attempted, so their files kept the old bounds", len(recut))
 	} else if len(recut) > 0 {
 		// The files stay in place until their new cuts are installed, so a failure leaves the old cut playing.
 		name := albumID
@@ -233,8 +231,10 @@ func ResyncAlbum(ctx context.Context, app core.App, taskSvc *tasks.Service, audi
 		if abort != nil {
 			t.Status = tasks.Failed
 			t.Error = abort.Error()
-			if firstSkip != nil {
-				t.Error += "; " + firstSkip.Error()
+			for _, reason := range []error{firstSkip, unattempted} {
+				if reason != nil {
+					t.Error += "; " + reason.Error()
+				}
 			}
 			return
 		}
