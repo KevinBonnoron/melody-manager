@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -1388,8 +1389,26 @@ func TestDownloadAlbumIgnoresADanglingLinkPlaybackDoesNotFollowOutOfItsRoot(t *t
 func TestDownloadAlbumDoesNotHoldTheEditLockWhileWalkingThePlaybackRoots(t *testing.T) {
 	f := newRegroupFixture(t)
 	album := f.album("Album")
-	f.track(album, "Song", nil)
+	song := f.track(album, "Song", nil)
+	song.Set("availability", AvailabilityStream)
+	f.save(song)
+	out := filepath.Join(f.root, "Channel", "Album", "01 - Song.m4a")
+	if err := os.Remove(out); err != nil {
+		t.Fatal(err)
+	}
 	stubDownloads(t)
+	var walks, lockedWalks atomic.Int32
+	wasWalk := walkRoots
+	t.Cleanup(func() { walkRoots = wasWalk })
+	walkRoots = func(roots []string, visit func(root, path string, entry os.DirEntry)) {
+		walks.Add(1)
+		if editMu.TryLock() {
+			editMu.Unlock()
+		} else {
+			lockedWalks.Add(1)
+		}
+		wasWalk(roots, visit)
+	}
 	entered, release := make(chan struct{}), make(chan struct{})
 	was := scanDanglingLinks
 	t.Cleanup(func() { scanDanglingLinks = was })
@@ -1409,8 +1428,20 @@ func TestDownloadAlbumDoesNotHoldTheEditLockWhileWalkingThePlaybackRoots(t *test
 			close(release)
 		}
 	}
-	t.Cleanup(releaseOnce)
 	done := make(chan tasks.Task, 1)
+	finished := false
+	// Registered last so it runs first: the worker must be gone before the hooks and the fixture are restored.
+	t.Cleanup(func() {
+		releaseOnce()
+		if finished {
+			return
+		}
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Error("the download worker did not exit")
+		}
+	})
 	go func() { done <- runDownload(t, f, album) }()
 
 	select {
@@ -1425,11 +1456,128 @@ func TestDownloadAlbumDoesNotHoldTheEditLockWhileWalkingThePlaybackRoots(t *test
 	releaseOnce()
 	select {
 	case task := <-done:
-		if task.Status != tasks.Completed || task.Error != "" {
-			t.Fatalf("task = %+v, want the download completed once the walk returned", task)
+		finished = true
+		if task.Status != tasks.Completed || task.Error != "" || !exists(out) {
+			t.Fatalf("task = %+v, exists = %v, want the download completed once the walk returned", task, exists(out))
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the download did not finish after the walk returned")
+	}
+	if walks.Load() == 0 {
+		t.Fatal("no walk of the playback roots was observed")
+	}
+	if n := lockedWalks.Load(); n != 0 {
+		t.Fatalf("%d walks of the playback roots ran while editMu was held, want none for a first publication", n)
+	}
+}
+
+func TestDownloadAlbumSkipsTheLinkScanWhenEveryOutputAlreadyExists(t *testing.T) {
+	f := newRegroupFixture(t)
+	album := f.album("Album")
+	f.track(album, "Song", nil)
+	stubDownloads(t)
+	scans := 0
+	was := scanDanglingLinks
+	t.Cleanup(func() { scanDanglingLinks = was })
+	scanDanglingLinks = func(roots []string) *danglingScan {
+		scans++
+		return was(roots)
+	}
+
+	if task := runDownload(t, f, album); task.Status != tasks.Completed || task.Error != "" {
+		t.Fatalf("task = %+v, want the file replaced", task)
+	}
+	if scans != 0 {
+		t.Fatalf("%d link scans for a batch that only replaces existing files, want none", scans)
+	}
+}
+
+func TestDownloadAlbumRescansWhenAnEditChangedTheLayoutAfterTheLinkScan(t *testing.T) {
+	for _, linked := range []bool{false, true} {
+		name := "an unclaimed output still publishes"
+		if linked {
+			name = "a link made after the scan is caught"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newRegroupFixture(t)
+			album, other := f.album("Album"), f.album("Other")
+			song := f.track(album, "Song", nil)
+			f.track(other, "Encore", nil)
+			song.Set("availability", AvailabilityStream)
+			f.save(song)
+			out := filepath.Join(f.root, "Channel", "Album", "01 - Song.m4a")
+			link := filepath.Join(f.root, "Channel", "Other", "01 - Encore.m4a")
+			if err := os.Remove(out); err != nil {
+				t.Fatal(err)
+			}
+			stubDownloads(t)
+			scans := 0
+			was := scanDanglingLinks
+			t.Cleanup(func() { scanDanglingLinks = was })
+			scanDanglingLinks = func(roots []string) *danglingScan {
+				scan := was(roots)
+				if scans++; scans == 1 {
+					// What an edit that relinks does: it creates the link, then counts as a folder move.
+					if linked {
+						if err := os.Remove(link); err != nil {
+							t.Error(err)
+						}
+						if err := os.Symlink(out, link); err != nil {
+							t.Skipf("no symlinks here: %v", err)
+						}
+					}
+					folderMoves.Add(1)
+				}
+				return scan
+			}
+
+			task := runDownload(t, f, album)
+			if scans != 2 {
+				t.Fatalf("%d link scans, want the stale one redone once", scans)
+			}
+			if !linked {
+				if task.Status != tasks.Completed || !exists(out) {
+					t.Fatalf("task = %+v, exists = %v, want the unclaimed output published", task, exists(out))
+				}
+				return
+			}
+			if task.Status != tasks.Failed || !strings.Contains(task.Error, errAmbiguousDownloadedFile.Error()) {
+				t.Fatalf("task = %+v, want the publication refused as ambiguous", task)
+			}
+			if exists(out) {
+				t.Fatal("the output was installed although a link made after the scan would start playing it")
+			}
+		})
+	}
+}
+
+func TestDownloadAlbumGivesUpWhenTheLayoutKeepsChangingUnderTheLinkScan(t *testing.T) {
+	f := newRegroupFixture(t)
+	album := f.album("Album")
+	song := f.track(album, "Song", nil)
+	song.Set("availability", AvailabilityStream)
+	f.save(song)
+	out := filepath.Join(f.root, "Channel", "Album", "01 - Song.m4a")
+	if err := os.Remove(out); err != nil {
+		t.Fatal(err)
+	}
+	stubDownloads(t)
+	scans := 0
+	was := scanDanglingLinks
+	t.Cleanup(func() { scanDanglingLinks = was })
+	scanDanglingLinks = func(roots []string) *danglingScan {
+		scans++
+		scan := was(roots)
+		folderMoves.Add(1)
+		return scan
+	}
+
+	task := runDownload(t, f, album)
+	if scans != maxPublishAttempts {
+		t.Fatalf("%d link scans, want %d", scans, maxPublishAttempts)
+	}
+	if task.Status != tasks.Failed || !strings.Contains(task.Error, "changed again and again") || exists(out) {
+		t.Fatalf("task = %+v, exists = %v, want the output refused rather than published unchecked", task, exists(out))
 	}
 }
 

@@ -129,6 +129,7 @@ var (
 	removeReplaced   = os.Remove
 	inspectOutput    = os.Lstat
 	checkRetained    = checkRetainedDownloads
+	walkRoots        = playbackFiles
 	createStaged     = os.CreateTemp
 	stagedFilesystem = sameStagedFilesystem
 	copyStaged       = copyStagedFile
@@ -285,14 +286,15 @@ type danglingLink struct {
 }
 
 // danglingScan is a walk of the playback roots made without editMu; a nil scan makes the check walk the roots itself.
+// layout is read before the walk: the app only creates links in edits that move folders, so an edit finishing after the walk changes it.
 type danglingScan struct {
-	roots []string
-	links []danglingLink
+	layout downloadFolderRevision
+	links  []danglingLink
 }
 
 var scanDanglingLinks = func(roots []string) *danglingScan {
-	scan := &danglingScan{roots: roots}
-	playbackFiles(roots, func(root, path string, entry os.DirEntry) {
+	scan := &danglingScan{}
+	walkRoots(roots, func(root, path string, entry os.DirEntry) {
 		if entry.Type()&fs.ModeSymlink == 0 {
 			return
 		}
@@ -328,6 +330,12 @@ func stillDangling(link danglingLink) bool {
 	return errors.Is(err, fs.ErrNotExist) && physicalPath(link.path) == link.target
 }
 
+func isArriving(path string) bool {
+	_, err := os.Lstat(path)
+
+	return errors.Is(err, fs.ErrNotExist)
+}
+
 // Replacing files needs only their own titles and file symlinks that reach them; folder aliases are already refused by the plan's key check.
 // A moved path that does not exist yet is an arriving output: a dangling link to it plays once it is installed, under the link's own title.
 // A batch of arriving outputs only needs the links the caller's scan found outside editMu; replaced files need the walk to find who plays through them.
@@ -338,7 +346,7 @@ func checkRetainedDownloads(app core.App, roots, moved []string, scan *danglingS
 	titles := map[string]bool{}
 	var arriving []string
 	for _, source := range moved {
-		if _, err := os.Lstat(source); errors.Is(err, fs.ErrNotExist) {
+		if isArriving(source) {
 			arriving = append(arriving, source)
 			continue
 		}
@@ -359,7 +367,7 @@ func checkRetainedDownloads(app core.App, roots, moved []string, scan *danglingS
 	if scan != nil && len(arriving) == len(moved) {
 		links = scan.links
 	} else {
-		playbackFiles(roots, func(root, path string, entry os.DirEntry) {
+		walkRoots(roots, func(root, path string, entry os.DirEntry) {
 			if entry.Type()&fs.ModeSymlink == 0 {
 				return
 			}
@@ -921,7 +929,7 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 			}
 		}
 
-		backupAttempts := map[string]int{}
+		backupAttempts, scanAttempts := map[string]int{}, map[string]int{}
 		for len(batch) > 0 {
 			limit, held := 0, int64(0)
 			for i, e := range batch {
@@ -944,8 +952,14 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 				}
 			}
 
-			// Walking the roots can stall on a mount, so it happens here; the locked check revalidates the links it found.
-			scan := scanDanglingLinks(localRoots(app))
+			// Walking the roots can stall on a mount, so it happens here, and only when an output may be new; the locked check revalidates the links it found.
+			var scan *danglingScan
+			if slices.ContainsFunc(batch, func(e *encodedPart) bool { return e.err == nil && isArriving(physicalPath(e.pub.out)) }) {
+				layout := playbackLayout(app)
+				if scan = scanDanglingLinks(localRoots(app)); scan != nil {
+					scan.layout = layout
+				}
+			}
 			again, stop := func() (again []*encodedPart, stop bool) {
 				editMu.Lock()
 				defer editMu.Unlock()
@@ -1035,8 +1049,17 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 					settled = append(settled, in)
 					retained = append(retained, retention{id: in.pub.track.Id, paths: overwritten})
 				}
-				if scan != nil && !slices.Equal(scan.roots, roots) {
-					scan = nil
+				// A new output is checked against links found outside editMu; an edit since that walk may have made more, so the walk is redone outside the lock.
+				if slices.ContainsFunc(retained, func(r retention) bool { return slices.ContainsFunc(r.paths, isArriving) }) && (scan == nil || scan.layout != playbackLayout(app)) {
+					for _, in := range settled {
+						if scanAttempts[in.pub.track.Id]++; scanAttempts[in.pub.track.Id] >= maxPublishAttempts {
+							in.discard()
+							skipTrack(in.pub.track, errors.New("the library changed again and again while downloading"))
+							continue
+						}
+						again = append(again, in.encoded)
+					}
+					return again, false
 				}
 				refused := refusedRetentionsFrom(app, roots, scan, retained)
 				for _, in := range settled {
