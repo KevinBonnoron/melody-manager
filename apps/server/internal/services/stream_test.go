@@ -9,10 +9,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/KevinBonnoron/melody-manager/api/internal/cache"
 	"github.com/KevinBonnoron/melody-manager/api/internal/ffmpeg"
 	"github.com/KevinBonnoron/melody-manager/api/internal/providers"
 	"github.com/pocketbase/pocketbase/core"
@@ -189,6 +191,277 @@ func TestMimeFor(t *testing.T) {
 	}
 }
 
+func TestTranscodeCacheUsesTheCapturedFileVersion(t *testing.T) {
+	audio, err := cache.New(t.TempDir(), 10, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := filepath.Join(t.TempDir(), "track.wav")
+	if err := os.WriteFile(input, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	wasSaveTranscode := saveTranscode
+	started := make(chan struct{})
+	release := make(chan struct{})
+	converted := make(chan string, 3)
+	var startOnce, releaseOnce sync.Once
+	releaseOld := func() { releaseOnce.Do(func() { close(release) }) }
+	const testWait = 2 * time.Second
+	var callers sync.WaitGroup
+	t.Cleanup(func() {
+		releaseOld()
+		done := make(chan struct{})
+		go func() {
+			callers.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(testWait):
+			t.Error("transcode callers did not exit")
+		}
+		saveTranscode = wasSaveTranscode
+	})
+	saveTranscode = func(ctx context.Context, src, _ string, out string) error {
+		data, err := os.ReadFile(src)
+		if err != nil {
+			return err
+		}
+		converted <- string(data)
+		if string(data) == "old" {
+			startOnce.Do(func() { close(started) })
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return os.WriteFile(out, data, 0o644)
+	}
+
+	type transcodeResult struct {
+		path string
+		err  error
+	}
+	first := make(chan transcodeResult, 1)
+	callers.Add(1)
+	go func() {
+		defer callers.Done()
+		path, _, err := transcodeFile(context.Background(), audio, "source", input, "mp3")
+		first <- transcodeResult{path: path, err: err}
+	}()
+	select {
+	case <-started:
+	case got := <-first:
+		t.Fatalf("the original transcode returned before starting: %q, %v", got.path, got.err)
+	case <-time.After(testWait):
+		t.Fatal("the original transcode did not start")
+	}
+
+	originalInfo, err := os.Stat(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := filepath.Join(filepath.Dir(input), "replacement.wav")
+	if err := os.WriteFile(replacement, []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(replacement, originalInfo.ModTime(), originalInfo.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, input); err != nil {
+		t.Fatal(err)
+	}
+	second := make(chan transcodeResult, 1)
+	callers.Add(1)
+	go func() {
+		defer callers.Done()
+		path, _, err := transcodeFile(context.Background(), audio, "source", input, "mp3")
+		second <- transcodeResult{path: path, err: err}
+	}()
+
+	var newer transcodeResult
+	select {
+	case newer = <-second:
+	case <-time.After(testWait):
+		releaseOld()
+		select {
+		case <-first:
+		case <-time.After(testWait):
+			t.Error("the original transcode did not exit")
+		}
+		select {
+		case <-second:
+		case <-time.After(testWait):
+			t.Error("the replacement transcode did not exit")
+		}
+		t.Fatal("the replacement transcode waited for work on the old file")
+	}
+	if newer.err != nil {
+		t.Fatal(newer.err)
+	}
+	if data, err := os.ReadFile(newer.path); err != nil || string(data) != "new" {
+		t.Fatalf("replacement transcode contains %q, %v", data, err)
+	}
+
+	releaseOld()
+	var original transcodeResult
+	select {
+	case original = <-first:
+	case <-time.After(testWait):
+		t.Fatal("the original transcode did not finish")
+	}
+	if original.err != nil {
+		t.Fatal(original.err)
+	}
+	if data, err := os.ReadFile(original.path); err != nil || string(data) != "old" {
+		t.Fatalf("original transcode contains %q, %v", data, err)
+	}
+
+	unchanged, _, err := transcodeFile(context.Background(), audio, "source", input, "mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unchanged != newer.path {
+		t.Fatalf("unchanged input produced %q, want cached %q", unchanged, newer.path)
+	}
+	if got := len(converted); got != 2 {
+		t.Fatalf("%d transcodes ran, want one for each file version", got)
+	}
+}
+
+func TestTrackPeaksUsesTheCapturedFileVersionForCacheAndSingleflight(t *testing.T) {
+	f := newRegroupFixture(t)
+	track := f.track(f.album("Album"), "Song", nil)
+	input := filepath.Join(f.root, "Channel", "Album", "01 - Song.m4a")
+	if err := os.WriteFile(input, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	wasExtractPeaks := extractPeaks
+	started := make(chan struct{})
+	release := make(chan struct{})
+	extracted := make(chan int, 3)
+	var startOnce, releaseOnce sync.Once
+	releaseOld := func() { releaseOnce.Do(func() { close(release) }) }
+	const testWait = 2 * time.Second
+	var callers sync.WaitGroup
+	t.Cleanup(func() {
+		releaseOld()
+		done := make(chan struct{})
+		go func() {
+			callers.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(testWait):
+			t.Error("peak callers did not exit")
+		}
+		extractPeaks = wasExtractPeaks
+	})
+	extractPeaks = func(ctx context.Context, path string, _ int) ([]float64, error) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		if len(data) != 1 {
+			return nil, fmt.Errorf("unexpected audio %q", data)
+		}
+		extracted <- int(data[0])
+		if data[0] == 'x' {
+			startOnce.Do(func() { close(started) })
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return []float64{float64(data[0])}, nil
+	}
+
+	type peaksResult struct {
+		peaks []float64
+		err   error
+	}
+	first := make(chan peaksResult, 1)
+	callers.Add(1)
+	go func() {
+		defer callers.Done()
+		peaks, err := TrackPeaks(context.Background(), f.app, providers.NewRegistry(), nil, track.Id, "")
+		first <- peaksResult{peaks: peaks, err: err}
+	}()
+	select {
+	case <-started:
+	case got := <-first:
+		t.Fatalf("peak extraction returned before starting: %v, %v", got.peaks, got.err)
+	case <-time.After(testWait):
+		t.Fatal("peak extraction for the original file did not start")
+	}
+
+	originalInfo, err := os.Stat(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := filepath.Join(filepath.Dir(input), "replacement.m4a")
+	if err := os.WriteFile(replacement, []byte("y"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(replacement, originalInfo.ModTime(), originalInfo.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, input); err != nil {
+		t.Fatal(err)
+	}
+	second := make(chan peaksResult, 1)
+	callers.Add(1)
+	go func() {
+		defer callers.Done()
+		peaks, err := TrackPeaks(context.Background(), f.app, providers.NewRegistry(), nil, track.Id, "")
+		second <- peaksResult{peaks: peaks, err: err}
+	}()
+
+	var newer peaksResult
+	select {
+	case newer = <-second:
+	case <-time.After(testWait):
+		releaseOld()
+		select {
+		case <-first:
+		case <-time.After(testWait):
+			t.Error("the original peak extraction did not exit")
+		}
+		select {
+		case <-second:
+		case <-time.After(testWait):
+			t.Error("the replacement peak extraction did not exit")
+		}
+		t.Fatal("replacement peaks waited for work on the old file")
+	}
+	if newer.err != nil || len(newer.peaks) != 1 || newer.peaks[0] != 'y' {
+		t.Fatalf("replacement peaks = %v, %v", newer.peaks, newer.err)
+	}
+
+	releaseOld()
+	select {
+	case original := <-first:
+		if original.err != nil || len(original.peaks) != 1 || original.peaks[0] != 'x' {
+			t.Fatalf("original peaks = %v, %v", original.peaks, original.err)
+		}
+	case <-time.After(testWait):
+		t.Fatal("the original peak extraction did not finish")
+	}
+
+	unchanged, err := TrackPeaks(context.Background(), f.app, providers.NewRegistry(), nil, track.Id, "")
+	if err != nil || len(unchanged) != 1 || unchanged[0] != 'y' {
+		t.Fatalf("unchanged peaks = %v, %v", unchanged, err)
+	}
+	if got := len(extracted); got != 2 {
+		t.Fatalf("%d peak extractions ran, want one for each file version", got)
+	}
+}
+
 // heldAddress is a resolver that hands out the address it holds and resolves a
 // new one only once it has been told to forget.
 type heldAddress struct {
@@ -352,7 +625,7 @@ func TestDownloadPrefixRetriesWhileProbeCapacityIsBusy(t *testing.T) {
 	wasProbeDuration := probeDuration
 	t.Cleanup(func() { probeDuration = wasProbeDuration })
 	calls := 0
-	secondProbe := make(chan struct{})
+	secondProbe := make(chan bool, 1)
 	releaseProbe := make(chan struct{})
 	probeDuration = func(ctx context.Context, _ string) (float64, error) {
 		calls++
@@ -360,7 +633,8 @@ func TestDownloadPrefixRetriesWhileProbeCapacityIsBusy(t *testing.T) {
 		case 1:
 			return 0, ffmpeg.ErrProbesBusy
 		case 2:
-			close(secondProbe)
+			_, hasDeadline := ctx.Deadline()
+			secondProbe <- hasDeadline
 			select {
 			case <-releaseProbe:
 				return 10, nil
@@ -372,7 +646,7 @@ func TestDownloadPrefixRetriesWhileProbeCapacityIsBusy(t *testing.T) {
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	type downloadResult struct {
 		path string
@@ -396,7 +670,13 @@ func TestDownloadPrefixRetriesWhileProbeCapacityIsBusy(t *testing.T) {
 		}
 	}
 	select {
-	case <-secondProbe:
+	case hasDeadline := <-secondProbe:
+		if hasDeadline {
+			close(releaseProbe)
+			cancel()
+			joinAfterCancel()
+			t.Fatal("the admitted probe inherited the admission wait's deadline")
+		}
 	case got := <-result:
 		if got.path != "" {
 			_ = os.Remove(got.path)

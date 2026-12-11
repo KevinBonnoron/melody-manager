@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 
 	"github.com/KevinBonnoron/melody-manager/api/internal/domain"
@@ -492,7 +493,7 @@ func TestANewFilesFoldersAreResolvedOutsideTheGateAndRecheckedAtAdmission(t *tes
 		release()
 		inGate := false
 		folders := &downloadFolders{
-			load: func() (map[string]bool, error) {
+			load: func([]string) (map[string]bool, error) {
 				if inGate {
 					t.Error("the download folders were read under the gate")
 				}
@@ -512,7 +513,7 @@ func TestANewFilesFoldersAreResolvedOutsideTheGateAndRecheckedAtAdmission(t *tes
 		f, file, folders, inGate := setup(t)
 		gate := func(write func() error) error {
 			folderMoves.Add(1)
-			folders.load = func() (map[string]bool, error) {
+			folders.load = func([]string) (map[string]bool, error) {
 				if *inGate {
 					t.Error("the download folders were read under the gate")
 				}
@@ -607,9 +608,9 @@ func TestDownloadFolderRevisionIncludesPlaybackLayoutMetadata(t *testing.T) {
 			folders := newDownloadFolders(f.app)
 			loads := 0
 			load := folders.load
-			folders.load = func() (map[string]bool, error) {
+			folders.load = func(roots []string) (map[string]bool, error) {
 				loads++
-				return load()
+				return load(roots)
 			}
 			if _, err := folders.refresh(); err != nil {
 				t.Fatal(err)
@@ -629,6 +630,90 @@ func TestDownloadFolderRevisionIncludesPlaybackLayoutMetadata(t *testing.T) {
 				t.Fatalf("loads = %d, %v; want the changed layout reloaded", loads, err)
 			}
 		})
+	}
+}
+
+func TestDownloadFolderRevisionIncludesConfiguredPlaybackRoots(t *testing.T) {
+	for _, test := range []struct {
+		name, provider, field string
+	}{
+		{name: "local playback root", provider: "local", field: "path"},
+		{name: "provider download path", provider: "youtube", field: "downloadPath"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newRegroupFixture(t)
+			folders := newDownloadFolders(f.app)
+			loads := 0
+			load := folders.load
+			folders.load = func(roots []string) (map[string]bool, error) {
+				loads++
+				return load(roots)
+			}
+			if _, err := folders.refresh(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := folders.refresh(); err != nil || loads != 1 {
+				t.Fatalf("loads = %d, %v; want an unchanged snapshot reused", loads, err)
+			}
+
+			cfg, err := f.app.FindFirstRecordByFilter("provider_config", "type = {:t}", dbx.Params{"t": test.provider})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.Set("config", map[string]any{test.field: t.TempDir()})
+			f.save(cfg)
+			if folders.current() {
+				t.Fatal("the configured root change left the old folder snapshot current")
+			}
+			if _, err := folders.refresh(); err != nil || loads != 2 {
+				t.Fatalf("loads = %d, %v; want the changed roots reloaded without playback tracks", loads, err)
+			}
+		})
+	}
+}
+
+func TestAConfiguredRootEditBeforeImportAdmissionRefreshesFoldersOutsideTheGate(t *testing.T) {
+	f := newRegroupFixture(t)
+	album := f.album("New")
+	f.downloadedBy(album, f.artist, 1, "Song")
+	newRoot := t.TempDir()
+	file := filepath.Join(newRoot, "Channel", "New", "01.flac")
+	writeFile(t, file)
+	_, releaseProbe := stallingProbe(t)
+	releaseProbe()
+	folders := newDownloadFolders(f.app)
+	inGate := false
+	load := folders.load
+	folders.load = func(roots []string) (map[string]bool, error) {
+		if inGate {
+			t.Error("the download folders were read under the gate")
+		}
+		return load(roots)
+	}
+	place := folders.place
+	folders.place = func(dir string) string {
+		if inGate {
+			t.Error("a folder was resolved on the filesystem under the gate")
+		}
+		return place(dir)
+	}
+	gate := func(write func() error) error {
+		cfg, err := f.app.FindFirstRecordByFilter("provider_config", "type = 'youtube'")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Set("config", map[string]any{"downloadPath": newRoot})
+		f.save(cfg)
+		inGate = true
+		defer func() { inGate = false }()
+		return write()
+	}
+
+	if albumID, err := importFile(t.Context(), f.app, file, gate, folders); err != nil || albumID != "" {
+		t.Fatalf("album %q, %v; want the new download folder left out of the local library", albumID, err)
+	}
+	if _, err := f.app.FindFirstRecordByData("tracks", "origin", "file://"+file); err == nil {
+		t.Fatal("a download was imported as a local track after its configured root changed")
 	}
 }
 
@@ -725,5 +810,35 @@ func TestAStalledBackfillInspectionDoesNotHoldUpAnUnrelatedEdit(t *testing.T) {
 				t.Fatalf("year = %d, want the unrelated edit's 2021", got)
 			}
 		})
+	}
+}
+
+func TestDownloadFolderLoadUsesTheRootsOfItsRevisionAcrossAConfigurationRoundTrip(t *testing.T) {
+	f := newRegroupFixture(t)
+	f.downloadedBy(f.album("Album"), f.artist, 1, "Song")
+	folders := newDownloadFolders(f.app)
+	config, err := f.app.FindFirstRecordByFilter("provider_config", "type = 'youtube'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := config.Get("config")
+	replacement := t.TempDir()
+	load := folders.load
+	folders.load = func(roots []string) (map[string]bool, error) {
+		config.Set("config", map[string]any{"downloadPath": replacement})
+		f.save(config)
+		dirs, err := load(roots)
+		config.Set("config", old)
+		f.save(config)
+		return dirs, err
+	}
+	if _, err := folders.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if !folders.current() || !folders.holds(filepath.Join(f.root, "Channel", "Album", "Song.m4a")) {
+		t.Fatal("a configuration round trip admitted folders from a different root")
+	}
+	if folders.holds(filepath.Join(replacement, "Channel", "Album", "Song.m4a")) {
+		t.Fatal("the snapshot contains the transient playback root")
 	}
 }

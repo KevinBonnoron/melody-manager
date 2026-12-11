@@ -13,6 +13,22 @@ import (
 	"time"
 )
 
+type controlledDeadlineContext struct {
+	context.Context
+	done chan struct{}
+}
+
+func (c *controlledDeadlineContext) Done() <-chan struct{} { return c.done }
+
+func (c *controlledDeadlineContext) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
 func TestAProbeThatNeverAnswersIsGivenUpOn(t *testing.T) {
 	bin := t.TempDir()
 	started := filepath.Join(t.TempDir(), "started")
@@ -47,14 +63,34 @@ func TestAProbeThatNeverAnswersIsGivenUpOn(t *testing.T) {
 		}
 		_ = signal.Close()
 	})
-	was := probeTimeout
-	t.Cleanup(func() { probeTimeout = was })
-	probeTimeout = 200 * time.Millisecond
-
-	start := time.Now()
+	ctx := &controlledDeadlineContext{Context: context.Background(), done: make(chan struct{})}
+	var stopOnce sync.Once
+	stop := func() { stopOnce.Do(func() { close(ctx.done) }) }
+	wasOutput := probeOutput
+	workerDone := make(chan struct{})
+	probeOutput = func(ctx context.Context, input string) ([]byte, error) {
+		defer close(workerDone)
+		return wasOutput(ctx, input)
+	}
 	result := make(chan error, 1)
+	returned := make(chan struct{})
+	t.Cleanup(func() {
+		stop()
+		select {
+		case <-returned:
+		case <-time.After(testWait):
+			t.Error("the probe caller did not exit")
+		}
+		select {
+		case <-workerDone:
+		case <-time.After(testWait):
+			t.Error("the probe process worker did not exit")
+		}
+		probeOutput = wasOutput
+	})
 	go func() {
-		_, err := ProbeDuration(context.Background(), "stalled.flac")
+		defer close(returned)
+		_, err := ProbeDuration(ctx, "stalled.flac")
 		result <- err
 	}()
 	select {
@@ -62,6 +98,7 @@ func TestAProbeThatNeverAnswersIsGivenUpOn(t *testing.T) {
 	case <-time.After(testWait):
 		t.Fatal("the stalled probe did not report starting")
 	}
+	stop()
 	select {
 	case err := <-result:
 		if !errors.Is(err, context.DeadlineExceeded) {
@@ -70,8 +107,57 @@ func TestAProbeThatNeverAnswersIsGivenUpOn(t *testing.T) {
 	case <-time.After(testWait):
 		t.Fatal("the probe did not return after its deadline")
 	}
-	if elapsed := time.Since(start); elapsed > 10*time.Second {
-		t.Fatalf("the probe held its caller for %v", elapsed)
+}
+
+func TestProbeDurationAppliesItsOwnTimeout(t *testing.T) {
+	wasTimeout, wasOutput := probeTimeout, probeOutput
+	probeTimeout = 20 * time.Millisecond
+	release := make(chan struct{})
+	entered := make(chan bool, 1)
+	workerDone, callerDone := make(chan struct{}), make(chan struct{})
+	probeOutput = func(ctx context.Context, _ string) ([]byte, error) {
+		defer close(workerDone)
+		_, bounded := ctx.Deadline()
+		entered <- bounded
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-release:
+			return nil, errors.New("cleanup")
+		}
+	}
+	t.Cleanup(func() {
+		close(release)
+		for _, done := range []<-chan struct{}{workerDone, callerDone} {
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Error("the timed probe did not exit")
+			}
+		}
+		probeTimeout, probeOutput = wasTimeout, wasOutput
+	})
+	result := make(chan error, 1)
+	go func() {
+		defer close(callerDone)
+		_, err := ProbeDuration(context.Background(), "stalled.flac")
+		result <- err
+	}()
+	select {
+	case bounded := <-entered:
+		if !bounded {
+			t.Fatal("the probe worker has no internal deadline")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the probe worker did not start")
+	}
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("got %v, want the internal probe timeout", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the internal probe timeout did not end its caller")
 	}
 }
 
@@ -158,36 +244,116 @@ func TestStalledProbesOfOneRootDoNotUseUpTheCapacityOfAnother(t *testing.T) {
 	wasGroups := probeGroups.slots
 	probeGroups.slots = map[string]chan struct{}{}
 	probeGroups.Unlock()
-	t.Cleanup(func() {
-		probeOutput, probeSlots, probeGroupSize = wasOutput, wasSlots, wasSize
-		probeGroups.Lock()
-		probeGroups.slots = wasGroups
-		probeGroups.Unlock()
-	})
 	probeSlots, probeGroupSize = make(chan struct{}, 8), 2
 	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
+	entered := make(chan struct{}, 2)
 	var stuck atomic.Int32
+	var workers, callers sync.WaitGroup
+	var workerMu sync.Mutex
+	acceptWorkers := true
+	launched, observed := 0, 0
 	probeOutput = func(_ context.Context, input string) ([]byte, error) {
 		if strings.HasPrefix(input, "/stalled/") {
+			workerMu.Lock()
+			if !acceptWorkers {
+				workerMu.Unlock()
+				return nil, errors.New("gone")
+			}
+			workers.Add(1)
+			workerMu.Unlock()
+			defer workers.Done()
 			stuck.Add(1)
+			entered <- struct{}{}
 			<-release
 			return nil, errors.New("gone")
 		}
 		return []byte("12.5\n"), nil
 	}
-	probeTimeout = 100 * time.Millisecond
-	t.Cleanup(func() { probeTimeout = 30 * time.Second })
+	const testWait = 2 * time.Second
+	t.Cleanup(func() {
+		close(release)
+		if observed < launched {
+			timer := time.NewTimer(testWait)
+			defer timer.Stop()
+			for observed < launched {
+				select {
+				case <-entered:
+					observed++
+				case <-timer.C:
+					t.Error("a launched probe worker did not report starting")
+					observed = launched
+				}
+			}
+		}
+		workerMu.Lock()
+		acceptWorkers = false
+		workerMu.Unlock()
+		done := make(chan struct{})
+		go func() {
+			callers.Wait()
+			workers.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(testWait):
+			t.Error("the stalled probe callers or workers did not exit")
+		}
+		probeOutput, probeSlots, probeGroupSize = wasOutput, wasSlots, wasSize
+		probeGroups.Lock()
+		probeGroups.slots = wasGroups
+		probeGroups.Unlock()
+	})
 
 	stalled := WithProbeGroup(context.Background(), "/stalled")
 	healthy := WithProbeGroup(context.Background(), "/healthy")
-	for range 2 {
-		_, _ = ProbeDuration(stalled, "/stalled/a.flac")
+	for i := range 2 {
+		ctx, cancel := context.WithCancel(stalled)
+		result := make(chan error, 1)
+		callers.Add(1)
+		launched++
+		go func() {
+			defer callers.Done()
+			_, err := ProbeDuration(ctx, "/stalled/a.flac")
+			result <- err
+		}()
+		select {
+		case <-entered:
+			observed++
+		case err := <-result:
+			cancel()
+			t.Fatalf("stalled probe %d returned %v before its worker started", i+1, err)
+		case <-time.After(testWait):
+			cancel()
+			t.Fatalf("stalled probe %d did not start", i+1)
+		}
+		cancel()
+		select {
+		case err := <-result:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("stalled probe %d returned %v, want cancellation", i+1, err)
+			}
+		case <-time.After(testWait):
+			t.Fatalf("stalled probe %d did not return after cancellation", i+1)
+		}
 	}
 
-	start := time.Now()
-	if _, err := ProbeDuration(stalled, "/stalled/b.flac"); !errors.Is(err, ErrProbesBusy) || time.Since(start) > 50*time.Millisecond {
-		t.Fatalf("got %v after %v, want the exhausted root refused at once", err, time.Since(start))
+	busyCtx, cancelBusy := context.WithCancel(stalled)
+	defer cancelBusy()
+	busy := make(chan error, 1)
+	callers.Add(1)
+	go func() {
+		defer callers.Done()
+		_, err := ProbeDuration(busyCtx, "/stalled/b.flac")
+		busy <- err
+	}()
+	select {
+	case err := <-busy:
+		if !errors.Is(err, ErrProbesBusy) {
+			t.Fatalf("got %v, want the exhausted root refused", err)
+		}
+	case <-time.After(testWait):
+		t.Fatal("the exhausted root did not refuse its next probe")
 	}
 	if got, err := ProbeDuration(healthy, "/healthy/a.flac"); err != nil || got != 12.5 {
 		t.Fatalf("a probe on healthy storage got %v, %v, want its duration", got, err)

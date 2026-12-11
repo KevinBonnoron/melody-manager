@@ -302,7 +302,13 @@ func reconcileHeld(app core.App) {
 		var batch []due
 		deferred.Lock()
 		for path, gen := range deferred.paths {
-			if key := (lockKey{gen, path}); !deferred.checking[key] {
+			key := lockKey{gen, path}
+			if !current(gen) {
+				delete(deferred.paths, path)
+				delete(deferred.checking, key)
+				continue
+			}
+			if !deferred.checking[key] {
 				deferred.checking[key] = true
 				batch = append(batch, due{path, gen})
 			}

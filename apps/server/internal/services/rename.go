@@ -273,7 +273,7 @@ func walkPathWith(path string, inspect inspector, visit func(pathStep), requireD
 		for _, part := range pending {
 			names = append(names, part.name)
 		}
-		return filepath.Join(names...)
+		return strings.Join(names, string(filepath.Separator))
 	}
 	show := func(step pathStep) {
 		if visit != nil {

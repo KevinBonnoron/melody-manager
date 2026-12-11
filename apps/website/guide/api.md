@@ -57,6 +57,12 @@ The waveform, as normalised peaks, for drawing the position bar. Reached the sam
 way as the audio and by the same permission. Audio that cannot be decoded gives
 an empty list rather than an error: the waveform is decoration.
 
+Local conversions and waveforms are cached by the installed file's identity,
+size and modification time. Replacing a recording, including a chapter recut,
+does not reuse the previous audio's results. Unchanged files reuse their cached
+results while their version remains tracked; a server restart or version-cache
+eviction can require conversion again.
+
 ### `GET /api/albums/{id}/cover`
 
 The album artwork at a plain, stable path. Sonos is less tolerant than a browser
@@ -215,6 +221,10 @@ where an unnamed one is logged as `preview failed for a reason with no name`.
 Walk the local music directory again. Returns a task; watch it through
 `/api/tasks`. Files already known are skipped, and files that went missing are
 marked present again if the walk finds them.
+If the configured local root is changing and the watcher has not admitted it
+yet, the task fails with `local folder configuration is changing, try again`;
+retry once the watcher has switched roots. Download-folder configuration changes
+also invalidate a scan's folder snapshot before it imports another file.
 
 ### `POST /api/library/check`
 
@@ -224,6 +234,13 @@ Verify that what the library claims is still there.
 
 Per-album operations: fetch the audio for a remote album, verify it, re-read it
 from the source.
+
+Resync reports failed chapter extraction, refused title edits and failed recuts
+in the task's `skipped` count, counting each affected track once. Other videos
+continue after an extraction failure. The installed cut bounds stay unchanged
+until replacement audio is published, including when a known downloaded file is
+temporarily missing. A track that leaves the album before publication is skipped
+only when its installed cut still differs from the requested one.
 
 ### `GET /api/albums/{id}/artwork` · `GET /api/artists/{id}/artwork`
 

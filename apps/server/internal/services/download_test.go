@@ -1026,6 +1026,148 @@ func TestDownloadAlbumPreparesACrossFilesystemCopyWithoutTheEditLock(t *testing.
 	}
 }
 
+func TestDownloadAlbumCopiesAPredecessorBackupWithoutTheEditLock(t *testing.T) {
+	f := newRegroupFixture(t)
+	album := f.album("Album")
+	f.track(album, "Song", nil)
+	stubDownloads(t)
+	wasLink, wasCopy := linkAside, copyAside
+	t.Cleanup(func() { linkAside, copyAside = wasLink, wasCopy })
+	editDone := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-editDone:
+		case <-time.After(5 * time.Second):
+			t.Error("the metadata edit did not finish after publication returned")
+		}
+	})
+	linkAside = func(*os.Root, string, string) error { return syscall.EPERM }
+	copies := 0
+	copyAside = func(dir *os.Root, from, to string, mode os.FileMode) error {
+		copies++
+		if copies == 1 {
+			if err := wasCopy(dir, from, to, mode); err != nil {
+				return err
+			}
+			name := "Renamed"
+			edited := make(chan error, 1)
+			go func() {
+				defer close(editDone)
+				edited <- EditAlbums(f.app, []string{album.Id}, AlbumEdit{Name: &name})
+			}()
+			select {
+			case err := <-edited:
+				if err != nil {
+					t.Error(err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Error("an album edit waited for the predecessor backup copy")
+			}
+			return nil
+		}
+		return wasCopy(dir, from, to, mode)
+	}
+
+	if task := runDownload(t, f, album); task.Status != tasks.Completed || task.Error != "" {
+		t.Fatalf("task = %+v, want the edited track published", task)
+	}
+	if copies < 2 {
+		t.Fatalf("%d backup copies, want the edited predecessor prepared again", copies)
+	}
+	dir := filepath.Join(f.root, "Channel", "Renamed")
+	if names := entryNames(t, dir); !slices.Equal(names, []string{"01 - Song.m4a"}) {
+		t.Fatalf("the renamed album folder holds %v, want only the new download", names)
+	}
+}
+
+func TestDownloadAlbumRevalidatesAPredecessorAfterCopyingItsBackup(t *testing.T) {
+	f := newRegroupFixture(t)
+	album := f.album("Album")
+	f.track(album, "Song", nil)
+	stubDownloads(t)
+	wasLink, wasCopy := linkAside, copyAside
+	t.Cleanup(func() { linkAside, copyAside = wasLink, wasCopy })
+	linkAside = func(*os.Root, string, string) error { return syscall.EPERM }
+	copies := 0
+	copyAside = func(dir *os.Root, from, to string, mode os.FileMode) error {
+		copies++
+		if copies == 1 {
+			if err := dir.WriteFile(from, []byte("changed"), 0o644); err != nil {
+				t.Error(err)
+			}
+		}
+		return wasCopy(dir, from, to, mode)
+	}
+	f.app.OnRecordUpdate("tracks").BindFunc(func(e *core.RecordEvent) error {
+		return errors.New("database unavailable")
+	})
+
+	out := filepath.Join(f.root, "Channel", "Album", "01 - Song.m4a")
+	if task := runDownload(t, f, album); task.Status != tasks.Failed || !strings.Contains(task.Error, "record the download") {
+		t.Fatalf("task = %+v, want the failed save reported", task)
+	}
+	if copies != 2 {
+		t.Fatalf("%d backup copies, want the changed predecessor backed up again", copies)
+	}
+	if data, err := os.ReadFile(out); err != nil || string(data) != "changed" {
+		t.Fatalf("the restored output holds %q (%v), want the changed predecessor", data, err)
+	}
+	if names := entryNames(t, filepath.Dir(out)); !slices.Equal(names, []string{"01 - Song.m4a"}) {
+		t.Fatalf("the album folder holds %v, want no staged or backup files", names)
+	}
+}
+
+func TestPredecessorBackupsStayInTheirPinnedDirectoryAfterItsPathIsReplaced(t *testing.T) {
+	for _, fallback := range []bool{false, true} {
+		name := "hardlink"
+		if fallback {
+			name = "copy"
+		}
+		t.Run(name, func(t *testing.T) {
+			parent := t.TempDir()
+			original, moved := filepath.Join(parent, "Album"), filepath.Join(parent, "Moved")
+			path := filepath.Join(original, "Song.m4a")
+			mkdirs(t, original)
+			if err := os.WriteFile(path, []byte("original"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			dir, err := os.OpenRoot(original)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = dir.Close() })
+			if err := os.Rename(original, moved); err != nil {
+				t.Fatal(err)
+			}
+			mkdirs(t, original)
+			if err := os.WriteFile(path, []byte("replacement"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if fallback {
+				was := linkAside
+				t.Cleanup(func() { linkAside = was })
+				linkAside = func(*os.Root, string, string) error { return syscall.EPERM }
+			}
+			aside, err := setAside(dir, path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			backup := &predecessorBackup{aside: aside, dir: dir}
+			t.Cleanup(backup.discard)
+			if data, err := dir.ReadFile(filepath.Base(aside)); err != nil || string(data) != "original" {
+				t.Fatalf("backup = %q, %v; want the pinned predecessor", data, err)
+			}
+			if names := entryNames(t, original); !slices.Equal(names, []string{"Song.m4a"}) {
+				t.Fatalf("replacement directory contains %v, want its file only", names)
+			}
+			backup.discard()
+			if names := entryNames(t, moved); !slices.Equal(names, []string{"Song.m4a"}) {
+				t.Fatalf("moved directory contains %v after cleanup", names)
+			}
+		})
+	}
+}
+
 func TestDownloadAlbumRechecksRetainedPlayersAfterPreparingACopy(t *testing.T) {
 	f := newRegroupFixture(t)
 	album, other := f.album("Album"), f.album("Other")
@@ -1087,21 +1229,27 @@ func TestDownloadAlbumCleansAPreparedCopyWhenTheFinalRenameFails(t *testing.T) {
 	}
 }
 
-func TestAnExistingOutputThatIsNotTheTracksFileIsNeverReplaced(t *testing.T) {
+func TestDownloadAlbumLeavesAnOccupiedOutputUnchanged(t *testing.T) {
 	f := newRegroupFixture(t)
-	track := f.track(f.album("Album"), "Song", nil)
+	album := f.album("Album")
+	f.track(album, "Song", map[string]any{"trackNumber": 2})
+	stubDownloads(t)
 	dir := filepath.Join(f.root, "Channel", "Album")
-	if err := os.Remove(filepath.Join(dir, "01 - Song.m4a")); err != nil {
-		t.Fatal(err)
-	}
-	occupied := filepath.Join(dir, "Unrelated.m4a")
+	occupied := filepath.Join(dir, "02 - Song.m4a")
 	writeFile(t, occupied)
 
-	if _, err := replacedDownload(f.app, track, dir, occupied); !errors.Is(err, errAmbiguousDownloadedFile) {
-		t.Fatalf("got %v, want a refusal: the output is no file of the track", err)
+	task := runDownload(t, f, album)
+	if task.Status != tasks.Failed || !strings.Contains(task.Error, errAmbiguousDownloadedFile.Error()) {
+		t.Fatalf("task = %+v, want the occupied output refused", task)
 	}
-	if earlier, err := replacedDownload(f.app, track, dir, filepath.Join(dir, "01 - Song.m4a")); err != nil || earlier != "" {
-		t.Fatalf("got %q, %v; want nothing to replace when the output is free", earlier, err)
+	if data, err := os.ReadFile(occupied); err != nil || string(data) != "x" {
+		t.Fatalf("the occupied output holds %q (%v), want its original bytes", data, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "01 - Song.m4a")); err != nil || string(data) != "Song" {
+		t.Fatalf("the earlier download holds %q (%v), want it left alone", data, err)
+	}
+	if names := entryNames(t, dir); !slices.Equal(names, []string{"01 - Song.m4a", "02 - Song.m4a"}) {
+		t.Fatalf("the output folder holds %v, want no staged or backup files", names)
 	}
 }
 
@@ -1604,7 +1752,7 @@ func TestDownloadTracksResultSurvivesClearingTaskHistory(t *testing.T) {
 	task := svc.Create("download", "Album")
 	outcome := downloadTracks(t.Context(), f.app, svc, nil, task.ID, album.Id, recutFiles{track.Id: want})
 	svc.ClearCompleted()
-	if outcome.failed != 1 || outcome.err == nil || !strings.Contains(outcome.err.Error(), "cannot cut") {
+	if outcome.failed != 1 || !slices.Equal(outcome.failedIDs, []string{track.Id}) || outcome.err == nil || !strings.Contains(outcome.err.Error(), "cannot cut") {
 		t.Fatalf("outcome = %+v, want the failed recut reported without task history", outcome)
 	}
 	if len(svc.List()) != 0 {
@@ -1651,12 +1799,72 @@ func TestDownloadTracksCountsARecutDroppedByALookupFailure(t *testing.T) {
 	task := svc.Create("download", "Album")
 
 	outcome := downloadTracks(t.Context(), app, svc, nil, task.ID, album.Id, recutFiles{first.Id: one, second.Id: two})
-	if outcome.failed != 1 || outcome.err == nil || !strings.Contains(outcome.err.Error(), "album lookup failed") {
+	if outcome.failed != 1 || !slices.Equal(outcome.failedIDs, []string{first.Id}) || outcome.err == nil || !strings.Contains(outcome.err.Error(), "album lookup failed") {
 		t.Fatalf("outcome = %+v, want exactly one failed recut", outcome)
 	}
 	got, _ := svc.Get(task.ID)
 	if got.Skipped != 1 {
 		t.Fatalf("task = %+v, want the lookup failure counted once", got)
+	}
+}
+
+func TestDownloadTracksFailureIDsSeparateMovedPendingRecuts(t *testing.T) {
+	for _, moveSecond := range []bool{false, true} {
+		name := "all current recuts failed"
+		if moveSecond {
+			name = "a moved recut stays pending"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newRegroupFixture(t)
+			album, other := f.album("Album"), f.album("Other")
+			first := f.track(album, "One", map[string]any{"startTime": 0, "endTime": 100})
+			second := f.track(album, "Two", map[string]any{"startTime": 0, "endTime": 100})
+			second.Set("origin", first.GetString("origin"))
+			f.save(second)
+			one, err := os.Stat(filepath.Join(f.root, "Channel", "Album", "01 - One.m4a"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			two, err := os.Stat(filepath.Join(f.root, "Channel", "Album", "01 - Two.m4a"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wasDownload := downloadAudio
+			t.Cleanup(func() { downloadAudio = wasDownload })
+			downloadAudio = func(context.Context, string) (string, error) {
+				if moveSecond {
+					moved := f.reload(second)
+					moved.Set("album", other.Id)
+					f.save(moved)
+				}
+				return "", errors.New("source unavailable")
+			}
+			svc := tasks.New()
+			task := svc.Create("download", "Album")
+			pending := recutFiles{first.Id: one, second.Id: two}
+
+			outcome := downloadTracks(t.Context(), f.app, svc, nil, task.ID, album.Id, pending)
+			wantFailed := 2
+			if moveSecond {
+				wantFailed = 1
+			}
+			if outcome.failed != wantFailed || len(outcome.failedIDs) != wantFailed || outcome.err == nil {
+				t.Fatalf("outcome = %+v, want %d direct failures", outcome, wantFailed)
+			}
+			if !slices.Contains(outcome.failedIDs, first.Id) || (!moveSecond && !slices.Contains(outcome.failedIDs, second.Id)) {
+				t.Fatalf("failed IDs = %v, want every failed track still in the album", outcome.failedIDs)
+			}
+			if moveSecond {
+				if len(pending) != 1 || pending[second.Id] == nil {
+					t.Fatalf("pending recuts = %v, want only the moved track", pending)
+				}
+			} else if len(pending) != 0 {
+				t.Fatalf("pending recuts = %v, want all failures already reported", pending)
+			}
+			if got, _ := svc.Get(task.ID); got.Status != tasks.Failed {
+				t.Fatalf("task = %+v, want the source failure reported", got)
+			}
+		})
 	}
 }
 
@@ -1715,6 +1923,55 @@ func TestDownloadAlbumSeesALinkMadeAfterAnEarlierBatchWasInstalled(t *testing.T)
 	}
 }
 
+func TestDownloadAlbumFlushesAtTheStagedPartLimit(t *testing.T) {
+	f := newRegroupFixture(t)
+	album := f.album("Album")
+	titles := []string{"A", "B", "C", "D", "E"}
+	songsOfAlbum(f, album, titles, true)
+	stubDownloads(t)
+	wasBudget, wasParts := tempBytes, tempParts
+	tempBytes, tempParts = 1<<30, 2
+	t.Cleanup(func() { tempBytes, tempParts = wasBudget, wasParts })
+	encodes := 0
+	saveSegment = func(_ context.Context, _ string, _, _ float64, out string, _ ...ffmpeg.Tag) error {
+		encodes++
+		var previous []string
+		for _, name := range entryNames(t, f.root) {
+			if name != filepath.Base(out) && strings.HasPrefix(name, stagedPrefix) {
+				previous = append(previous, name)
+			}
+		}
+		if len(previous) > 1 {
+			t.Errorf("%d earlier staged parts remain during encode %d, want at most one", len(previous), encodes)
+		}
+		if encodes == 3 {
+			for _, title := range titles[:2] {
+				path := filepath.Join(f.root, "Channel", "Album", "01 - "+title+".m4a")
+				if data, err := os.ReadFile(path); err != nil || len(data) != 0 {
+					t.Errorf("%s holds %q (%v), want its flushed empty cut", title, data, err)
+				}
+			}
+		}
+		return os.WriteFile(out, nil, 0o644)
+	}
+
+	if task := runDownload(t, f, album); task.Status != tasks.Completed || task.Error != "" {
+		t.Fatalf("task = %+v, want all empty cuts published", task)
+	}
+	if encodes != len(titles) {
+		t.Fatalf("%d encodes, want %d", encodes, len(titles))
+	}
+	for _, title := range titles {
+		path := filepath.Join(f.root, "Channel", "Album", "01 - "+title+".m4a")
+		if data, err := os.ReadFile(path); err != nil || len(data) != 0 {
+			t.Fatalf("%s holds %q (%v), want its empty cut", title, data, err)
+		}
+	}
+	if names := entryNames(t, f.root); !slices.Equal(names, []string{"Channel"}) {
+		t.Fatalf("the download root holds %v, want no staged files", names)
+	}
+}
+
 func TestDownloadAlbumReleasesEachSourceAtTheSoftBudgetFlush(t *testing.T) {
 	f := newRegroupFixture(t)
 	album := f.album("Album")
@@ -1750,5 +2007,40 @@ func TestDownloadAlbumReleasesEachSourceAtTheSoftBudgetFlush(t *testing.T) {
 		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("source %s was left behind (%v)", path, err)
 		}
+	}
+}
+
+func TestDownloadAlbumBoundsTheSpaceHeldByPredecessorBackups(t *testing.T) {
+	f := newRegroupFixture(t)
+	album := f.album("Album")
+	for i, title := range []string{"One", "Two"} {
+		f.downloadedBy(album, f.artist, i+1, title)
+	}
+	stubDownloads(t)
+	wasLink, wasCopy, wasBytes := linkAside, copyAside, tempBytes
+	t.Cleanup(func() { linkAside, copyAside, tempBytes = wasLink, wasCopy, wasBytes })
+	tempBytes = 10
+	linkAside = func(*os.Root, string, string) error { return syscall.EPERM }
+	copies := 0
+	copyAside = func(dir *os.Root, from, to string, mode os.FileMode) error {
+		for _, name := range entryNames(t, dir.Name()) {
+			if strings.HasPrefix(name, stagedPrefix) {
+				t.Error("a predecessor backup was still held while another was copied")
+			}
+		}
+		copies++
+		return wasCopy(dir, from, to, mode)
+	}
+	albumDir := filepath.Join(f.root, "Channel", "Album")
+	for _, name := range entryNames(t, albumDir) {
+		if err := os.WriteFile(filepath.Join(albumDir, name), []byte(strings.Repeat("x", 20)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if task := runDownload(t, f, album); task.Status != tasks.Completed || task.Error != "" {
+		t.Fatalf("task = %+v, want both cuts installed without accumulating backups", task)
+	}
+	if copies != 2 {
+		t.Fatalf("copied %d predecessors, want both replaced", copies)
 	}
 }

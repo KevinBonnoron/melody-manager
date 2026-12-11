@@ -1156,3 +1156,244 @@ func TestHeaviestPairsSolvesPositiveComponentsWithoutIsolatedRowsOrColumns(t *te
 		t.Fatalf("zero-overlap pairs = %v, want none", pairs)
 	}
 }
+
+type orderedResyncApp struct{ core.App }
+
+func (a orderedResyncApp) FindRecordsByFilter(collection any, filter, sort string, limit, offset int, params ...dbx.Params) ([]*core.Record, error) {
+	if collection == "tracks" && sort == "" {
+		sort = "title"
+	}
+	return a.App.FindRecordsByFilter(collection, filter, sort, limit, offset, params...)
+}
+
+func TestResyncCountsCurrentTracksWhenExtractionFails(t *testing.T) {
+	f := newRegroupFixture(t)
+	album, elsewhere := f.album("Chapters"), f.album("Elsewhere")
+	failed := f.track(album, "Broken", map[string]any{"startTime": 0, "endTime": 100})
+	moved := f.track(album, "Moved", map[string]any{"startTime": 100, "endTime": 200})
+	moved.Set("origin", failed.GetString("origin"))
+	f.save(moved)
+	nonchapter := f.track(album, "Nonchapter", nil)
+	nonchapter.Set("origin", failed.GetString("origin"))
+	f.save(nonchapter)
+	empty := f.track(album, "Empty", map[string]any{"startTime": 0, "endTime": 100})
+	good := f.track(album, "Good", map[string]any{"startTime": 0, "endTime": 100})
+
+	wasExtract := extractTrackInfo
+	t.Cleanup(func() { extractTrackInfo = wasExtract })
+	extractTrackInfo = func(_ context.Context, origin, _ string) (*ytdlp.TrackInfo, error) {
+		switch origin {
+		case failed.GetString("origin"):
+			moved.Set("album", elsewhere.Id)
+			f.save(moved)
+			return nil, errors.New("chapter extraction failed")
+		case empty.GetString("origin"):
+			return &ytdlp.TrackInfo{}, nil
+		case good.GetString("origin"):
+			return &ytdlp.TrackInfo{Chapters: []ytdlp.Chapter{{Title: "Good", StartTime: 0, EndTime: 90}}}, nil
+		default:
+			t.Fatalf("unexpected origin %q", origin)
+			return nil, nil
+		}
+	}
+	svc := tasks.New()
+	task := svc.Create("resync", "Chapters")
+	ResyncAlbum(t.Context(), orderedResyncApp{f.app}, svc, nil, task.ID, album.Id)
+
+	got, _ := svc.Get(task.ID)
+	if got.Status != tasks.Completed || got.Skipped != 1 || !strings.Contains(got.Error, "chapter extraction failed") {
+		t.Fatalf("task = %+v, want only the failed origin's current chapter-bearing member counted", got)
+	}
+	if meta := metadataOf(f, good); meta["endTime"] != float64(90) {
+		t.Fatalf("the later video was not processed: metadata %v", meta)
+	}
+	for track, want := range map[*core.Record]float64{failed: 100, moved: 200, empty: 100} {
+		if meta := metadataOf(f, track); meta["endTime"] != want {
+			t.Fatalf("%s changed despite having no extracted chapters: %v", track.GetString("title"), meta)
+		}
+	}
+}
+
+func TestResyncMissingLegacyDownloadRetainsInstalledCut(t *testing.T) {
+	f := newRegroupFixture(t)
+	album := f.album("Chapters")
+	track := f.track(album, "Song", map[string]any{"startTime": 0, "endTime": 100})
+	path := filepath.Join(f.root, "Channel", "Chapters", "01 - Song.m4a")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
+	chapter := ytdlp.Chapter{Title: "Song", StartTime: 0, EndTime: 90}
+	task := resyncWith(t, f, album, chapter)
+	meta := metadataOf(f, track)
+	if task.Skipped != 0 || meta["endTime"] != float64(90) || meta["cutStart"] != float64(0) || meta["cutEnd"] != float64(100) {
+		t.Fatalf("task = %+v, metadata = %v, want the new bounds with the missing file's installed cut retained", task, meta)
+	}
+	if err := os.WriteFile(path, []byte("Song"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	task = resyncWith(t, f, album, chapter)
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "cut 0-90" || task.Skipped != 0 {
+		t.Fatalf("task = %+v, restored file holds %q (%v), want the retained cut retried", task, data, err)
+	}
+}
+
+func TestResyncMetadataOnlyTrackDoesNotInventInstalledCut(t *testing.T) {
+	f := newRegroupFixture(t)
+	album := f.album("Chapters")
+	track := f.track(album, "Song", map[string]any{"startTime": 0, "endTime": 100})
+	track.Set("availability", AvailabilityStream)
+	f.save(track)
+	if err := os.Remove(filepath.Join(f.root, "Channel", "Chapters", "01 - Song.m4a")); err != nil {
+		t.Fatal(err)
+	}
+
+	task := resyncWith(t, f, album, ytdlp.Chapter{Title: "Song", StartTime: 0, EndTime: 90})
+	meta := metadataOf(f, track)
+	_, hasStart := meta["cutStart"]
+	_, hasEnd := meta["cutEnd"]
+	if task.Skipped != 0 || meta["endTime"] != float64(90) || hasStart || hasEnd {
+		t.Fatalf("task = %+v, metadata = %v, want new bounds without a fictitious installed cut", task, meta)
+	}
+}
+
+func TestResyncDoesNotDoubleCountRefusedTitleAndFailedRecut(t *testing.T) {
+	f := newRegroupFixture(t)
+	album := f.album("Chapters")
+	first := f.track(album, "One", map[string]any{"startTime": 0, "endTime": 100})
+	second := f.track(album, "Two", map[string]any{"startTime": 100, "endTime": 200})
+	second.Set("origin", first.GetString("origin"))
+	f.save(second)
+	saveSegment = func(context.Context, string, float64, float64, string, ...ffmpeg.Tag) error {
+		return errors.New("ffmpeg is away")
+	}
+
+	task := resyncWith(t, f, album,
+		ytdlp.Chapter{Title: "Same", StartTime: 0, EndTime: 90},
+		ytdlp.Chapter{Title: "Same", StartTime: 100, EndTime: 190},
+	)
+	if task.Skipped != 2 || !strings.Contains(task.Error, "kept its title") {
+		t.Fatalf("task = %+v, want two tracks skipped with the title refusal counted before, not in addition to, its recut failure", task)
+	}
+	if f.reload(first).GetString("title") != "Same" || f.reload(second).GetString("title") != "Two" {
+		t.Fatalf("titles are %q and %q, want the first rename and the refused second title", f.reload(first).GetString("title"), f.reload(second).GetString("title"))
+	}
+}
+
+func TestResyncNumberFallbackIgnoresTitleMatchedRows(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		number any
+	}{
+		{name: "missing number", number: nil},
+		{name: "duplicate number", number: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newRegroupFixture(t)
+			album := f.album("Chapters")
+			metadata := map[string]any{}
+			if test.number != nil {
+				metadata["trackNumber"] = test.number
+			}
+			named := f.track(album, "One", metadata)
+			rest := f.track(album, "Custom", map[string]any{"trackNumber": 1})
+			rest.Set("origin", named.GetString("origin"))
+			f.save(rest)
+
+			task := resyncWith(t, f, album,
+				ytdlp.Chapter{Title: "One", StartTime: 0, EndTime: 100},
+				ytdlp.Chapter{Title: "Two", StartTime: 100, EndTime: 200},
+			)
+			if task.Skipped != 0 || task.Error != "" {
+				t.Fatalf("task = %+v, want the title match excluded from number validation", task)
+			}
+			if got := f.reload(named).GetString("title"); got != "One" || metadataOf(f, named)["startTime"] != float64(0) {
+				t.Fatalf("the title-matched track became %q with %v", got, metadataOf(f, named))
+			}
+			if got := f.reload(rest).GetString("title"); got != "Two" || metadataOf(f, rest)["startTime"] != float64(100) {
+				t.Fatalf("the numbered track became %q with %v, want Two", got, metadataOf(f, rest))
+			}
+		})
+	}
+}
+
+func TestResyncPendingRecutChecksInstalledCut(t *testing.T) {
+	for _, returned := range []bool{false, true} {
+		name := "away"
+		if returned {
+			name = "returned"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newRegroupFixture(t)
+			album, elsewhere := f.album("Chapters"), f.album("Elsewhere")
+			track := f.track(album, "Song", map[string]any{"startTime": 0, "endTime": 100})
+			path := filepath.Join(f.root, "Channel", "Chapters", "01 - Song.m4a")
+			encoded := false
+			var app core.App = f.app
+			proxy := &returningRecutApp{App: f.app, trackID: track.Id, albumID: album.Id, elsewhereID: elsewhere.Id, encoded: &encoded}
+			if returned {
+				app = proxy
+			}
+			saveSegment = func(_ context.Context, _ string, start, end float64, out string, _ ...ffmpeg.Tag) error {
+				current := f.reload(track)
+				var meta domain.TrackMetadata
+				_ = current.UnmarshalJSONField("metadata", &meta)
+				meta.CutStart, meta.CutEnd = &start, &end
+				current.Set("metadata", meta)
+				current.Set("album", elsewhere.Id)
+				f.save(current)
+				if err := os.WriteFile(path, []byte("installed elsewhere"), 0o644); err != nil {
+					return err
+				}
+				encoded = true
+				return os.WriteFile(out, []byte("staged"), 0o644)
+			}
+			wasExtract := extractTrackInfo
+			t.Cleanup(func() { extractTrackInfo = wasExtract })
+			extractTrackInfo = func(context.Context, string, string) (*ytdlp.TrackInfo, error) {
+				return &ytdlp.TrackInfo{Chapters: []ytdlp.Chapter{{Title: "Song", StartTime: 0, EndTime: 90}}}, nil
+			}
+			svc := tasks.New()
+			task := svc.Create("resync", "Chapters")
+			ResyncAlbum(t.Context(), app, svc, nil, task.ID, album.Id)
+
+			got, _ := svc.Get(task.ID)
+			if got.Skipped != 0 || got.Error != "" || returned && !proxy.returned {
+				t.Fatalf("task = %+v, returned = %v, want a pending recut whose installed cut already matches left unreported", got, proxy.returned)
+			}
+			if data, err := os.ReadFile(path); err != nil || string(data) != "installed elsewhere" {
+				t.Fatalf("the installed file holds %q (%v), want it left alone", data, err)
+			}
+		})
+	}
+}
+
+func TestResyncAlternateCheckKeepsUnaffectedComponentAssignment(t *testing.T) {
+	f := newRegroupFixture(t)
+	album := f.album("Chapters")
+	middle := f.track(album, "Middle", map[string]any{"startTime": 50, "endTime": 150})
+	wide := f.track(album, "Wide", map[string]any{"startTime": 200, "endTime": 360})
+	narrow := f.track(album, "Narrow", map[string]any{"startTime": 220, "endTime": 260})
+	for _, track := range []*core.Record{wide, narrow} {
+		track.Set("origin", middle.GetString("origin"))
+		f.save(track)
+	}
+
+	matches, ambiguous, unmatched := matchChapters([]*core.Record{wide, middle, narrow}, []ytdlp.Chapter{
+		{Title: "A", StartTime: 0, EndTime: 100},
+		{Title: "B", StartTime: 100, EndTime: 200},
+		{Title: "C", StartTime: 200, EndTime: 300},
+		{Title: "D", StartTime: 300, EndTime: 400},
+	})
+	if len(ambiguous) != 1 || ambiguous[0].Id != middle.Id || len(unmatched) != 0 {
+		t.Fatalf("ambiguous = %v, unmatched = %v, want only the disconnected middle track undecided", ambiguous, unmatched)
+	}
+	got := map[string]int{}
+	for _, match := range matches {
+		got[match.track.Id] = match.chapter
+	}
+	if len(matches) != 2 || got[wide.Id] != 3 || got[narrow.Id] != 2 {
+		t.Fatalf("matches = %+v, want the unaffected component's optimum kept", matches)
+	}
+}
