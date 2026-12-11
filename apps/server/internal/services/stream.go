@@ -240,28 +240,102 @@ func TrackPeaks(ctx context.Context, app core.App, reg *providers.Registry, audi
 	return nil, errInputChanged
 }
 
-// A stalled mount must not hold a request that the cache could answer, so the lookup is given up on when it does not finish in time.
-func localPeaksKey(ctx context.Context, app core.App, track *core.Record, trackID, sourceURL string, meta domain.TrackMetadata) (string, string, error) {
-	type resolved struct {
-		input, key string
-		err        error
-	}
-	done := make(chan resolved, 1)
-	go func() {
-		input := localFile(app, track, localRoots(app))
-		key, err := peaksKey(trackID, sourceURL, input, meta)
-		done <- resolved{input: input, key: key, err: err}
-	}()
+type localCheck struct {
+	input, key string
+	err        error
+}
+
+type localFlight struct {
+	done chan struct{}
+	localCheck
+}
+
+const peaksValidationLimit = 8
+
+var peaksValidationSlots = make(chan struct{}, peaksValidationLimit)
+
+var peaksLookups = struct {
+	sync.Mutex
+	flights map[string]*localFlight
+}{flights: map[string]*localFlight{}}
+
+var resolveLocalAudio = func(app core.App, track *core.Record) string {
+	return localFile(app, track, localRoots(app))
+}
+
+var peaksKeyOf = peaksKey
+
+// A stalled mount must not hold a request that the cache could answer, so each caller gives up on
+// the check at its own deadline. The check itself keeps running on a bounded set of slots, and
+// callers sharing a non-empty shareKey wait on one check instead of starting their own.
+func validateLocal(ctx context.Context, shareKey string, run func() localCheck) localCheck {
 	timer := time.NewTimer(localValidationTimeout)
 	defer timer.Stop()
-	select {
-	case r := <-done:
-		return r.input, r.key, r.err
-	case <-timer.C:
-		return "", "", errLocalUnavailable
-	case <-ctx.Done():
-		return "", "", ctx.Err()
+
+	peaksLookups.Lock()
+	flight := peaksLookups.flights[shareKey]
+	peaksLookups.Unlock()
+	if shareKey == "" || flight == nil {
+		slots := peaksValidationSlots
+		select {
+		case slots <- struct{}{}:
+		case <-timer.C:
+			return localCheck{err: errLocalUnavailable}
+		case <-ctx.Done():
+			return localCheck{err: ctx.Err()}
+		}
+		peaksLookups.Lock()
+		if shareKey != "" {
+			flight = peaksLookups.flights[shareKey]
+		}
+		if flight != nil {
+			peaksLookups.Unlock()
+			<-slots
+		} else {
+			flight = &localFlight{done: make(chan struct{})}
+			if shareKey != "" {
+				peaksLookups.flights[shareKey] = flight
+			}
+			peaksLookups.Unlock()
+			go func() {
+				flight.localCheck = run()
+				peaksLookups.Lock()
+				if shareKey != "" && peaksLookups.flights[shareKey] == flight {
+					delete(peaksLookups.flights, shareKey)
+				}
+				peaksLookups.Unlock()
+				close(flight.done)
+				<-slots
+			}()
+		}
 	}
+
+	select {
+	case <-flight.done:
+		return flight.localCheck
+	case <-timer.C:
+		return localCheck{err: errLocalUnavailable}
+	case <-ctx.Done():
+		return localCheck{err: ctx.Err()}
+	}
+}
+
+func peaksLookupKey(track *core.Record, meta domain.TrackMetadata) string {
+	key := fmt.Sprintf("%q", []string{track.Id, track.GetString("origin"), track.GetString("album"), track.GetString("title"), strings.Join(track.GetStringSlice("artists"), ",")})
+	if meta.StartTime != nil && meta.EndTime != nil {
+		key += fmt.Sprintf("#%g-%g", *meta.StartTime, *meta.EndTime)
+	}
+	return key
+}
+
+func localPeaksKey(ctx context.Context, app core.App, track *core.Record, trackID, sourceURL string, meta domain.TrackMetadata) (string, string, error) {
+	resolve, keyOf := resolveLocalAudio, peaksKeyOf
+	r := validateLocal(ctx, peaksLookupKey(track, meta), func() localCheck {
+		input := resolve(app, track)
+		key, err := keyOf(trackID, sourceURL, input, meta)
+		return localCheck{input: input, key: key, err: err}
+	})
+	return r.input, r.key, r.err
 }
 
 // trackPeaks reports errInputChanged when the local file was replaced while it was decoded, since
@@ -342,11 +416,18 @@ func trackPeaks(ctx context.Context, app core.App, reg *providers.Registry, audi
 		return nil, err
 	}
 	if localInput != "" {
-		current, err := peaksKey(trackID, sourceURL, localInput, meta)
-		if err != nil {
-			return nil, err
+		keyOf := peaksKeyOf
+		check := validateLocal(ctx, "", func() localCheck {
+			key, err := keyOf(trackID, sourceURL, localInput, meta)
+			return localCheck{key: key, err: err}
+		})
+		if errors.Is(check.err, errLocalUnavailable) {
+			return []float64{}, nil
 		}
-		if current != key {
+		if check.err != nil {
+			return nil, check.err
+		}
+		if check.key != key {
 			return nil, errInputChanged
 		}
 	}
