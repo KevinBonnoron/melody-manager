@@ -579,7 +579,7 @@ export function SearchExperience({ variant = 'page', initialQuery = '', onNaviga
                       </div>
                     </div>
                     {showExternalProvider && <ProviderChip provider={result.provider} iconOnly />}
-                    {canPreview && (
+                    {canPreview ? (
                       <button
                         type="button"
                         aria-expanded={isPreviewOpen}
@@ -591,6 +591,8 @@ export function SearchExperience({ variant = 'page', initialQuery = '', onNaviga
                       >
                         <ListMusic className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
+                    ) : (
+                      <span className="h-8 w-8 shrink-0" aria-hidden="true" />
                     )}
                     <a
                       href={result.origin}
