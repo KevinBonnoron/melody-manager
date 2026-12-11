@@ -14,6 +14,7 @@ import { DisconnectSourceDialog } from '@/components/providers/disconnect-source
 import { ProviderConfigDialog } from '@/components/providers/provider-config-dialog';
 import { ProviderConnectDialog } from '@/components/providers/provider-connect-dialog';
 import { getProviderInfoFromManifests, type ProviderIcon } from '@/components/providers/provider-info';
+import { ProviderMark } from '@/components/providers/provider-mark';
 import { RemoveProviderConfigDialog } from '@/components/providers/remove-provider-config-dialog';
 import { Button } from '@/components/ui/button';
 import { useAuthUser } from '@/hooks/use-auth-user';
@@ -81,14 +82,9 @@ export function SourcesPage() {
         <SummaryStat value={tracks.length} label={t('ProvidersPage.aggregatedTracks')} />
         <div className="ml-auto flex flex-wrap items-center gap-2">
           {isAdmin && <FetchMissingArtworkButton />}
-          {activeProviders.map((p) => {
-            const Icon = providerInfo[p.type]?.icon ?? Music2;
-            return (
-              <div key={p.id} className="grid h-8 w-8 place-items-center rounded-[10px] text-white shadow-[0_1px_3px_rgba(0,0,0,0.3)]" style={{ backgroundColor: getSourceColor(p.type) }} title={providerInfo[p.type]?.title ?? p.type}>
-                <Icon className="h-4 w-4" />
-              </div>
-            );
-          })}
+          {activeProviders.map((p) => (
+            <ProviderMark key={p.id} provider={p.type} size="md" icon={providerInfo[p.type]?.icon ?? Music2} label={providerInfo[p.type]?.title ?? p.type} />
+          ))}
         </div>
       </div>
 
@@ -194,9 +190,7 @@ function ConnectedCard({
     <div className="relative flex flex-col gap-3.5 rounded-xl border bg-card px-[18px] pt-[18px] pb-4 transition-colors hover:border-[var(--plat)]" style={{ '--plat': color } as React.CSSProperties}>
       <div className="flex flex-col gap-1.5">
         <Link to="/sources/$type" params={{ type: provider.type }} className="flex min-w-0 items-center gap-3 after:absolute after:inset-0 after:content-['']">
-          <div className="grid h-[38px] w-[38px] shrink-0 place-items-center rounded-[10px] text-white shadow-[inset_0_0_0_1px_rgba(0,0,0,0.3),0_1px_2px_rgba(0,0,0,0.3)]" style={{ backgroundColor: color }}>
-            <Icon className="h-[18px] w-[18px]" />
-          </div>
+          <ProviderMark provider={provider.type} size="lg" icon={Icon} />
           <div className="min-w-0 truncate text-[15px] font-semibold">{title}</div>
         </Link>
         <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -254,9 +248,7 @@ function AvailableCard({ provider, title, subtitle, icon: Icon, serverConfig, co
   return (
     <div className="group flex items-center gap-2 rounded-xl border bg-transparent p-3.5 transition-colors hover:border-[var(--plat)] hover:bg-card" style={{ '--plat': getSourceColor(provider.type) } as React.CSSProperties}>
       <button type="button" onClick={start} disabled={!start} aria-label={`${connectable ? t('AppSidebar.connect') : t('SourcesPage.serverSettings')} ${title}`} className="flex min-w-0 flex-1 items-center gap-3 text-left disabled:cursor-default">
-        <div className="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-[10px] bg-[var(--plat)] text-white shadow-[inset_0_0_0_1px_rgba(0,0,0,0.3)]">
-          <Icon className="h-4 w-4" />
-        </div>
+        <ProviderMark provider={provider.type} size="md" icon={Icon} />
         <div className="min-w-0 flex-1">
           <div className="truncate text-sm font-semibold">{title}</div>
           {subtitle && <div className="truncate text-[11.5px] text-muted-foreground">{subtitle}</div>}

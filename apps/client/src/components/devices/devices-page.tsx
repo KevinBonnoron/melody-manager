@@ -3,12 +3,12 @@ import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { usePageHeader } from '@/components/layout/page-header';
 import { getProviderInfoFromManifests } from '@/components/providers/provider-info';
+import { ProviderMark } from '@/components/providers/provider-mark';
 import { useAuthUser } from '@/hooks/use-auth-user';
 import { useDeviceProviders } from '@/hooks/use-device-providers';
 import { useDevices } from '@/hooks/use-devices';
 import { usePlugins } from '@/hooks/use-plugins';
 import { useUndecidedSpeakers } from '@/hooks/use-speakers';
-import { getSourceColor } from '@/lib/source-colors';
 import { DeviceCard } from './device-card';
 import { DiscoveredSpeakersBanner } from './discovered-speakers-banner';
 import { OffDeviceCard } from './off-device-card';
@@ -55,11 +55,7 @@ export function DevicesPage() {
         <div className="ml-auto flex gap-2">
           {on.map((provider) => {
             const Icon = providerInfo[provider.type]?.icon ?? Speaker;
-            return (
-              <div key={provider.id} className="grid h-8 w-8 place-items-center rounded-[10px] text-white shadow-[0_1px_3px_rgba(0,0,0,0.3)]" style={{ backgroundColor: getSourceColor(provider.type) }} title={providerInfo[provider.type]?.title ?? provider.type}>
-                <Icon className="h-4 w-4" />
-              </div>
-            );
+            return <ProviderMark key={provider.id} provider={provider.type} size="md" icon={Icon} label={providerInfo[provider.type]?.title ?? provider.type} />;
           })}
         </div>
       </div>

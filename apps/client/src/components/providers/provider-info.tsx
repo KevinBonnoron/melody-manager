@@ -75,7 +75,20 @@ function buildFieldsFromSchema(t: TFunction, manifest: PluginManifest, schema: C
   }));
 }
 
+const providerInfoCache = new WeakMap<PluginManifest[], WeakMap<TFunction, Record<string, ProviderInfo>>>();
+
 export function getProviderInfoFromManifests(t: TFunction, manifests: PluginManifest[]): Record<string, ProviderInfo> {
+  let byTranslator = providerInfoCache.get(manifests);
+  if (!byTranslator) {
+    byTranslator = new WeakMap();
+    providerInfoCache.set(manifests, byTranslator);
+  }
+
+  const cached = byTranslator.get(t);
+  if (cached) {
+    return cached;
+  }
+
   const result: Record<string, ProviderInfo> = {};
   for (const manifest of manifests) {
     const isDevice = manifest.features.includes('device');
@@ -90,5 +103,6 @@ export function getProviderInfoFromManifests(t: TFunction, manifests: PluginMani
     };
   }
 
+  byTranslator.set(t, result);
   return result;
 }

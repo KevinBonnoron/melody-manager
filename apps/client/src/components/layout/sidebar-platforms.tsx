@@ -13,6 +13,7 @@ import type { PluginManifest, Provider } from '@/shared';
 import { ProviderConfigDialog } from '../providers/provider-config-dialog';
 import { ProviderConnectDialog } from '../providers/provider-connect-dialog';
 import { getProviderInfoFromManifests, type ProviderIcon } from '../providers/provider-info';
+import { ProviderMark } from '../providers/provider-mark';
 
 export function SidebarPlatforms() {
   const { t } = useTranslation();
@@ -50,16 +51,13 @@ export function SidebarPlatforms() {
 
         {activeProviders.map((p) => {
           const info = providerInfo[p.type];
-          const Icon = info?.icon ?? Music2;
           const count = countByType.get(p.type) ?? 0;
 
           return (
             <SidebarMenuItem key={p.id}>
               <SidebarMenuButton asChild tooltip={info?.title ?? p.type} isActive={pathname === `/sources/${p.type}`}>
                 <Link to="/sources/$type" params={{ type: p.type }}>
-                  <div className="flex items-center justify-center w-[18px] h-[18px] shrink-0 rounded-[6px] shadow-[inset_0_0_0_1px_rgba(0,0,0,0.3),0_1px_2px_rgba(0,0,0,0.3)]" style={{ backgroundColor: getSourceColor(p.type) }}>
-                    <Icon className="h-2.5 w-2.5 text-white" />
-                  </div>
+                  <ProviderMark provider={p.type} size="xs" />
                   <span className="flex-1">{info?.title ?? p.type}</span>
                   <span className="text-[10px] tabular-nums text-muted-foreground font-mono">{count.toLocaleString()}</span>
                 </Link>

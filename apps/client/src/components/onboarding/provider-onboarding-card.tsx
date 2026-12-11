@@ -8,13 +8,12 @@ import { providerCollection } from '@/collections/provider.collection';
 import { providerConfigCollection } from '@/collections/provider-config.collection';
 import { useAuthUser } from '@/hooks/use-auth-user';
 import { refreshPluginsAfterWrite, usePlugins } from '@/hooks/use-plugins';
-import { getSourceColor } from '@/lib/source-colors';
 import type { Connection, PluginManifest, Provider, ProviderConfig } from '@/shared';
 import { getDefaultConfigForType } from '../providers/available-provider-types';
 import type { ConfigFormData } from '../providers/provider-config-form';
 import { ProviderConfigForm } from '../providers/provider-config-form';
 import { getProviderInfoFromManifests } from '../providers/provider-info';
-import { Avatar, AvatarFallback } from '../ui/avatar';
+import { ProviderMark } from '../providers/provider-mark';
 import { Button } from '../ui/button';
 import { Card, CardAction, CardFooter, CardHeader, CardTitle } from '../ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '../ui/dialog';
@@ -159,11 +158,7 @@ export function ProviderOnboardingCard({ manifest }: Props) {
   return (
     <Card className={`gap-4 p-5 ${isUnavailable || isAdminManaged ? 'opacity-60' : ''}`}>
       <CardHeader className="flex flex-row items-center gap-4 p-0">
-        <Avatar className="h-12 w-12 shrink-0 rounded-xl" style={{ backgroundColor: getSourceColor(manifest.id) }}>
-          <AvatarFallback className="bg-transparent text-white">
-            <Icon className="h-6 w-6" />
-          </AvatarFallback>
-        </Avatar>
+        <ProviderMark provider={manifest.id} size="xl" icon={Icon} />
         <div className="min-w-0 flex-1">
           <CardTitle className="text-base leading-tight">{info.title}</CardTitle>
           {isAdminManaged && <p className="mt-0.5 text-xs text-muted-foreground">{t('Onboarding.adminManaged')}</p>}
