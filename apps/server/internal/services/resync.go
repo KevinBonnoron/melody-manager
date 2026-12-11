@@ -67,12 +67,38 @@ func ResyncAlbum(ctx context.Context, app core.App, taskSvc *tasks.Service, audi
 		}
 	}
 	skipped := 0
+	skippedTracks := map[string]bool{}
+	markSkipped := func(id string) bool {
+		if skippedTracks[id] {
+			return false
+		}
+		skippedTracks[id] = true
+		skipped++
+		return true
+	}
 	var firstSkip error
 	recut := recutFiles{}
 	queued := map[string]string{}
+	requested := map[string][2]float64{}
 	for _, u := range order {
 		info, err := extractTrackInfo(ctx, u, "")
-		if err != nil || len(info.Chapters) == 0 {
+		if err != nil {
+			affected, lookupErr := app.FindRecordsByFilter("tracks", "album = {:a} && origin = {:o}", "", 0, 0, dbx.Params{"a": albumID, "o": u})
+			if lookupErr != nil {
+				fail(lookupErr)
+				return
+			}
+			for _, track := range affected {
+				if trackSpan(track).timed {
+					markSkipped(track.Id)
+				}
+			}
+			if firstSkip == nil {
+				firstSkip = fmt.Errorf("extracting chapters of %s: %w", u, err)
+			}
+			continue
+		}
+		if len(info.Chapters) == 0 {
 			continue
 		}
 		// Tracks come and go while the video is read, so its chapters are matched with who is in the album now.
@@ -82,13 +108,13 @@ func ResyncAlbum(ctx context.Context, app core.App, taskSvc *tasks.Service, audi
 			return
 		}
 		for _, t := range ambiguous {
-			skipped++
+			markSkipped(t.Id)
 			if firstSkip == nil {
 				firstSkip = fmt.Errorf("%q cannot be told from another track of %s by its times or number, so it kept its chapter", t.GetString("title"), u)
 			}
 		}
 		for _, t := range unmatched {
-			skipped++
+			markSkipped(t.Id)
 			if firstSkip == nil {
 				firstSkip = fmt.Errorf("%q matches none of the chapters of %s that its title or times leave to it, so it kept its chapter", t.GetString("title"), u)
 			}
@@ -96,7 +122,7 @@ func ResyncAlbum(ctx context.Context, app core.App, taskSvc *tasks.Service, audi
 		for _, s := range stamps {
 			ch := info.Chapters[s.chapter]
 			if s.err != nil {
-				skipped++
+				markSkipped(s.track.Id)
 				if firstSkip == nil {
 					firstSkip = fmt.Errorf("%q kept its chapter: %w", s.track.GetString("title"), s.err)
 				}
@@ -108,6 +134,7 @@ func ResyncAlbum(ctx context.Context, app core.App, taskSvc *tasks.Service, audi
 			if s.download != nil {
 				recut[s.track.Id] = s.download
 				queued[s.track.Id] = s.title
+				requested[s.track.Id] = [2]float64{ch.StartTime, ch.EndTime}
 			}
 			// The title goes through the edit path so a downloaded file follows it; a refused retitle keeps both as they were.
 			if ch.Title != s.title {
@@ -116,7 +143,7 @@ func ResyncAlbum(ctx context.Context, app core.App, taskSvc *tasks.Service, audi
 				case errors.Is(err, errTrackLeftAlbum), errors.Is(err, errTrackEdited):
 					// A track that moved on or was retitled since is no longer this resync's to retitle.
 				case err != nil:
-					skipped++
+					markSkipped(s.track.Id)
 					if firstSkip == nil {
 						firstSkip = fmt.Errorf("%q kept its title: %w", s.title, err)
 					}
@@ -132,7 +159,15 @@ func ResyncAlbum(ctx context.Context, app core.App, taskSvc *tasks.Service, audi
 		}
 		follow := taskSvc.Create("download", name)
 		outcome := downloadTracks(ctx, app, taskSvc, audio, follow.ID, albumID, recut)
-		skipped += outcome.failed
+		failed := outcome.failed
+		for _, id := range outcome.failedIDs {
+			if skippedTracks[id] {
+				failed--
+			} else {
+				skippedTracks[id] = true
+			}
+		}
+		skipped += max(failed, 0)
 		if outcome.err != nil && firstSkip == nil {
 			firstSkip = fmt.Errorf("re-downloading the new cuts: %w", outcome.err)
 		}
@@ -140,21 +175,32 @@ func ResyncAlbum(ctx context.Context, app core.App, taskSvc *tasks.Service, audi
 	// Only tracks still pending were never installed or already reported by the follow-up.
 	for id := range recut {
 		title := queued[id]
+		want := requested[id]
 		track, err := app.FindRecordById("tracks", id)
 		switch {
-		case err == nil && track.GetString("album") == albumID:
-			skipped++
-			if firstSkip == nil {
-				firstSkip = fmt.Errorf("%q returned to the album, but its new cut was not installed, so its file kept the old bounds", title)
+		case err == nil:
+			var meta domain.TrackMetadata
+			_ = track.UnmarshalJSONField("metadata", &meta)
+			start, end := installedCut(meta)
+			if start == want[0] && end == want[1] {
+				continue
+			}
+			if !markSkipped(id) {
+				continue
+			}
+			if track.GetString("album") == albumID {
+				if firstSkip == nil {
+					firstSkip = fmt.Errorf("%q returned to the album, but its new cut was not installed, so its file kept the old bounds", title)
+				}
+			} else if firstSkip == nil {
+				firstSkip = fmt.Errorf("%q left the album before its new cut was installed, so its file kept the old bounds", title)
 			}
 		case err != nil && !errors.Is(err, sql.ErrNoRows):
-			skipped++
-			if firstSkip == nil {
+			if markSkipped(id) && firstSkip == nil {
 				firstSkip = fmt.Errorf("check whether %q is still in the album: %w", title, err)
 			}
 		default:
-			skipped++
-			if firstSkip == nil {
+			if markSkipped(id) && firstSkip == nil {
 				firstSkip = fmt.Errorf("%q left the album before its new cut was installed, so its file kept the old bounds", title)
 			}
 		}
@@ -275,7 +321,7 @@ func stampChapter(app core.App, audio *cache.Cache, albumID, id string, ch ytdlp
 			return "", false, nil, src.err
 		}
 		// The cut that is still installed is kept on record, so a failed re-download is tried again by the next resync.
-		if download = src.info; download != nil && meta.CutStart == nil {
+		if download = src.info; (download != nil || src.downloaded) && meta.CutStart == nil {
 			meta.CutStart, meta.CutEnd = &cutStart, &cutEnd
 		}
 	}
@@ -300,8 +346,9 @@ func installedCut(meta domain.TrackMetadata) (start, end float64) {
 }
 
 type recutSource struct {
-	info os.FileInfo
-	err  error
+	info       os.FileInfo
+	err        error
+	downloaded bool
 }
 
 func needsRecut(t *core.Record, ch ytdlp.Chapter) bool {
@@ -334,7 +381,10 @@ func downloadsToRecut(app core.App, tracks []*core.Record) map[string]recutSourc
 	for i, t := range tracks {
 		src := sources[i]
 		switch {
-		case errors.Is(src.err, errDownloadedFileMissing), src.err == nil && src.file.path == "":
+		case errors.Is(src.err, errDownloadedFileMissing):
+			found[t.Id] = recutSource{downloaded: true}
+			continue
+		case src.err == nil && src.file.path == "":
 			found[t.Id] = recutSource{}
 			continue
 		case src.err != nil:
@@ -406,10 +456,16 @@ func matchChapters(tracks []*core.Record, chapters []ytdlp.Chapter) (matches []c
 			}
 		}
 		// Without times only the numbers say which track is which chapter, and that holds only when none is missing or repeated.
-		numbers := make(map[string]int, len(tracks))
-		seen := make(map[int]bool, len(tracks))
+		var rest []*core.Record
+		for i, t := range tracks {
+			if _, ok := identified[i]; !ok {
+				rest = append(rest, t)
+			}
+		}
+		numbers := make(map[string]int, len(rest))
+		seen := make(map[int]bool, len(rest))
 		valid := true
-		for _, t := range tracks {
+		for _, t := range rest {
 			var meta domain.TrackMetadata
 			_ = t.UnmarshalJSONField("metadata", &meta)
 			if meta.TrackNumber == nil || seen[*meta.TrackNumber] {
@@ -424,12 +480,6 @@ func matchChapters(tracks []*core.Record, chapters []ytdlp.Chapter) (matches []c
 				return nil, tracks, nil
 			}
 			fixed()
-			var rest []*core.Record
-			for i, t := range tracks {
-				if _, ok := identified[i]; !ok {
-					rest = append(rest, t)
-				}
-			}
 			return matches, rest, nil
 		}
 		if len(identified) == 0 {
@@ -445,13 +495,7 @@ func matchChapters(tracks []*core.Record, chapters []ytdlp.Chapter) (matches []c
 
 		// A title-identified track keeps its chapter; only the remaining tracks and chapters are numbered.
 		fixed()
-		var rest []*core.Record
 		var remaining []int
-		for i, t := range tracks {
-			if _, fixed := identified[i]; !fixed {
-				rest = append(rest, t)
-			}
-		}
 		for j := range chapters {
 			if !reserved[j] {
 				remaining = append(remaining, j)
@@ -476,8 +520,24 @@ func matchChapters(tracks []*core.Record, chapters []ytdlp.Chapter) (matches []c
 			}
 		}
 	}
-	pairs := heaviestPairs(overlaps)
+	components := positiveComponents(overlaps)
+	pairs := heaviestComponentPairs(components, len(tracks), len(chapters))
 	best := pairsWeight(overlaps, pairs)
+	componentOfRow := make([]int, len(tracks))
+	localRow := make([]int, len(tracks))
+	localCol := make([]int, len(chapters))
+	componentBest := make([]float64, len(components))
+	for k, component := range components {
+		for a, i := range component.rows {
+			componentOfRow[i], localRow[i] = k, a
+		}
+		for b, j := range component.cols {
+			localCol[j] = b
+		}
+	}
+	for _, pair := range pairs {
+		componentBest[componentOfRow[pair[0]]] += overlaps[pair[0]][pair[1]]
+	}
 	paired := make(map[int]bool, len(pairs)+len(identified))
 	for i, chapter := range identified {
 		if !trackSpan(tracks[i]).timed {
@@ -491,10 +551,13 @@ func matchChapters(tracks []*core.Record, chapters []ytdlp.Chapter) (matches []c
 			matches = append(matches, chapterMatch{track: tracks[pair[0]], chapter: pair[1]})
 			continue
 		}
-		kept := overlaps[pair[0]][pair[1]]
-		overlaps[pair[0]][pair[1]] = 0
-		alternative := pairsWeight(overlaps, heaviestPairs(overlaps))
-		overlaps[pair[0]][pair[1]] = kept
+		k := componentOfRow[pair[0]]
+		component := &components[k]
+		a, b := localRow[pair[0]], localCol[pair[1]]
+		kept := component.weight[a][b]
+		component.weight[a][b] = 0
+		alternative := best - componentBest[k] + pairsWeight(component.weight, heaviestPairs(component.weight))
+		component.weight[a][b] = kept
 		if alternative >= best-1e-9 {
 			ambiguous = append(ambiguous, tracks[pair[0]])
 			continue
@@ -543,8 +606,12 @@ func pairsWeight(weight [][]float64, pairs [][2]int) float64 {
 	return sum
 }
 
-// heaviestPairs ignores isolated rows and columns and solves each positive-weight component separately.
-func heaviestPairs(weight [][]float64) [][2]int {
+type weightComponent struct {
+	rows, cols []int
+	weight     [][]float64
+}
+
+func positiveComponents(weight [][]float64) []weightComponent {
 	n := len(weight)
 	if n == 0 || len(weight[0]) == 0 {
 		return nil
@@ -563,7 +630,7 @@ func heaviestPairs(weight [][]float64) [][2]int {
 
 	rowSeen := make([]bool, n)
 	colSeen := make([]bool, m)
-	var pairs [][2]int
+	var components []weightComponent
 	for start := range n {
 		if len(rowEdges[start]) == 0 || rowSeen[start] {
 			continue
@@ -597,15 +664,32 @@ func heaviestPairs(weight [][]float64) [][2]int {
 		}
 		slices.Sort(rows)
 		slices.Sort(cols)
-		component := make([][]float64, len(rows))
+		component := weightComponent{rows: rows, cols: cols, weight: make([][]float64, len(rows))}
 		for a, i := range rows {
-			component[a] = make([]float64, len(cols))
+			component.weight[a] = make([]float64, len(cols))
 			for b, j := range cols {
-				component[a][b] = weight[i][j]
+				component.weight[a][b] = weight[i][j]
 			}
 		}
-		for _, pair := range heaviestPairsDense(component) {
-			pairs = append(pairs, [2]int{rows[pair[0]], cols[pair[1]]})
+		components = append(components, component)
+	}
+	return components
+}
+
+// heaviestPairs ignores isolated rows and columns and solves each positive-weight component separately.
+func heaviestPairs(weight [][]float64) [][2]int {
+	m := 0
+	if len(weight) > 0 {
+		m = len(weight[0])
+	}
+	return heaviestComponentPairs(positiveComponents(weight), len(weight), m)
+}
+
+func heaviestComponentPairs(components []weightComponent, n, m int) [][2]int {
+	var pairs [][2]int
+	for _, component := range components {
+		for _, pair := range heaviestPairsDense(component.weight) {
+			pairs = append(pairs, [2]int{component.rows[pair[0]], component.cols[pair[1]]})
 		}
 	}
 

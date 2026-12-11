@@ -2506,3 +2506,264 @@ func TestAnAlbumEditChecksLinksAddedBeforeItsPathsAreHeld(t *testing.T) {
 		t.Fatal("a refused edit changed the album or its files")
 	}
 }
+
+func TestMergingArtistsChecksDanglingLinksAcrossSeparateMovesAndExistingDestination(t *testing.T) {
+	for _, title := range []string{"Song", "Existing"} {
+		t.Run(title, func(t *testing.T) {
+			f := newRegroupFixture(t)
+			into := f.artistNamed("Main")
+			target := f.albumBy("Live", into)
+			first, second := f.album("Live"), f.album("live")
+			track := f.downloadedBy(target, into, 1, title)
+			track.Set("availability", AvailabilityStream)
+			f.save(track)
+			if err := os.Remove(filepath.Join(f.root, "Main", "Live", "01 - "+title+".m4a")); err != nil {
+				t.Fatal(err)
+			}
+			recording := filepath.Join(f.root, "Channel", AlbumDirectoryName(first), "02 - Real.flac")
+			incomingLink := filepath.Join(f.root, "Channel", AlbumDirectoryName(second), "01 - Song.m4a")
+			writeFile(t, recording)
+			mkdirs(t, filepath.Dir(incomingLink))
+			if err := os.Symlink("02 - Real.flac", incomingLink); err != nil {
+				t.Skipf("no symlinks here: %v", err)
+			}
+			if err := os.Symlink("02 - Real.flac", filepath.Join(f.root, "Main", "Live", "01 - Existing.m4a")); err != nil {
+				t.Fatal(err)
+			}
+
+			err := MergeArtists(f.app, f.artist.Id, into.Id)
+			if !errors.Is(err, ErrInvalidEdit) || !errors.Is(err, errAmbiguousDownloadedFile) {
+				t.Fatalf("got %v, want the newly satisfied %s link checked against its streamed track", err, title)
+			}
+			for _, path := range []string{recording, incomingLink} {
+				if !exists(path) {
+					t.Fatalf("a refused merge moved %s", path)
+				}
+			}
+			if f.reload(track).GetString("availability") != AvailabilityStream {
+				t.Fatal("a refused merge changed the streamed track")
+			}
+		})
+	}
+}
+
+func TestIncomingEntriesProjectsOnlyRegularPlayableFiles(t *testing.T) {
+	root := t.TempDir()
+	from, to := filepath.Join(root, "Channel", "Old"), filepath.Join(root, "Channel", "New")
+	writeFile(t, filepath.Join(from, "01 - Song.flac"))
+	writeFile(t, filepath.Join(from, "06 - Notes.txt"))
+	mkdirs(t, filepath.Join(root, "Channel", "Folder"))
+	for _, link := range [][2]string{
+		{filepath.Join(to, "01 - Song.flac"), filepath.Join(from, "02 - Incoming.flac")},
+		{filepath.Join(root, "Elsewhere", "missing.flac"), filepath.Join(from, "03 - Elsewhere.flac")},
+		{filepath.Join(root, "Channel", "Folder"), filepath.Join(from, "04 - Folder.flac")},
+		{"01 - Song.flac", filepath.Join(from, "05 - Existing.flac")},
+		{"missing/../01 - Song.flac", filepath.Join(from, "07 - BrokenTraversal.flac")},
+		{filepath.Join(from, "01 - Song.flac"), filepath.Join(from, "08 - OldAbsolute.flac")},
+	} {
+		if err := os.Symlink(link[0], link[1]); err != nil {
+			t.Skipf("no symlinks here: %v", err)
+		}
+	}
+
+	entries, err := incomingEntries([]incomingRequest{{root: root, move: move{from: from, to: to}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var titles []string
+	for _, entry := range entries {
+		if len(entry.keys) != 1 || entry.keys[0].dir != physicalPath(to) {
+			t.Fatalf("entry %s has keys %+v, want the physical incoming album directory", entry.ref, entry.keys)
+		}
+		titles = append(titles, entry.keys[0].title)
+	}
+	slices.Sort(titles)
+	if !slices.Equal(titles, []string{"Existing", "Incoming", "Song"}) {
+		t.Fatalf("projected titles = %v, want only regular files and the link satisfied by the incoming destination", titles)
+	}
+}
+
+func TestAlbumBulkRetitleDoesNotExemptADisplayOnlyAlbumsDependency(t *testing.T) {
+	f := newRegroupFixture(t)
+	other := f.artistNamed("Other")
+	displayOnly, moving := f.album("A:B"), f.albumBy("Old", other)
+	dependent := f.track(displayOnly, "Song", nil)
+	f.downloadedBy(moving, other, 2, "Own")
+	recording := filepath.Join(f.root, "Other", "Old", "01 - Song.m4a")
+	mkdirs(t, filepath.Dir(recording))
+	if err := os.Rename(filepath.Join(f.root, "Channel", "A_B", "01 - Song.m4a"), recording); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(f.root, "Channel", "A_B")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(f.root, "Other", "Old"), filepath.Join(f.root, "Channel", "A_B")); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+
+	name := "A?B"
+	err := EditAlbums(f.app, []string{displayOnly.Id, moving.Id}, AlbumEdit{Name: &name})
+	if !errors.Is(err, ErrInvalidEdit) || !errors.Is(err, errAmbiguousDownloadedFile) {
+		t.Fatalf("got %v, want the display-only retitle's dependency on the other moving album refused", err)
+	}
+	if f.reload(displayOnly).GetString("name") != "A:B" || f.reload(moving).GetString("name") != "Old" || !exists(recording) {
+		t.Fatal("a refused bulk retitle changed an album or its recording")
+	}
+	if got := localFile(f.app, f.reload(dependent), localRoots(f.app)); got != recording {
+		t.Fatalf("the retained track plays %q after the refusal, want %q", got, recording)
+	}
+}
+
+func TestRenamingAnAlbumKeepsTwoOuterFileLinkOriginsDistinctThroughAMovedDirectoryHop(t *testing.T) {
+	for _, mode := range []string{"plain", "parent after moved hop", "parent before moved hop"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newRegroupFixture(t)
+			album := f.album("Old")
+			f.localTrack(album, "One", "Channel/Old/01.flac")
+			direct := f.localTrack(f.album("Direct"), "Direct", "Shared/song.flac")
+			first := f.localTrack(f.album("Elsewhere"), "First", "Channel/Elsewhere/02.flac")
+			second := f.localTrack(f.album("Elsewhere"), "Second", "Channel/Elsewhere/03.flac")
+			target := local(f, "Shared")
+			outer := local(f, "Channel/Old/dir/song.flac")
+			if mode == "parent after moved hop" {
+				target = local(f, "Shared/Deep")
+				mkdirs(t, target)
+				outer = local(f, "Channel/Old") + "/dir/../song.flac"
+			}
+			if err := os.Symlink(target, local(f, "Channel/Old/dir")); err != nil {
+				t.Skipf("no symlinks here: %v", err)
+			}
+			mkdirs(t, local(f, "Other"))
+			if mode == "parent before moved hop" {
+				mkdirs(t, local(f, "Channel/Deep"))
+				if err := os.Symlink(local(f, "Channel/Deep"), local(f, "Other/pivot")); err != nil {
+					t.Fatal(err)
+				}
+				outer = "pivot/../Old/dir/song.flac"
+			}
+			for _, name := range []string{"first.flac", "second.flac"} {
+				if err := os.Symlink(outer, local(f, "Other/"+name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			first.Set("origin", "file://"+local(f, "Other/first.flac"))
+			f.save(first)
+			second.Set("origin", "file://"+local(f, "Other/second.flac"))
+			f.save(second)
+			uniqueLocalOrigins(f)
+
+			name := "New"
+			if err := EditAlbums(f.app, []string{album.Id}, AlbumEdit{Name: &name}); err != nil {
+				t.Fatal(err)
+			}
+			for _, track := range []*core.Record{first, second} {
+				wantOrigin := "file://" + local(f, "Other/"+strings.ToLower(track.GetString("title"))+".flac")
+				if got := originOf(f, track); got != wantOrigin {
+					t.Fatalf("origin = %q, want the distinct outer link %q", got, wantOrigin)
+				}
+				if got := localFile(f.app, f.reload(track), localRoots(f.app)); got != local(f, "Shared/song.flac") {
+					t.Fatalf("outer origin plays %q, want the direct track's recording", got)
+				}
+			}
+			if originOf(f, first) == originOf(f, second) || originOf(f, direct) != "file://"+local(f, "Shared/song.flac") {
+				t.Fatal("the outer links and direct origin did not remain distinct")
+			}
+		})
+	}
+}
+
+type countedMergeEntry struct {
+	os.DirEntry
+	names *int
+}
+
+func (entry countedMergeEntry) Name() string {
+	(*entry.names)++
+	return entry.DirEntry.Name()
+}
+
+func TestPlanningFolderMergesReadsEachParentSourceOncePerPlan(t *testing.T) {
+	root := t.TempDir()
+	source, into := filepath.Join(root, "Source"), filepath.Join(root, "Into")
+	first, second := filepath.Join(root, "First"), filepath.Join(root, "Second")
+	writeFile(t, filepath.Join(source, "One", "a.flac"))
+	writeFile(t, filepath.Join(source, "Two", "b.flac"))
+	writeFile(t, filepath.Join(first, "c.flac"))
+	writeFile(t, filepath.Join(second, "d.flac"))
+	requests := []folderMerge{
+		{root: root, from: source, to: into},
+		{root: root, from: first, to: filepath.Join(into, "One")},
+		{root: root, from: second, to: filepath.Join(into, "Two")},
+	}
+	was := readMergeDir
+	t.Cleanup(func() { readMergeDir = was })
+	reads, names := 0, 0
+	readMergeDir = func(path string) ([]os.DirEntry, error) {
+		entries, err := os.ReadDir(path)
+		if path == source {
+			reads++
+			for i := range entries {
+				entries[i] = countedMergeEntry{DirEntry: entries[i], names: &names}
+			}
+		}
+		return entries, err
+	}
+
+	if _, err := planFolderMerges(requests); err != nil {
+		t.Fatal(err)
+	}
+	if reads != 1 {
+		t.Fatalf("parent source reads = %d, want one for both nested destinations", reads)
+	}
+	if names != 2 {
+		t.Fatalf("parent entry name reads = %d, want each name indexed once for both nested destinations", names)
+	}
+	writeFile(t, filepath.Join(source, "One", "new.flac"))
+	moves, err := planFolderMerges(requests)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reads != 2 {
+		t.Fatalf("parent source reads after replanning = %d, want one fresh read per plan", reads)
+	}
+	if names != 4 {
+		t.Fatalf("parent entry name reads after replanning = %d, want one fresh index per plan", names)
+	}
+	if !slices.ContainsFunc(moves, func(m move) bool { return m.to == filepath.Join(into, "One", "new.flac") }) {
+		t.Fatalf("the fresh plan does not carry the newly published file: %+v", moves)
+	}
+}
+
+func TestPlanningFolderMergesStillRefusesANonDirectoryNestedCollision(t *testing.T) {
+	root := t.TempDir()
+	source, into := filepath.Join(root, "Source"), filepath.Join(root, "Into")
+	writeFile(t, filepath.Join(source, "Original"))
+	writeFile(t, filepath.Join(root, "Other", "a.flac"))
+
+	moves, err := planFolderMerges([]folderMerge{
+		{root: root, from: source, to: into, renames: map[string]string{"Original": "Child"}},
+		{root: root, from: filepath.Join(root, "Other"), to: filepath.Join(into, "Child")},
+	})
+	if !errors.Is(err, ErrNameTaken) || moves != nil {
+		t.Fatalf("got moves %+v and error %v, want the non-directory collision refused", moves, err)
+	}
+}
+
+func TestAnUnrelatedLoopingPlaybackLinkDoesNotBlockAnAlbumRename(t *testing.T) {
+	f := newRegroupFixture(t)
+	album := f.album("Old")
+	f.track(album, "Song", nil)
+	other := filepath.Join(f.root, "Other", "Album")
+	mkdirs(t, other)
+	loop := filepath.Join(other, "Loop.flac")
+	if err := os.Symlink("Loop.flac", loop); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+	name := "New"
+	if err := EditAlbums(f.app, []string{album.Id}, AlbumEdit{Name: &name}); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(filepath.Join(f.root, "Channel", "New", "01 - Song.m4a")) || !isLink(loop) {
+		t.Fatal("the album was not moved independently of the unrelated loop")
+	}
+}

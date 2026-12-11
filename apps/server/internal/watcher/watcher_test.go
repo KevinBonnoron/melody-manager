@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -19,17 +20,18 @@ import (
 )
 
 type harness struct {
-	t        *testing.T
-	mu       sync.Mutex
-	imported []string
-	gone     []string
-	events   []string
-	held     []string
-	polls    chan string
-	removed  chan string
-	arrived  chan string
-	settling chan struct{}
-	work     sync.WaitGroup
+	t          *testing.T
+	mu         sync.Mutex
+	imported   []string
+	gone       []string
+	events     []string
+	held       []string
+	polls      chan string
+	removed    chan string
+	arrived    chan string
+	settling   chan struct{}
+	work       sync.WaitGroup
+	retryReady <-chan struct{}
 }
 
 func newHarness(t *testing.T) *harness {
@@ -93,6 +95,9 @@ func newHarness(t *testing.T) *harness {
 	scheduleRetry = func(delay time.Duration, work func()) {
 		h.work.Add(1)
 		time.AfterFunc(delay, func() {
+			if h.retryReady != nil {
+				<-h.retryReady
+			}
 			defer h.work.Done()
 			work()
 		})
@@ -471,6 +476,48 @@ func TestARemovalWaitsForTheImportOfTheSamePath(t *testing.T) {
 	}
 }
 
+func TestAStaleCheckingEntryDoesNotTrapDeferredPolling(t *testing.T) {
+	h := newHarness(t)
+	file := filepath.Join(t.TempDir(), "01.flac")
+	old := generation.Load()
+	generation.Add(1)
+	key := lockKey{gen: old, path: file}
+	deferred.Lock()
+	deferred.paths[file] = old
+	deferred.checking[key] = true
+	deferred.running = true
+	deferred.Unlock()
+	defer func() {
+		deferred.Lock()
+		delete(deferred.paths, file)
+		delete(deferred.checking, key)
+		deferred.Unlock()
+	}()
+
+	done := make(chan struct{})
+	spawn(func() {
+		reconcileHeld(nil)
+		close(done)
+	})
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a stale checking entry trapped deferred queue polling")
+	}
+	h.work.Wait()
+	deferred.Lock()
+	_, queued := deferred.paths[file]
+	checking := deferred.checking[key]
+	running := deferred.running
+	deferred.Unlock()
+	if queued || checking || running {
+		t.Fatalf("queued %v, checking %v, running %v; want the stale generation fully purged", queued, checking, running)
+	}
+	if imported, gone := h.seen(); len(imported) != 0 || len(gone) != 0 {
+		t.Fatalf("imported %v, marked gone %v for a stale checking entry", imported, gone)
+	}
+}
+
 func TestStaleWorkNeverEntersTheQueueOfDeferredPaths(t *testing.T) {
 	h := newHarness(t)
 	file := filepath.Join(t.TempDir(), "01.flac")
@@ -667,36 +714,44 @@ func TestAFileThatNeverCanBeInspectedWhileSettlingIsGivenUpOn(t *testing.T) {
 }
 
 func TestAPendingRetryIsDrainedWithTheWorkers(t *testing.T) {
-	h := newHarness(t)
-	file := filepath.Join(t.TempDir(), "01.flac")
-	var calls atomic.Int32
-	stat = func(string) (os.FileInfo, error) {
-		if calls.Add(1) == 1 {
-			return nil, os.ErrPermission
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		file := filepath.Join(t.TempDir(), "01.flac")
+		var calls atomic.Int32
+		stat = func(string) (os.FileInfo, error) {
+			if calls.Add(1) == 1 {
+				return nil, os.ErrPermission
+			}
+			return nil, fs.ErrNotExist
 		}
-		return nil, fs.ErrNotExist
-	}
-	reconcileInterval = 100 * time.Millisecond
+		ready := make(chan struct{})
+		h.retryReady = ready
+		var once sync.Once
+		release := func() { once.Do(func() { close(ready) }) }
+		defer release()
 
-	reconcile(nil, file, generation.Load(), 0)
-	done := make(chan struct{})
-	go func() {
-		h.work.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-		t.Fatal("the work wait returned while a retry callback was still pending")
-	case <-time.After(10 * time.Millisecond):
-	}
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the pending retry was never drained")
-	}
-	if _, gone := h.seen(); !slices.Equal(gone, []string{file}) || calls.Load() != 2 {
-		t.Fatalf("marked gone %v after %d inspections, want the file once on the second", gone, calls.Load())
-	}
+		reconcile(nil, file, generation.Load(), 0)
+		done := make(chan struct{})
+		go func() {
+			h.work.Wait()
+			close(done)
+		}()
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Fatal("the work wait returned while a retry callback was still pending")
+		default:
+		}
+		release()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the pending retry was never drained")
+		}
+		if _, gone := h.seen(); !slices.Equal(gone, []string{file}) || calls.Load() != 2 {
+			t.Fatalf("marked gone %v after %d inspections, want the file once on the second", gone, calls.Load())
+		}
+	})
 }
 
 func TestAStalledImportDoesNotBlockTheReplacementOfTheWatchedRoot(t *testing.T) {

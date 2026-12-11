@@ -514,6 +514,55 @@ func TestMeasurementAdmissionRechecksContentAfterContention(t *testing.T) {
 	}
 }
 
+func TestManualScanRejectsARootOutsideTheWatcherAdmissionSnapshot(t *testing.T) {
+	f := newRegroupFixture(t)
+	setLocalPath(f, t.TempDir())
+	previous := localScanDefaults
+	t.Cleanup(func() { SetLocalScanDefaults(previous) })
+	admissions := 0
+	SetLocalScanDefaults(func() LocalScanOptions {
+		return LocalScanOptions{
+			Root: f.localRoot,
+			Gate: func(write func() error) error {
+				admissions++
+				return write()
+			},
+		}
+	})
+
+	result, err := ScanLocal(t.Context(), f.app)
+	if !errors.Is(err, ErrLocalRootChanging) {
+		t.Fatalf("scan = %+v, %v; want the root transition reported", result, err)
+	}
+	if admissions != 0 {
+		t.Fatalf("admissions = %d, want none for a root outside the watcher snapshot", admissions)
+	}
+}
+
+func TestExplicitScanRootKeepsItsGenerationAdmission(t *testing.T) {
+	f := newRegroupFixture(t)
+	track := f.localTrack(f.album("Album"), "One", "Channel/Album/01.flac")
+	track.Set("availability", AvailabilityNone)
+	f.save(track)
+	setLocalPath(f, t.TempDir())
+	admissions := 0
+	options := LocalScanOptions{
+		Root: f.localRoot,
+		Gate: func(write func() error) error {
+			admissions++
+			return write()
+		},
+	}
+
+	result, err := ScanLocal(t.Context(), f.app, options)
+	if err != nil || result.Restored != 1 {
+		t.Fatalf("scan = %+v, %v; want the explicit root restored through its own admission", result, err)
+	}
+	if admissions == 0 {
+		t.Fatal("the explicit root did not use its generation admission")
+	}
+}
+
 func TestScanRejectsWritesThroughStaleAdmission(t *testing.T) {
 	f := newRegroupFixture(t)
 	known := f.localTrack(f.album("Album"), "One", "Channel/Album/01.flac")

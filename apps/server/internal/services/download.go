@@ -110,14 +110,18 @@ type publication struct {
 }
 
 type downloadResult struct {
-	failed int
-	err    error
+	failed    int
+	failedIDs []string
+	err       error
 }
 
 const maxPublishAttempts = 3
 
-// Soft flush threshold: one active source and its current cut can carry usage past it.
-var tempBytes int64 = 256 << 20
+// Soft flush thresholds: one active source and its current cut can carry usage past them.
+var (
+	tempBytes int64 = 256 << 20
+	tempParts       = 64
+)
 
 var (
 	downloadAudio    = ytdlp.DownloadAudio
@@ -129,20 +133,9 @@ var (
 	stagedFilesystem = sameStagedFilesystem
 	copyStaged       = copyStagedFile
 	stagedRename     = os.Rename
+	linkAside        = (*os.Root).Link
+	copyAside        = copyAsideFile
 )
-
-// A same-titled file that cannot be attributed to the track, or more than one, is an error and is left alone.
-func replacedDownload(app core.App, track *core.Record, dir, out string) (string, error) {
-	earlier, err := earlierDownload(app, track, []string{dir}, out)
-	if err != nil || earlier.path == "" {
-		return "", err
-	}
-	owners, err := localOwners(app, localRoots(app), earlier.path)
-	if err != nil {
-		return "", err
-	}
-	return supersededDownload(track, earlier, out, owners[earlier.path])
-}
 
 func earlierDownload(app core.App, track *core.Record, roots []string, out string) (foundFile, error) {
 	info, err := inspectOutput(out)
@@ -191,6 +184,11 @@ func sameIdentity(path string, want os.FileInfo) bool {
 	return err == nil && os.SameFile(info, want)
 }
 
+func samePredecessor(path string, want os.FileInfo) bool {
+	info, err := os.Stat(path)
+	return err == nil && sameContent(info, want)
+}
+
 // Identity, not path: an edit between the stamp and the cut may have renamed the file.
 func playingFile(app core.App, track *core.Record, want os.FileInfo) (foundFile, error) {
 	held, err := findLocalFile(app, track, localRoots(app), nil, lookupExact)
@@ -231,20 +229,48 @@ func (p *stagedPart) discard() {
 	}
 }
 
+type predecessorSnapshot struct {
+	output string
+	path   string
+	info   os.FileInfo
+}
+
 type encodedPart struct {
 	pendingTrack
-	pub  *publication
-	part *stagedPart
-	size int64
-	err  error
+	pub      *publication
+	part     *stagedPart
+	snapshot predecessorSnapshot
+	size     int64
+	err      error
+}
+
+type predecessorBackup struct {
+	aside string
+	dir   *os.Root
+	info  os.FileInfo
+	err   error
+}
+
+func (b *predecessorBackup) discard() {
+	if b == nil || b.dir == nil {
+		return
+	}
+	if b.aside != "" {
+		_ = b.dir.Remove(filepath.Base(b.aside))
+		b.aside = ""
+	}
+	_ = b.dir.Close()
+	b.dir = nil
 }
 
 type installation struct {
+	encoded *encodedPart
 	src     *source
 	pub     *publication
 	part    *stagedPart
 	earlier foundFile
 	stale   string
+	aside   string
 	discard func()
 }
 
@@ -329,30 +355,39 @@ func refusedRetentions(app core.App, roots []string, batch []retention) map[stri
 	return refused
 }
 
-func setAside(path string) (string, error) {
-	info, err := os.Stat(path)
+func setAside(dir *os.Root, path string) (string, error) {
+	base := filepath.Base(path)
+	info, err := dir.Stat(base)
 	if err != nil {
 		return "", err
 	}
-	holder, err := os.CreateTemp(filepath.Dir(path), stagedPrefix+"*"+filepath.Ext(path))
+	name, holder, err := tempInRoot(dir, filepath.Ext(path), info.Mode())
 	if err != nil {
 		return "", err
 	}
-	name := holder.Name()
-	if err := errors.Join(holder.Close(), os.Remove(name)); err != nil {
-		return "", err
+	aside := filepath.Join(filepath.Dir(path), name)
+	if err := errors.Join(holder.Close(), dir.Remove(name)); err != nil {
+		return aside, err
 	}
-	if os.Link(path, name) == nil {
-		return name, nil
+	if linkAside(dir, base, name) == nil {
+		return aside, nil
 	}
-	err = copyMove(path, name, info.Mode(), func(removed string) error {
-		if removed == path {
-			return nil
-		}
-		return os.Remove(removed)
-	})
+	return aside, copyAside(dir, base, name, info.Mode())
+}
 
-	return name, err
+func copyAsideFile(dir *os.Root, from, to string, mode os.FileMode) error {
+	src, err := dir.Open(from)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dst, err := dir.OpenFile(to, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode.Perm())
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(dst, src)
+	syncErr := dst.Sync()
+	return errors.Join(copyErr, syncErr, dst.Close())
 }
 
 func tempInRoot(dir *os.Root, ext string, mode os.FileMode) (string, *os.File, error) {
@@ -469,13 +504,23 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 	}()
 
 	// Failed recuts are removed from the pending set; tracks that moved or were deleted stay for resync to reconcile.
+	reportFailed := func(id string) {
+		if only == nil {
+			return
+		}
+		if _, pending := only[id]; !pending {
+			return
+		}
+		delete(only, id)
+		result.failedIDs = append(result.failedIDs, id)
+	}
 	forgetFailed := func(id string) {
 		if only == nil {
 			return
 		}
 		track, err := app.FindRecordById("tracks", id)
 		if err == nil && track.GetString("album") == albumID {
-			delete(only, id)
+			reportFailed(id)
 		}
 	}
 	fail := func(err error) {
@@ -547,7 +592,7 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 			firstErr = fmt.Errorf("%s: %w", t.GetString("title"), err)
 		}
 		// A reported failure is no longer pending, so resync does not count it again.
-		delete(only, t.Id)
+		reportFailed(t.Id)
 	}
 
 	var queue []*encodedPart
@@ -573,7 +618,7 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 		if err != nil {
 			lookupFailed("track", stale.Id, err)
 			if !errors.Is(err, sql.ErrNoRows) {
-				delete(only, stale.Id)
+				reportFailed(stale.Id)
 			}
 			return nil, false
 		}
@@ -583,7 +628,7 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 		trackAlbum, err := app.FindRecordById("albums", t.GetString("album"))
 		if err != nil {
 			lookupFailed("album", t.GetString("album"), err)
-			delete(only, stale.Id)
+			reportFailed(stale.Id)
 			return nil, false
 		}
 		if err := sharedKeyError(newPlaybackFolders(app, localRoots(app)), t, trackAlbum); err != nil {
@@ -673,40 +718,62 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 		return &stagedPart{path: name, dir: dir}, nil
 	}
 
-	complete := func(in *installation) {
+	predecessor := func(p *publication, stale string) string {
+		if stale != "" {
+			return stale
+		}
+		if _, err := inspectOutput(p.out); err == nil {
+			return p.out
+		}
+		return ""
+	}
+	snapshotPredecessor := func(src *source, p *publication) predecessorSnapshot {
+		snapshot := predecessorSnapshot{output: p.out}
+		lookup := []string{src.dir}
+		if only[p.track.Id] != nil {
+			lookup = localRoots(app)
+		}
+		earlier, err := earlierDownload(app, p.track, lookup, p.out)
+		if err != nil {
+			return snapshot
+		}
+		stale := earlier.path
+		if stale != "" && sameFile(stale, p.out) {
+			stale = ""
+		}
+		snapshot.path = predecessor(p, stale)
+		if snapshot.path != "" {
+			snapshot.info, _ = os.Stat(snapshot.path)
+		}
+		return snapshot
+	}
+	prepareBackup := func(e *encodedPart) *predecessorBackup {
+		backup := &predecessorBackup{info: e.snapshot.info}
+		if e.snapshot.path == "" || backup.info == nil {
+			return backup
+		}
+		backup.dir, backup.err = os.OpenRoot(filepath.Dir(e.snapshot.path))
+		if backup.err != nil {
+			return backup
+		}
+		backup.aside, backup.err = setAside(backup.dir, e.snapshot.path)
+		return backup
+	}
+
+	complete := func(in *installation) string {
 		p := in.pub
-		predecessor := in.stale
-		if predecessor == "" {
-			if _, err := inspectOutput(p.out); err == nil {
-				predecessor = p.out
-			}
-		}
-		aside := ""
-		if predecessor != "" {
-			var err error
-			if aside, err = setAside(predecessor); err != nil {
-				in.discard()
-				skipTrack(p.track, fmt.Errorf("keep %s while it is replaced: %w", predecessor, err))
-				return
-			}
-		}
-		dropAside := func() error {
-			if aside == "" {
-				return nil
-			}
-			return os.Remove(aside)
-		}
+		aside := in.aside
 		if err := stagedRename(in.part.path, p.out); err != nil {
 			in.discard()
-			skipTrack(p.track, errors.Join(err, dropAside()))
-			return
+			skipTrack(p.track, err)
+			return aside
 		}
 		_ = in.part.dir.Close()
 		in.part.dir = nil
 		if in.stale != "" {
 			if err := removeReplaced(in.stale); err != nil {
-				skipTrack(p.track, errors.Join(fmt.Errorf("remove replaced file %s: %w", in.stale, err), os.Remove(p.out), dropAside()))
-				return
+				skipTrack(p.track, errors.Join(fmt.Errorf("remove replaced file %s: %w", in.stale, err), os.Remove(p.out)))
+				return aside
 			}
 		}
 		p.track.Set("availability", AvailabilityFile)
@@ -728,9 +795,8 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 				restoreErr = os.Rename(aside, p.out)
 			}
 			skipTrack(p.track, errors.Join(fmt.Errorf("record the download: %w", err), restoreErr))
-			return
+			return ""
 		}
-		_ = dropAside()
 		delete(only, p.track.Id)
 		if audio != nil {
 			audio.Forget(segmentKey(in.src.origin, p.start, p.end))
@@ -738,9 +804,10 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 		done++
 		progress := 5 + (done+gone)*90/total
 		taskSvc.Update(taskID, func(tk *tasks.Task) { tk.Progress = progress })
+		return aside
 	}
 
-	// Cross-filesystem copies finish before editMu; the locked revalidation below leaves only a local rename.
+	// Cross-filesystem copies and predecessor backups finish before editMu; the locked revalidation below leaves only local renames.
 	install := func(batch []*encodedPart) (voided []pendingTrack, abort bool) {
 		for _, e := range batch {
 			if e.err == nil {
@@ -748,101 +815,165 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 			}
 		}
 
-		editMu.Lock()
-		defer editMu.Unlock()
+		backupAttempts := map[string]int{}
+		for len(batch) > 0 {
+			limit, held := 0, int64(0)
+			for i, e := range batch {
+				size := int64(0)
+				if e.err == nil && e.snapshot.info != nil {
+					size = e.snapshot.info.Size()
+				}
+				if i > 0 && size > tempBytes-held {
+					break
+				}
+				held += size
+				limit = i + 1
+			}
+			later := batch[limit:]
+			batch = batch[:limit]
+			backups := make(map[*encodedPart]*predecessorBackup, len(batch))
+			for _, e := range batch {
+				if e.err == nil {
+					backups[e] = prepareBackup(e)
+				}
+			}
 
-		roots := localRoots(app)
-		var ready []*installation
-		for k, e := range batch {
-			p, stop := plan(e.src, e.i, e.track)
-			if p == nil {
-				e.part.discard()
-				if stop {
-					for _, rest := range batch[k+1:] {
-						rest.part.discard()
+			again, stop := func() (again []*encodedPart, stop bool) {
+				editMu.Lock()
+				defer editMu.Unlock()
+
+				roots := localRoots(app)
+				var ready []*installation
+				for k, e := range batch {
+					p, stop := plan(e.src, e.i, e.track)
+					if p == nil {
+						e.part.discard()
+						if stop {
+							for _, rest := range batch[k+1:] {
+								rest.part.discard()
+							}
+							for _, in := range ready {
+								in.discard()
+							}
+							return nil, true
+						}
+						continue
 					}
+					discard := e.part.discard
+					changed := p.start != e.pub.start || p.end != e.pub.end || !slices.Equal(p.tags, e.pub.tags) || p.out != e.snapshot.output
+					if info, err := e.part.dir.Stat(filepath.Base(e.part.path)); err == nil && !sameIdentity(e.part.path, info) {
+						changed = true
+					}
+					if changed && (e.err == nil || ctx.Err() == nil) {
+						discard()
+						voided = append(voided, e.pendingTrack)
+						continue
+					}
+					if e.err != nil {
+						discard()
+						skipTrack(p.track, e.err)
+						continue
+					}
+					// A track whose number changed has its earlier file replaced, not duplicated.
+					lookup := []string{e.src.dir}
+					want := only[p.track.Id]
+					if want != nil {
+						lookup = roots
+					}
+					earlier, err := earlierDownload(app, p.track, lookup, p.out)
+					if err == nil && want != nil && (earlier.path == "" || !sameIdentity(earlier.path, want)) {
+						err = fmt.Errorf("%w: the file track %s plays is not the one that was to be cut again", errAmbiguousDownloadedFile, p.track.Id)
+					}
+					if err != nil {
+						discard()
+						skipTrack(p.track, err)
+						continue
+					}
+					ready = append(ready, &installation{encoded: e, src: e.src, pub: p, part: e.part, earlier: earlier, discard: discard})
+				}
+
+				var earlierPaths []string
+				for _, in := range ready {
+					if in.earlier.path != "" {
+						earlierPaths = append(earlierPaths, in.earlier.path)
+					}
+				}
+				owners, err := localOwners(app, roots, earlierPaths...)
+				if err != nil {
 					for _, in := range ready {
 						in.discard()
+						skipTrack(in.pub.track, err)
 					}
-					return nil, true
+					return nil, false
 				}
-				continue
-			}
-			discard := e.part.discard
-			changed := p.start != e.pub.start || p.end != e.pub.end || !slices.Equal(p.tags, e.pub.tags) || filepath.Dir(p.out) != filepath.Dir(e.pub.out)
-			if info, err := e.part.dir.Stat(filepath.Base(e.part.path)); err == nil && !sameIdentity(e.part.path, info) {
-				changed = true
-			}
-			if changed && (e.err == nil || ctx.Err() == nil) {
-				discard()
-				voided = append(voided, e.pendingTrack)
-				continue
-			}
-			if e.err != nil {
-				discard()
-				skipTrack(p.track, e.err)
-				continue
-			}
-			// A track whose number changed has its earlier file replaced, not duplicated.
-			lookup := []string{e.src.dir}
-			want := only[p.track.Id]
-			if want != nil {
-				lookup = roots
-			}
-			earlier, err := earlierDownload(app, p.track, lookup, p.out)
-			if err == nil && want != nil && (earlier.path == "" || !sameIdentity(earlier.path, want)) {
-				err = fmt.Errorf("%w: the file track %s plays is not the one that was to be cut again", errAmbiguousDownloadedFile, p.track.Id)
-			}
-			if err != nil {
-				discard()
-				skipTrack(p.track, err)
-				continue
-			}
-			ready = append(ready, &installation{src: e.src, pub: p, part: e.part, earlier: earlier, discard: discard})
-		}
+				var settled []*installation
+				var retained []retention
+				for _, in := range ready {
+					stale, err := supersededDownload(in.pub.track, in.earlier, in.pub.out, owners[in.earlier.path])
+					if err != nil {
+						in.discard()
+						skipTrack(in.pub.track, err)
+						continue
+					}
+					in.stale = stale
+					var overwritten []string
+					if stale != "" {
+						overwritten = append(overwritten, stale)
+					}
+					if _, err := inspectOutput(in.pub.out); err == nil {
+						overwritten = append(overwritten, physicalPath(in.pub.out))
+					}
+					settled = append(settled, in)
+					retained = append(retained, retention{id: in.pub.track.Id, paths: overwritten})
+				}
+				refused := refusedRetentions(app, roots, retained)
+				for _, in := range settled {
+					if err := refused[in.pub.track.Id]; err != nil {
+						in.discard()
+						skipTrack(in.pub.track, err)
+						continue
+					}
+					path := predecessor(in.pub, in.stale)
+					backup := backups[in.encoded]
+					if path != "" && (backup.info == nil || !samePredecessor(path, backup.info) || (backup.err != nil && in.encoded.snapshot.path != path)) {
+						backupAttempts[in.pub.track.Id]++
+						if backupAttempts[in.pub.track.Id] >= maxPublishAttempts {
+							in.discard()
+							skipTrack(in.pub.track, errors.New("the file to replace changed again and again while downloading"))
+							continue
+						}
+						info, _ := os.Stat(path)
+						in.encoded.snapshot = predecessorSnapshot{output: in.pub.out, path: path, info: info}
+						again = append(again, in.encoded)
+						continue
+					}
+					if path == "" {
+						complete(in)
+						continue
+					}
+					if backup.err != nil {
+						in.discard()
+						skipTrack(in.pub.track, fmt.Errorf("keep %s while it is replaced: %w", path, backup.err))
+						continue
+					}
+					in.aside = backup.aside
+					if complete(in) == "" {
+						backup.aside = ""
+					}
+				}
 
-		var earlierPaths []string
-		for _, in := range ready {
-			if in.earlier.path != "" {
-				earlierPaths = append(earlierPaths, in.earlier.path)
+				return again, false
+			}()
+			for _, backup := range backups {
+				backup.discard()
 			}
-		}
-		owners, err := localOwners(app, roots, earlierPaths...)
-		if err != nil {
-			for _, in := range ready {
-				in.discard()
-				skipTrack(in.pub.track, err)
+			if stop {
+				for _, e := range later {
+					e.part.discard()
+				}
+				return voided, true
 			}
-			return voided, false
-		}
-		var settled []*installation
-		var retained []retention
-		for _, in := range ready {
-			stale, err := supersededDownload(in.pub.track, in.earlier, in.pub.out, owners[in.earlier.path])
-			if err != nil {
-				in.discard()
-				skipTrack(in.pub.track, err)
-				continue
-			}
-			in.stale = stale
-			var overwritten []string
-			if stale != "" {
-				overwritten = append(overwritten, stale)
-			}
-			if _, err := inspectOutput(in.pub.out); err == nil {
-				overwritten = append(overwritten, physicalPath(in.pub.out))
-			}
-			settled = append(settled, in)
-			retained = append(retained, retention{id: in.pub.track.Id, paths: overwritten})
-		}
-		refused := refusedRetentions(app, roots, retained)
-		for _, in := range settled {
-			if err := refused[in.pub.track.Id]; err != nil {
-				in.discard()
-				skipTrack(in.pub.track, err)
-				continue
-			}
-			complete(in)
+			batch = append(again, later...)
 		}
 
 		return voided, false
@@ -853,8 +984,10 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 		editMu.Lock()
 		p, stop := plan(it.src, it.i, it.track)
 		var part *stagedPart
+		var snapshot predecessorSnapshot
 		var err error
 		if p != nil {
+			snapshot = snapshotPredecessor(it.src, p)
 			part, err = stage(it.src, p)
 		}
 		editMu.Unlock()
@@ -867,7 +1000,7 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 			settle(it.src)
 			return false
 		}
-		e := &encodedPart{pendingTrack: it, pub: p, part: part, err: saveSegment(ctx, it.src.tmp, p.start, p.end, part.path, p.tags...)}
+		e := &encodedPart{pendingTrack: it, pub: p, part: part, snapshot: snapshot, err: saveSegment(ctx, it.src.tmp, p.start, p.end, part.path, p.tags...)}
 		if info, statErr := part.dir.Stat(filepath.Base(part.path)); statErr == nil {
 			e.size = info.Size()
 		}
@@ -981,7 +1114,7 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 			if !wanted(t) {
 				continue
 			}
-			if encode(pendingTrack{i: i, track: t, src: src}) || (heldBytes >= tempBytes && flush()) {
+			if encode(pendingTrack{i: i, track: t, src: src}) || ((heldBytes >= tempBytes || len(queue) >= tempParts) && flush()) {
 				abandon()
 				return
 			}

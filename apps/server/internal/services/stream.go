@@ -1,7 +1,9 @@
 package services
 
 import (
+	"container/list"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -206,24 +208,9 @@ const peaksTTL = 24 * time.Hour
 
 var peaksInflight sync.Map
 
+var extractPeaks = ffmpeg.Peaks
+
 func TrackPeaks(ctx context.Context, app core.App, reg *providers.Registry, audio *cache.Cache, trackID, userID string) ([]float64, error) {
-	if cached, ok := peaksCache.Get(trackID); ok {
-		return cached, nil
-	}
-
-	lock, _ := peaksInflight.LoadOrStore(trackID, &sync.Mutex{})
-	mu := lock.(*sync.Mutex)
-	mu.Lock()
-	defer func() {
-		mu.Unlock()
-		peaksInflight.Delete(trackID)
-	}()
-	if cached, ok := peaksCache.Get(trackID); ok {
-		return cached, nil
-	}
-
-	ctx, cancelPeaks := context.WithTimeout(context.WithoutCancel(ctx), extractionTimeout)
-	defer cancelPeaks()
 	track, err := app.FindRecordById("tracks", trackID)
 	if err != nil {
 		return nil, err
@@ -231,8 +218,29 @@ func TrackPeaks(ctx context.Context, app core.App, reg *providers.Registry, audi
 	var meta domain.TrackMetadata
 	_ = track.UnmarshalJSONField("metadata", &meta)
 	sourceURL := track.GetString("origin")
-	hasSegment := meta.StartTime != nil && meta.EndTime != nil
 	input := localFile(app, track, localRoots(app))
+	key, err := peaksKey(trackID, sourceURL, input, meta)
+	if err != nil {
+		return nil, err
+	}
+	if cached, ok := peaksCache.Get(key); ok {
+		return cached, nil
+	}
+
+	lock, _ := peaksInflight.LoadOrStore(key, &sync.Mutex{})
+	mu := lock.(*sync.Mutex)
+	mu.Lock()
+	defer func() {
+		mu.Unlock()
+		peaksInflight.Delete(key)
+	}()
+	if cached, ok := peaksCache.Get(key); ok {
+		return cached, nil
+	}
+
+	ctx, cancelPeaks := context.WithTimeout(context.WithoutCancel(ctx), extractionTimeout)
+	defer cancelPeaks()
+	hasSegment := meta.StartTime != nil && meta.EndTime != nil
 	if input == "" {
 		sr := reg.StreamResolver(track.GetString("source"))
 		if sr == nil {
@@ -270,12 +278,93 @@ func TrackPeaks(ctx context.Context, app core.App, reg *providers.Registry, audi
 		input = prefix
 	}
 
-	peaks, err := ffmpeg.Peaks(ctx, input, 800)
+	peaks, err := extractPeaks(ctx, input, 800)
 	if err != nil {
 		return nil, err
 	}
-	peaksCache.Add(trackID, peaks)
+	peaksCache.Add(key, peaks)
 	return peaks, nil
+}
+
+func peaksKey(trackID, sourceURL, input string, meta domain.TrackMetadata) (string, error) {
+	identity := "source:" + sourceURL
+	if input != "" {
+		version, err := localAudioVersion(input)
+		if err != nil {
+			return "", err
+		}
+		identity = "file:" + version
+	}
+	key := trackID + "#peaks:" + identity
+	if meta.StartTime != nil && meta.EndTime != nil {
+		key += fmt.Sprintf("#segment:%g-%g", *meta.StartTime, *meta.EndTime)
+	}
+	return key, nil
+}
+
+type audioVersion struct {
+	path string
+	info os.FileInfo
+	key  string
+}
+
+const audioVersionLimit = 512
+
+// Tokens cannot repeat after eviction or restart, when the old file identity is no longer held.
+var audioVersions = struct {
+	sync.Mutex
+	byPath   map[string]*list.Element
+	recent   *list.List
+	instance string
+	next     uint64
+}{byPath: map[string]*list.Element{}, recent: list.New(), instance: rand.Text()}
+
+func localAudioVersion(path string) (string, error) {
+	path = filepath.Clean(path)
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+
+	for {
+		audioVersions.Lock()
+		el := audioVersions.byPath[path]
+		var held *audioVersion
+		if el != nil {
+			held = el.Value.(*audioVersion)
+		}
+		audioVersions.Unlock()
+
+		same := held != nil && sameContent(info, held.info)
+
+		audioVersions.Lock()
+		current := audioVersions.byPath[path]
+		if current != el || (current != nil && current.Value != held) {
+			audioVersions.Unlock()
+			continue
+		}
+		if same {
+			audioVersions.recent.MoveToFront(el)
+			audioVersions.Unlock()
+			return held.key, nil
+		}
+		audioVersions.next++
+		key := fmt.Sprintf("%q:%d:%d:%s:%d", path, info.Size(), info.ModTime().UnixNano(), audioVersions.instance, audioVersions.next)
+		version := &audioVersion{path: path, info: info, key: key}
+		if el != nil {
+			el.Value = version
+			audioVersions.recent.MoveToFront(el)
+		} else {
+			audioVersions.byPath[path] = audioVersions.recent.PushFront(version)
+		}
+		if audioVersions.recent.Len() > audioVersionLimit {
+			oldest := audioVersions.recent.Back()
+			delete(audioVersions.byPath, oldest.Value.(*audioVersion).path)
+			audioVersions.recent.Remove(oldest)
+		}
+		audioVersions.Unlock()
+		return key, nil
+	}
 }
 
 func fetchAudio(ctx context.Context, audio *cache.Cache, sourceURL string, download func(context.Context) (string, error)) (string, error) {
@@ -377,6 +466,8 @@ func serveTranscode(ctx context.Context, e *core.RequestEvent, audio *cache.Cach
 	return nil
 }
 
+var saveTranscode = ffmpeg.SaveTranscode
+
 func transcodeFile(ctx context.Context, audio *cache.Cache, sourceURL, input, format string) (string, func(), error) {
 	produce := func(ctx context.Context) (string, error) {
 		src := input
@@ -394,7 +485,7 @@ func transcodeFile(ctx context.Context, audio *cache.Cache, sourceURL, input, fo
 		}
 		path := tmp.Name()
 		_ = tmp.Close()
-		if err := ffmpeg.SaveTranscode(ctx, src, format, path); err != nil {
+		if err := saveTranscode(ctx, src, format, path); err != nil {
 			_ = os.Remove(path)
 			return "", err
 		}
@@ -412,14 +503,26 @@ func transcodeFile(ctx context.Context, audio *cache.Cache, sourceURL, input, fo
 		path, err := produce(work)
 		return path, func() { _ = os.Remove(path) }, err
 	}
-	path, err := audio.Fetch(work, transcodeKey(sourceURL, format), produce)
+	key, err := transcodeKey(sourceURL, input, format)
+	if err != nil {
+		return "", func() {}, err
+	}
+	path, err := audio.Fetch(work, key, produce)
 	return path, func() {}, err
 }
 
 const transcodeRecipe = 2
 
-func transcodeKey(sourceURL, format string) string {
-	return fmt.Sprintf("%s#transcode%d:%s", sourceURL, transcodeRecipe, format)
+func transcodeKey(sourceURL, input, format string) (string, error) {
+	key := fmt.Sprintf("%s#transcode%d:%s", sourceURL, transcodeRecipe, format)
+	if isRemote(input) {
+		return key, nil
+	}
+	version, err := localAudioVersion(input)
+	if err != nil {
+		return "", err
+	}
+	return key + "#input:" + version, nil
 }
 
 var mimeTypes = map[string]string{
@@ -514,7 +617,7 @@ func downloadPrefix(ctx context.Context, url string, seconds float64) (string, e
 							}
 						}
 					case <-timer.C:
-						duration, err = probeDuration(retryCtx, path)
+						duration, err = probeDuration(ctx, path)
 					}
 				}
 				cancelRetry()

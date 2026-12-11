@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"unicode/utf8"
 
 	"github.com/pocketbase/dbx"
@@ -255,6 +256,7 @@ func linkedOrigins(app core.App, moves []move) ([]originRewrite, error) {
 		return "", false
 	}
 	// The chain's first link that stays put and points into what moves is led to the file's new place.
+	movedHop := errors.New("moved symlink hop")
 	relinkOf := func(origin string) *relink {
 		var found *relink
 		_, _ = walkPath(origin, func(step pathStep) {
@@ -265,8 +267,29 @@ func linkedOrigins(app core.App, moves []move) ([]originRewrite, error) {
 			if err != nil {
 				return
 			}
-			if to, ok := movedTo(immediateTarget(step.location, text)); ok {
-				found = &relink{link: step.location, target: to}
+			target := text
+			if !filepath.IsAbs(target) {
+				target = filepath.Dir(step.location) + string(filepath.Separator) + target
+			}
+			hop := ""
+			remaining, walkErr := walkPathWith(target, func(path string) (pathEntry, bool, error) {
+				entry, missing, err := lstatEntry(path)
+				if err == nil && !missing && entry.link && slices.ContainsFunc(sources, func(s source) bool { return pathUnder(s.from, path) }) {
+					hop = path
+					return pathEntry{}, false, movedHop
+				}
+				return entry, missing, err
+			}, nil, false)
+			if errors.Is(walkErr, movedHop) {
+				if to, ok := movedTo(hop); ok {
+					found = &relink{link: step.location, target: to + strings.TrimPrefix(remaining, hop)}
+				}
+				return
+			}
+			if walkErr == nil {
+				if to, ok := movedTo(immediateTarget(step.location, text)); ok {
+					found = &relink{link: step.location, target: to}
+				}
 			}
 		})
 		return found
@@ -925,6 +948,19 @@ func EditAlbums(app core.App, ids []string, edit AlbumEdit) error {
 			localRoot := localProviderRoot(app)
 			var entries []playbackEntry
 			var projections []projection
+			incoming := map[move]incomingRequest{}
+			noteIncoming := func(root string, m move, owned map[string]bool) {
+				request := incoming[m]
+				request.root, request.move = root, m
+				if request.owned == nil {
+					request.owned = map[string]bool{}
+				}
+				for path := range owned {
+					request.owned[path] = true
+				}
+				incoming[m] = request
+				moves = append(moves, m)
+			}
 			retitled := map[string]bool{}
 			for _, f := range finals {
 				if !f.changed {
@@ -947,18 +983,13 @@ func EditAlbums(app core.App, ids []string, edit AlbumEdit) error {
 							return err
 						}
 					}
-					incoming, err := incomingEntries(localRoot, m, own)
-					if err != nil {
-						return err
-					}
-					entries = append(entries, incoming...)
-					moves = append(moves, m)
+					noteIncoming(localRoot, m, own)
 				}
 
 				// Downloads are looked for under their track's credit, which an album edit leaves alone: only a rename moves them.
 				if f.name != f.album.GetString("name") {
-					retitled[f.album.Id] = true
 					if newDir != oldDir {
+						retitled[f.album.Id] = true
 						renamed, moved, err := renamedPlayback(app, roots, f.album, newDir)
 						if err != nil {
 							return err
@@ -991,17 +1022,25 @@ func EditAlbums(app core.App, ids []string, edit AlbumEdit) error {
 							if !owned && name == oldArtist && slices.ContainsFunc(moves, func(x move) bool { return x.from == m.from }) {
 								continue
 							}
-							incoming, err := incomingEntries(root, m, own)
-							if err != nil {
-								return err
-							}
-							entries = append(entries, incoming...)
-							moves = append(moves, m)
+							noteIncoming(root, m, own)
 						}
 					}
 				}
 			}
 			moves = planned(moves)
+			var requests []incomingRequest
+			seenRequests := map[move]bool{}
+			for _, m := range moves {
+				if !seenRequests[m] {
+					seenRequests[m] = true
+					requests = append(requests, incoming[m])
+				}
+			}
+			incomingFiles, err := incomingEntries(requests)
+			if err != nil {
+				return err
+			}
+			entries = append(entries, incomingFiles...)
 			if err := checkRetainedAgainstMoves(app, roots, moves, func(t *core.Record) bool { return retitled[t.GetString("album")] }); err != nil {
 				return err
 			}
@@ -1105,7 +1144,7 @@ func checkRetainedAgainstMoves(app core.App, roots []string, moves []move, carri
 	var sources []string
 	for _, m := range moves {
 		if m.from != m.to {
-			sources = append(sources, physicalPath(m.from))
+			sources = append(sources, resolvedDestination(m.from))
 		}
 	}
 
@@ -1229,59 +1268,203 @@ func ownedDownloads(folders *playbackFolders, album *core.Record) (map[string]bo
 	return owned, nil
 }
 
-// A move carries playable files into an album folder, directly or through a folder link, and they can become a remote track's recording.
-func incomingEntries(root string, m move, owned map[string]bool) ([]playbackEntry, error) {
-	if m.from == m.to || !exists(m.from) {
-		return nil, nil
+type incomingRequest struct {
+	root  string
+	move  move
+	owned map[string]bool
+}
+
+type projectedMove struct{ from, to string }
+
+type incomingProjection struct{ moves []projectedMove }
+
+func newIncomingProjection(requests []incomingRequest) incomingProjection {
+	p := incomingProjection{moves: make([]projectedMove, 0, len(requests))}
+	for _, request := range requests {
+		m := request.move
+		if m.from == m.to || !exists(m.from) {
+			continue
+		}
+		from, to := resolvedDestination(m.from), resolvedDestination(m.to)
+		if from != to {
+			p.moves = append(p.moves, projectedMove{from: from, to: to})
+		}
+	}
+	return p
+}
+
+func (p incomingProjection) destination(path string) (string, bool) {
+	mapped := ""
+	longest := -1
+	for _, m := range p.moves {
+		if len(m.to) > longest && pathUnder(m.to, path) {
+			rel, err := filepath.Rel(m.to, path)
+			if err == nil {
+				mapped, longest = filepath.Join(m.from, rel), len(m.to)
+			}
+		}
+	}
+	return mapped, longest >= 0
+}
+
+func (p incomingProjection) hidden(path string) bool {
+	return slices.ContainsFunc(p.moves, func(m projectedMove) bool { return pathUnder(m.from, path) })
+}
+
+func (p incomingProjection) inspect(path string) (pathEntry, bool, error) {
+	if mapped, ok := p.destination(path); ok {
+		entry, missing, err := lstatEntry(mapped)
+		if err != nil || !missing {
+			return entry, missing, err
+		}
+	}
+	if !p.hidden(path) {
+		entry, missing, err := lstatEntry(path)
+		if err != nil || !missing {
+			return entry, missing, err
+		}
+	}
+	if slices.ContainsFunc(p.moves, func(m projectedMove) bool { return path != m.to && pathUnder(path, m.to) }) {
+		return pathEntry{dir: true}, false, nil
+	}
+	return pathEntry{}, true, nil
+}
+
+func (p incomingProjection) regular(path string) (bool, error) {
+	resolved, err := walkPathWith(path, p.inspect, nil, true)
+	if errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if mapped, ok := p.destination(resolved); ok {
+		there, err := regularFile(mapped)
+		if err != nil || there {
+			return there, err
+		}
+	}
+	if p.hidden(resolved) {
+		return false, nil
+	}
+	return regularFile(resolved)
+}
+
+// Moves carry playable files into album folders, directly or through folder links, and can satisfy dangling links there.
+func incomingEntries(requests []incomingRequest) ([]playbackEntry, error) {
+	projection := newIncomingProjection(requests)
+	type candidate struct {
+		path, destination, albumDir string
+		file                        playable
+		owned                       map[string]bool
+	}
+	var candidates []candidate
+	add := func(request incomingRequest, path, rel string) {
+		file, ok := asPlayable(filepath.Base(path))
+		if !ok {
+			return
+		}
+		destination := filepath.Join(request.move.to, rel)
+		albumDir := filepath.Dir(destination)
+		if inRoot, err := filepath.Rel(request.root, albumDir); err == nil && !strings.HasPrefix(inRoot, "..") && strings.Count(inRoot, string(filepath.Separator)) == 1 {
+			candidates = append(candidates, candidate{path: path, destination: destination, albumDir: albumDir, file: file, owned: request.owned})
+		}
+	}
+
+	roots := map[string]bool{}
+	var orderedRoots []string
+	for _, request := range requests {
+		m := request.move
+		if m.from == m.to || !exists(m.from) {
+			continue
+		}
+		if !roots[request.root] {
+			roots[request.root] = true
+			orderedRoots = append(orderedRoots, request.root)
+		}
+		src := resolvedDestination(m.from)
+		err := filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			rel, err := filepath.Rel(src, path)
+			if err != nil {
+				return err
+			}
+			// WalkDir does not enter a folder link, but playback lists what is behind it under the link's own name.
+			if d.Type()&fs.ModeSymlink != 0 {
+				if info, err := os.Stat(path); err == nil && info.IsDir() {
+					listed, err := os.ReadDir(path)
+					if err != nil {
+						return err
+					}
+					for _, entry := range listed {
+						if !entry.IsDir() {
+							add(request, filepath.Join(path, entry.Name()), filepath.Join(rel, entry.Name()))
+						}
+					}
+					return nil
+				}
+			}
+			if !d.IsDir() {
+				add(request, path, rel)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	for _, root := range orderedRoots {
+		var inspectErr error
+		playbackFiles([]string{root}, func(_, path string, entry os.DirEntry) {
+			if entry.Type()&fs.ModeSymlink == 0 || projection.hidden(resolvedDestination(path)) {
+				return
+			}
+			file, ok := asPlayable(entry.Name())
+			if !ok {
+				return
+			}
+			there, err := regularFile(path)
+			if err != nil && !errors.Is(err, syscall.ENOTDIR) && !errors.Is(err, syscall.ELOOP) {
+				if inspectErr == nil {
+					inspectErr = err
+				}
+				return
+			}
+			if !there {
+				candidates = append(candidates, candidate{path: path, destination: path, albumDir: filepath.Dir(path), file: file})
+			}
+		})
+		if inspectErr != nil {
+			return nil, inspectErr
+		}
 	}
 
 	var entries []playbackEntry
-	arrives := func(path, rel string) error {
-		file, ok := asPlayable(filepath.Base(path))
-		if !ok || owned[physicalPath(path)] {
-			return nil
-		}
-		albumDir := filepath.Dir(filepath.Join(m.to, rel))
-		if inRoot, err := filepath.Rel(root, albumDir); err == nil && !strings.HasPrefix(inRoot, "..") && strings.Count(inRoot, string(filepath.Separator)) == 1 {
-			entries = append(entries, playbackEntry{ref: path, keys: []playKey{file.key(albumDir)}, changed: true, file: true, incoming: true})
-		}
-		return nil
+	type entryKey struct {
+		path string
+		key  playKey
 	}
-
-	src := filepath.Join(physicalPath(filepath.Dir(m.from)), filepath.Base(m.from))
-	err := filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+	seen := map[entryKey]bool{}
+	for _, candidate := range candidates {
+		regular, err := projection.regular(candidate.destination)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		rel, err := filepath.Rel(src, path)
-		if err != nil {
-			return err
+		if !regular || candidate.owned[physicalPath(candidate.path)] {
+			continue
 		}
-		// WalkDir does not enter a folder link, but playback lists what is behind it under the link's own name.
-		if d.Type()&fs.ModeSymlink != 0 {
-			if info, err := os.Stat(path); err == nil && info.IsDir() {
-				listed, err := os.ReadDir(path)
-				if err != nil {
-					return err
-				}
-				for _, entry := range listed {
-					if entry.IsDir() {
-						continue
-					}
-					if err := arrives(filepath.Join(path, entry.Name()), filepath.Join(rel, entry.Name())); err != nil {
-						return err
-					}
-				}
-				return nil
-			}
+		key := candidate.file.key(candidate.albumDir)
+		identity := entryKey{path: candidate.path, key: key}
+		if seen[identity] {
+			continue
 		}
-		if d.IsDir() {
-			return nil
-		}
-		return arrives(path, rel)
-	})
-
-	return entries, err
+		seen[identity] = true
+		entries = append(entries, playbackEntry{ref: candidate.path, keys: []playKey{key}, changed: true, file: true, incoming: true})
+	}
+	return entries, nil
 }
 
 func isLocalTrack(track *core.Record) bool {
@@ -1346,15 +1529,17 @@ func artistRenameMoves(app core.App, artist *core.Record, rename string) ([]move
 	}
 
 	var moves []move
+	var requests []incomingRequest
 	for _, root := range roots {
 		m := move{from: filepath.Join(root, sanitizeFilename(oldName)), to: filepath.Join(root, sanitizeFilename(rename))}
-		incoming, err := incomingEntries(root, m, owned)
-		if err != nil {
-			return nil, err
-		}
-		entries = append(entries, incoming...)
+		requests = append(requests, incomingRequest{root: root, move: m, owned: owned})
 		moves = append(moves, m)
 	}
+	incoming, err := incomingEntries(requests)
+	if err != nil {
+		return nil, err
+	}
+	entries = append(entries, incoming...)
 	moves = planned(moves)
 	if len(moves) > 0 {
 		if err := checkSharedSourceFolder(folders, artist); err != nil {
@@ -1492,6 +1677,7 @@ func MergeArtists(app core.App, fromID, intoID string) error {
 			if err != nil {
 				return err
 			}
+			var requests []incomingRequest
 			for _, m := range merging {
 				root, match := rootOf(app, m.from), -1
 				for _, request := range merges {
@@ -1499,12 +1685,13 @@ func MergeArtists(app core.App, fromID, intoID string) error {
 						root, match = request.root, len(request.from)
 					}
 				}
-				incoming, err := incomingEntries(root, m, nil)
-				if err != nil {
-					return err
-				}
-				entries = append(entries, incoming...)
+				requests = append(requests, incomingRequest{root: root, move: m})
 			}
+			incoming, err := incomingEntries(requests)
+			if err != nil {
+				return err
+			}
+			entries = append(entries, incoming...)
 			moves = append(moves, merging...)
 			carried := func(t *core.Record) bool {
 				_, joined := merged[t.GetString("album")]
@@ -1739,6 +1926,8 @@ type folderMerge struct {
 	renames map[string]string
 }
 
+var readMergeDir = os.ReadDir
+
 func planFolderMerges(requests []folderMerge) ([]move, error) {
 	type group struct {
 		root    string
@@ -1768,6 +1957,19 @@ func planFolderMerges(requests []folderMerge) ([]move, error) {
 		}
 	}
 
+	type indexedEntry struct {
+		name string
+		dir  bool
+	}
+	type listing struct {
+		byName map[string][]indexedEntry
+		err    error
+	}
+	type listingKey struct {
+		parent int
+		source string
+	}
+	listings := map[listingKey]listing{}
 	for i := range ordered {
 		parent := &ordered[i]
 		for j := range ordered {
@@ -1783,22 +1985,32 @@ func planFolderMerges(requests []folderMerge) ([]move, error) {
 				if _, ok := withinRoot(parent.root, src); !ok {
 					return nil, fmt.Errorf("%w: %s resolves outside the library", ErrNameTaken, src)
 				}
-				contents, err := os.ReadDir(src)
-				if err != nil {
-					return nil, err
+				key := listingKey{parent: i, source: src}
+				listed, known := listings[key]
+				if !known {
+					contents, err := readMergeDir(src)
+					listed.err = err
+					if err == nil {
+						listed.byName = map[string][]indexedEntry{}
+						for _, entry := range contents {
+							original := entry.Name()
+							projected := original
+							if renamed, ok := parent.renames[projected]; ok {
+								projected = renamed
+							}
+							listed.byName[projected] = append(listed.byName[projected], indexedEntry{name: original, dir: entry.IsDir()})
+						}
+					}
+					listings[key] = listed
 				}
-				for _, entry := range contents {
-					projected := entry.Name()
-					if renamed, ok := parent.renames[projected]; ok {
-						projected = renamed
-					}
-					if projected != name {
-						continue
-					}
-					if !entry.IsDir() {
+				if listed.err != nil {
+					return nil, listed.err
+				}
+				for _, entry := range listed.byName[name] {
+					if !entry.dir {
 						return nil, fmt.Errorf("%w: %s", ErrNameTaken, child.to)
 					}
-					child.from = append(child.from, filepath.Join(src, entry.Name()))
+					child.from = append(child.from, filepath.Join(src, entry.name))
 					if parent.skip == nil {
 						parent.skip = map[string]bool{}
 					}

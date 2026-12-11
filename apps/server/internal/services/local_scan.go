@@ -70,13 +70,21 @@ type ScanResult struct {
 	Restored int
 }
 
+// ErrLocalRootChanging reports that the watcher has not admitted the configured local root yet.
+var ErrLocalRootChanging = errors.New("local folder configuration is changing, try again")
+
 // ScanLocal walks the local provider's configured directory, reads tags and persists any audio
 // files not yet in the library.
 func ScanLocal(ctx context.Context, app core.App, overrides ...LocalScanOptions) (ScanResult, error) {
 	options := localScanOptions(overrides)
 	dir := options.Root
-	if dir == "" {
-		dir = pbx.EffectiveConfig(app, "", "local").String("path")
+	manual := len(overrides) == 0
+	if manual || dir == "" {
+		configured := pbx.EffectiveConfig(app, "", "local").String("path")
+		if manual && options.Gate != nil && dir != configured {
+			return ScanResult{}, ErrLocalRootChanging
+		}
+		dir = configured
 	}
 	if dir == "" {
 		return ScanResult{}, nil
@@ -434,12 +442,15 @@ func layoutFieldsChanged(rec *core.Record, fields ...string) bool {
 	return false
 }
 
-type downloadFolderRevision struct{ moves, layout uint64 }
+type downloadFolderRevision struct {
+	moves, layout uint64
+	roots         string
+}
 
 type downloadFolders struct {
 	epoch    downloadFolderRevision
 	dirs     map[string]bool
-	load     func() (map[string]bool, error)
+	load     func(roots []string) (map[string]bool, error)
 	place    func(dir string) string
 	revision func() downloadFolderRevision
 }
@@ -447,10 +458,10 @@ type downloadFolders struct {
 func newDownloadFolders(app core.App) *downloadFolders {
 	layout := playbackLayoutRevisionFor(app)
 	return &downloadFolders{
-		load:  func() (map[string]bool, error) { return downloadedDirs(app) },
+		load:  func(roots []string) (map[string]bool, error) { return downloadedDirs(app, roots) },
 		place: physicalPath,
 		revision: func() downloadFolderRevision {
-			return downloadFolderRevision{moves: folderMoves.Load(), layout: layout.value.Load()}
+			return downloadFolderRevision{moves: folderMoves.Load(), layout: layout.value.Load(), roots: strings.Join(localRoots(app), "\x00")}
 		},
 	}
 }
@@ -461,7 +472,7 @@ func (d *downloadFolders) refresh() (map[string]bool, error) {
 		return d.dirs, nil
 	}
 	epoch := d.currentRevision()
-	dirs, err := d.load()
+	dirs, err := d.load(strings.Split(epoch.roots, "\x00"))
 	if err != nil {
 		return nil, err
 	}
@@ -484,7 +495,7 @@ func (d *downloadFolders) holds(file string) bool {
 }
 
 // downloadedDirs are the physical folders playback looks in for downloaded tracks: each track's own credit and album, wherever edits left them.
-func downloadedDirs(app core.App) (map[string]bool, error) {
+func downloadedDirs(app core.App, roots []string) (map[string]bool, error) {
 	var tracks []*core.Record
 	if err := app.RecordQuery("tracks").AndWhere(dbx.NewExp("tracks.source != {:s}", dbx.Params{"s": localSource})).All(&tracks); err != nil {
 		return nil, err
@@ -543,7 +554,6 @@ func downloadedDirs(app core.App) (map[string]bool, error) {
 	}
 
 	dirs := map[string]bool{}
-	roots := localRoots(app)
 	for p := range places {
 		name, ok := names[p.artist]
 		if !ok {
