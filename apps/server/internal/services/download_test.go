@@ -1180,6 +1180,9 @@ func TestDownloadAlbumDoesNotRestoreAnotherPublicationsCutFromABackupTakenDuring
 		}
 		t.Run(name, func(t *testing.T) {
 			f := newRegroupFixture(t)
+			if !fallback {
+				requireHardLinks(t, f.root)
+			}
 			album := f.album("Album")
 			f.track(album, "Song", nil)
 			stubDownloads(t)
@@ -1280,6 +1283,153 @@ func TestDownloadAlbumRefusesAnOutputATrackAlreadyHasADanglingLinkTo(t *testing.
 				t.Fatal("the output was installed although another track's link would start playing it")
 			}
 		})
+	}
+}
+
+func requireHardLinks(t *testing.T, dir string) {
+	t.Helper()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	const from, to = ".hardlink-probe", ".hardlink-probe-link"
+	if err := os.WriteFile(filepath.Join(dir, from), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	defer root.Remove(from)
+	if err := root.Link(from, to); err != nil {
+		t.Skipf("no hard links here: %v", err)
+	}
+	_ = root.Remove(to)
+}
+
+func TestSetAsideTreatsASymlinkAtTheBackupAsAChangedPredecessor(t *testing.T) {
+	for _, linked := range []bool{false, true} {
+		name := "a symlink"
+		if linked {
+			name = "a hard link"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "Song.m4a")
+			if err := os.WriteFile(path, []byte("Song"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			want, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			root, err := os.OpenRoot(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			if linked {
+				requireHardLinks(t, dir)
+			} else {
+				was := linkAside
+				t.Cleanup(func() { linkAside = was })
+				linkAside = func(dir *os.Root, from, to string) error {
+					if err := dir.Symlink(from, to); err != nil {
+						t.Skipf("no symlinks here: %v", err)
+					}
+					return nil
+				}
+			}
+
+			aside, err := setAside(root, path, want)
+			if linked {
+				if err != nil {
+					t.Fatalf("setAside = %v, want a hard link to the expected file kept", err)
+				}
+			} else if !errors.Is(err, errPredecessorChanged) {
+				t.Fatalf("setAside = %v, want the symlink refused as a changed predecessor", err)
+			}
+			if aside == "" {
+				t.Fatal("setAside named no backup to clean up")
+			}
+		})
+	}
+}
+
+func TestDownloadAlbumIgnoresADanglingLinkPlaybackDoesNotFollowOutOfItsRoot(t *testing.T) {
+	f := newRegroupFixture(t)
+	album, other := f.album("Album"), f.album("Other")
+	song := f.track(album, "Song", nil)
+	f.track(other, "Encore", nil)
+	song.Set("source", "other")
+	song.Set("availability", AvailabilityStream)
+	f.save(song)
+	otherRoot := t.TempDir()
+	configs, _ := f.app.FindCollectionByNameOrId("provider_config")
+	config := core.NewRecord(configs)
+	config.Set("type", "other")
+	config.Set("config", map[string]any{"downloadPath": otherRoot})
+	f.save(config)
+	if err := os.Remove(filepath.Join(f.root, "Channel", "Album", "01 - Song.m4a")); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(otherRoot, "Channel", AlbumDirectoryName(album), "01 - Song.m4a")
+	link := filepath.Join(f.root, "Channel", "Other", "01 - Encore.m4a")
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(out, link); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+	stubDownloads(t)
+
+	if task := runDownload(t, f, album); task.Status != tasks.Completed || task.Skipped != 0 || !exists(out) {
+		t.Fatalf("task = %+v, exists = %v, want the output published: the link leads out of its root, so playback never follows it", task, exists(out))
+	}
+}
+
+func TestDownloadAlbumDoesNotHoldTheEditLockWhileWalkingThePlaybackRoots(t *testing.T) {
+	f := newRegroupFixture(t)
+	album := f.album("Album")
+	f.track(album, "Song", nil)
+	stubDownloads(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	was := scanDanglingLinks
+	t.Cleanup(func() { scanDanglingLinks = was })
+	scanDanglingLinks = func(roots []string) *danglingScan {
+		select {
+		case <-entered:
+		default:
+			close(entered)
+		}
+		<-release
+		return was(roots)
+	}
+	released := false
+	releaseOnce := func() {
+		if !released {
+			released = true
+			close(release)
+		}
+	}
+	t.Cleanup(releaseOnce)
+	done := make(chan tasks.Task, 1)
+	go func() { done <- runDownload(t, f, album) }()
+
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the download never walked the playback roots")
+	}
+	if !editMu.TryLock() {
+		t.Fatal("the download held editMu while the playback roots were being walked")
+	}
+	editMu.Unlock()
+	releaseOnce()
+	select {
+	case task := <-done:
+		if task.Status != tasks.Completed || task.Error != "" {
+			t.Fatalf("task = %+v, want the download completed once the walk returned", task)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the download did not finish after the walk returned")
 	}
 }
 
@@ -1682,12 +1832,12 @@ func TestDownloadAlbumSearchesTheLibraryOnceForTheFilesItReplaces(t *testing.T) 
 			}
 			searches, was := 0, checkRetained
 			t.Cleanup(func() { checkRetained = was })
-			checkRetained = func(app core.App, roots, moved []string, keeps func(*core.Record, string) bool) error {
+			checkRetained = func(app core.App, roots, moved []string, scan *danglingScan, keeps func(*core.Record, string) bool) error {
 				searches++
 				if len(moved) != len(titles) {
 					t.Errorf("a search covered %d files, want all %d replaced files at once", len(moved), len(titles))
 				}
-				return was(app, roots, moved, keeps)
+				return was(app, roots, moved, scan, keeps)
 			}
 
 			if task := runDownload(t, f, album); task.Status != tasks.Completed || task.Error != "" {
