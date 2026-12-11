@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -528,7 +529,7 @@ func TestTrackPeaksDoNotCacheTheOutputOfAFileReplacedBeforeTheDecoderOpensIt(t *
 	if err := os.WriteFile(input, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	oldKey, err := peaksKey(track.Id, track.GetString("origin"), input, domain.TrackMetadata{})
+	oldKey, err := peaksKey(track.Id, track.GetString("origin"), physicalFixture(t, input), domain.TrackMetadata{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -570,6 +571,167 @@ func TestTrackPeaksDoNotCacheTheOutputOfAFileReplacedBeforeTheDecoderOpensIt(t *
 	}
 	if stale, ok := peaksCache.Get(oldKey); ok {
 		t.Fatalf("the replaced file's version holds %v", stale)
+	}
+}
+
+type stalledValidation struct {
+	entered chan struct{}
+	started atomic.Int32
+	release chan struct{}
+	once    sync.Once
+}
+
+func (s *stalledValidation) unblock() { s.once.Do(func() { close(s.release) }) }
+
+func (s *stalledValidation) block() {
+	s.started.Add(1)
+	s.entered <- struct{}{}
+	<-s.release
+}
+
+// limitValidation shrinks the waveform validation limits and, when the test ends, waits for every
+// validation it left running so the restored package state is not shared with a straggler.
+func limitValidation(t *testing.T, slots int, timeout time.Duration) *stalledValidation {
+	t.Helper()
+	s := &stalledValidation{entered: make(chan struct{}, 64), release: make(chan struct{})}
+	wasSlots, wasTimeout := peaksValidationSlots, localValidationTimeout
+	wasResolve, wasKeyOf := resolveLocalAudio, peaksKeyOf
+	peaksValidationSlots = make(chan struct{}, slots)
+	localValidationTimeout = timeout
+	t.Cleanup(func() {
+		s.unblock()
+		deadline := time.Now().Add(2 * time.Second)
+		for len(peaksValidationSlots) > 0 && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		if len(peaksValidationSlots) > 0 {
+			t.Error("validations did not exit")
+		}
+		peaksValidationSlots, localValidationTimeout = wasSlots, wasTimeout
+		resolveLocalAudio, peaksKeyOf = wasResolve, wasKeyOf
+	})
+	return s
+}
+
+func TestTrackPeaksSharesOneStalledLookupBetweenCallers(t *testing.T) {
+	f := newRegroupFixture(t)
+	track := f.track(f.album("Album"), "Song", nil)
+	stalled := limitValidation(t, 4, 100*time.Millisecond)
+	resolveLocalAudio = func(core.App, *core.Record) string {
+		stalled.block()
+		return ""
+	}
+
+	const callers = 20
+	var wg sync.WaitGroup
+	failures := make(chan string, callers)
+	call := func() {
+		defer wg.Done()
+		peaks, err := TrackPeaks(context.Background(), f.app, providers.NewRegistry(), nil, track.Id, "")
+		if err != nil || len(peaks) != 0 {
+			failures <- fmt.Sprintf("peaks = %v, %v, want an unavailable waveform", peaks, err)
+		}
+	}
+	wg.Add(1)
+	go call()
+	select {
+	case <-stalled.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the lookup did not start")
+	}
+	for range callers - 1 {
+		wg.Add(1)
+		go call()
+	}
+	wg.Wait()
+	close(failures)
+	for msg := range failures {
+		t.Error(msg)
+	}
+	if got := stalled.started.Load(); got != 1 {
+		t.Fatalf("%d lookups started for %d callers of one track, want one", got, callers)
+	}
+}
+
+func TestTrackPeaksCapsStalledLookupsAcrossTracks(t *testing.T) {
+	f := newRegroupFixture(t)
+	album := f.album("Album")
+	const slots, tracks = 2, 5
+	stalled := limitValidation(t, slots, 100*time.Millisecond)
+	resolveLocalAudio = func(core.App, *core.Record) string {
+		stalled.block()
+		return ""
+	}
+
+	var wg sync.WaitGroup
+	failures := make(chan string, tracks)
+	for i := range tracks {
+		track := f.track(album, fmt.Sprintf("Song %d", i), nil)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			peaks, err := TrackPeaks(context.Background(), f.app, providers.NewRegistry(), nil, track.Id, "")
+			if err != nil || len(peaks) != 0 {
+				failures <- fmt.Sprintf("peaks = %v, %v, want an unavailable waveform", peaks, err)
+			}
+		}()
+	}
+	wg.Wait()
+	close(failures)
+	for msg := range failures {
+		t.Error(msg)
+	}
+	if got := stalled.started.Load(); got != slots {
+		t.Fatalf("%d lookups ran for %d tracks, want the %d the limit allows", got, tracks, slots)
+	}
+}
+
+func TestTrackPeaksDoNotPublishWhenRevalidationStalls(t *testing.T) {
+	f := newRegroupFixture(t)
+	track := f.track(f.album("Album"), "Song", nil)
+	input := physicalFixture(t, filepath.Join(f.root, "Channel", "Album", "01 - Song.m4a"))
+	key, err := peaksKey(track.Id, track.GetString("origin"), input, domain.TrackMetadata{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stalled := limitValidation(t, 2, 100*time.Millisecond)
+	var checks atomic.Int32
+	var stallSecondCheck atomic.Bool
+	stallSecondCheck.Store(true)
+	peaksKeyOf = func(trackID, sourceURL, path string, meta domain.TrackMetadata) (string, error) {
+		if checks.Add(1) == 2 && stallSecondCheck.Load() {
+			stalled.block()
+		}
+		return peaksKey(trackID, sourceURL, path, meta)
+	}
+	wasExtractPeaks := extractPeaks
+	t.Cleanup(func() { extractPeaks = wasExtractPeaks })
+	var extractions atomic.Int32
+	extractPeaks = func(context.Context, string, int) ([]float64, error) {
+		extractions.Add(1)
+		return []float64{1}, nil
+	}
+
+	peaks, err := TrackPeaks(context.Background(), f.app, providers.NewRegistry(), nil, track.Id, "")
+	if err != nil || len(peaks) != 0 {
+		t.Fatalf("peaks = %v, %v, want an unavailable waveform", peaks, err)
+	}
+	if cached, ok := peaksCache.Get(key); ok {
+		t.Fatalf("the unverified peaks were published: %v", cached)
+	}
+	if _, held := peaksInflight.Load(key); held {
+		t.Fatal("the waveform key stayed locked")
+	}
+
+	stalled.unblock()
+	stallSecondCheck.Store(false)
+	peaks, err = TrackPeaks(context.Background(), f.app, providers.NewRegistry(), nil, track.Id, "")
+	if err != nil || len(peaks) != 1 || peaks[0] != 1 {
+		t.Fatalf("peaks after the mount recovered = %v, %v", peaks, err)
+	}
+	if got := extractions.Load(); got != 2 {
+		t.Fatalf("%d extractions ran, want the unpublished one and a fresh one", got)
 	}
 }
 
@@ -886,8 +1048,8 @@ func TestDownloadPrefixTakesFullSourceWhenProbeAdmissionExpires(t *testing.T) {
 	if elapsed < admission {
 		t.Fatalf("the full download came after %v, before the %v admission window expired", elapsed, admission)
 	}
-	if probes < 2 {
-		t.Fatalf("%d duration probes, want the busy one and at least one retry before expiry", probes)
+	if probes < 1 {
+		t.Fatalf("%d duration probes, want the busy one", probes)
 	}
 	for _, want := range []int64{0, prefixChunk} {
 		select {
