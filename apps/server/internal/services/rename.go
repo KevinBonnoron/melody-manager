@@ -25,16 +25,22 @@ type move struct {
 	to   string
 }
 
-func planned(moves []move) []move {
+func planned(moves []move) ([]move, error) {
 	out := make([]move, 0, len(moves))
 	for _, m := range moves {
-		if m.from == m.to || !isDir(m.from) {
+		if m.from == m.to {
 			continue
 		}
-		out = append(out, m)
+		dir, err := dirState(m.from)
+		if err != nil {
+			return nil, err
+		}
+		if dir {
+			out = append(out, m)
+		}
 	}
 
-	return out
+	return out, nil
 }
 
 func checkDestinations(moves []move) error {
@@ -156,6 +162,18 @@ func copyMove(from, to string, mode os.FileMode, remove func(string) error) erro
 func isDir(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.IsDir()
+}
+
+// An unreadable folder is not a missing one: only confirmed absence lets a move be dropped.
+func dirState(path string) (bool, error) {
+	info, err := os.Stat(path)
+	switch {
+	case err == nil:
+		return info.IsDir(), nil
+	case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
+		return false, nil
+	}
+	return false, fmt.Errorf("inspect folder %s: %w", path, err)
 }
 
 func exists(path string) bool {

@@ -2029,6 +2029,38 @@ func TestRenamingAnAlbumStopsWhenAGuestsDownloadFolderCannotBeRead(t *testing.T)
 	}
 }
 
+func TestRenamingALocalAlbumStopsWhenItsFolderCannotBeInspected(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("the permission check does not bind root")
+	}
+	f := newRegroupFixture(t)
+	album := f.album("Old")
+	f.localTrack(album, "Song", "Channel/Old/01.flac")
+	artistDir := local(f, "Channel")
+	if err := os.Chmod(artistDir, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(artistDir, 0o755) })
+
+	name := "New"
+	if err := EditAlbums(f.app, []string{album.Id}, AlbumEdit{Name: &name}); err == nil {
+		t.Fatal("the rename went ahead without knowing whether the album folder had to move")
+	}
+	if f.reload(album).GetString("name") != "Old" {
+		t.Fatal("a refused rename changed the album")
+	}
+
+	if err := os.Chmod(artistDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := EditAlbums(f.app, []string{album.Id}, AlbumEdit{Name: &name}); err != nil {
+		t.Fatalf("a rename of a readable folder was refused: %v", err)
+	}
+	if !exists(local(f, "Channel/New/01.flac")) {
+		t.Fatal("the album folder did not follow the rename")
+	}
+}
+
 func TestMergingArtistsJoinsAlbumsThatOnlyDifferInCase(t *testing.T) {
 	f := newRegroupFixture(t)
 	into := f.artistNamed("Main")
@@ -2580,6 +2612,21 @@ func TestIncomingEntriesProjectsOnlyRegularPlayableFiles(t *testing.T) {
 	slices.Sort(titles)
 	if !slices.Equal(titles, []string{"Existing", "Incoming", "Song"}) {
 		t.Fatalf("projected titles = %v, want only regular files and the link satisfied by the incoming destination", titles)
+	}
+}
+
+func TestIncomingEntriesProjectsAlbumFoldersOfAnArtistNamedWithLeadingDots(t *testing.T) {
+	root := t.TempDir()
+	from, to := filepath.Join(root, "Channel"), filepath.Join(root, "..Band")
+	writeFile(t, filepath.Join(from, "Live", "01 - Song.flac"))
+
+	entries, err := incomingEntries([]incomingRequest{{root: root, move: move{from: from, to: to}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := physicalPath(filepath.Join(to, "Live"))
+	if len(entries) != 1 || len(entries[0].keys) != 1 || entries[0].keys[0].dir != want || entries[0].keys[0].title != "Song" {
+		t.Fatalf("entries = %+v, want Song projected into %s", entries, want)
 	}
 }
 

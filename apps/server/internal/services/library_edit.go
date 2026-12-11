@@ -758,7 +758,14 @@ func checkLinks(moves []move) error {
 }
 
 func escapesRoot(album *core.Record, root string, m move) error {
-	if m.from != m.to && isDir(m.from) && !(resolvesWithin(root, m.from) && resolvesWithin(root, m.to)) {
+	if m.from == m.to {
+		return nil
+	}
+	dir, err := dirState(m.from)
+	if err != nil {
+		return err
+	}
+	if dir && !(resolvesWithin(root, m.from) && resolvesWithin(root, m.to)) {
 		return invalidf("the folder of album %s would cross the library boundary: %s to %s", album.Id, m.from, m.to)
 	}
 
@@ -1027,7 +1034,9 @@ func EditAlbums(app core.App, ids []string, edit AlbumEdit) error {
 					}
 				}
 			}
-			moves = planned(moves)
+			if moves, err = planned(moves); err != nil {
+				return err
+			}
 			var requests []incomingRequest
 			seenRequests := map[move]bool{}
 			for _, m := range moves {
@@ -1366,7 +1375,7 @@ func incomingEntries(requests []incomingRequest) ([]playbackEntry, error) {
 		}
 		destination := filepath.Join(request.move.to, rel)
 		albumDir := filepath.Dir(destination)
-		if inRoot, err := filepath.Rel(request.root, albumDir); err == nil && !strings.HasPrefix(inRoot, "..") && strings.Count(inRoot, string(filepath.Separator)) == 1 {
+		if inRoot, err := filepath.Rel(request.root, albumDir); err == nil && inRoot != ".." && !strings.HasPrefix(inRoot, ".."+string(filepath.Separator)) && strings.Count(inRoot, string(filepath.Separator)) == 1 {
 			candidates = append(candidates, candidate{path: path, destination: destination, albumDir: albumDir, file: file, owned: request.owned})
 		}
 	}
@@ -1540,7 +1549,9 @@ func artistRenameMoves(app core.App, artist *core.Record, rename string) ([]move
 		return nil, err
 	}
 	entries = append(entries, incoming...)
-	moves = planned(moves)
+	if moves, err = planned(moves); err != nil {
+		return nil, err
+	}
 	if len(moves) > 0 {
 		if err := checkSharedSourceFolder(folders, artist); err != nil {
 			return nil, err
