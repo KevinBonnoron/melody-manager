@@ -1,7 +1,7 @@
 import { Link } from '@tanstack/react-router';
 import { Download, Loader2, Music2, Pause, Play, Volume2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Badge } from '@/components/ui/badge';
+import { ProviderChip } from '@/components/atoms/provider-chip';
 import { Card, CardContent } from '@/components/ui/card';
 import { useMusicPlayer } from '@/contexts/music-player-context';
 import { resolveAll, useArtistsById } from '@/hooks/use-library-index';
@@ -10,7 +10,7 @@ import { useAlbumTracks } from '@/hooks/use-tracks';
 import { getAlbumDownloadStatus } from '@/lib/album-download-status';
 import { albumTypeLabelKey, distinctiveAlbumType } from '@/lib/album-type';
 import { getAlbumCoverUrl } from '@/lib/cover-url';
-import { cn, getProviderColor } from '@/lib/utils';
+import { cn } from '@/lib/utils';
 import type { Album } from '@/shared';
 import { SelectBox, SelectRing } from '../editor/select-mark';
 import { inSelectionMode, selection, useSelectionOrder } from '../editor/selection';
@@ -60,9 +60,7 @@ export function AlbumCard({ album }: Props) {
 
         {providerType && (
           <div className="absolute top-2 right-2">
-            <Badge variant="secondary" className={`text-xs font-medium shadow-lg backdrop-blur-sm ${getProviderColor(providerType, 'contrast')}`}>
-              {providerType}
-            </Badge>
+            <ProviderChip provider={providerType} iconOnly className="shadow-lg" />
           </div>
         )}
 

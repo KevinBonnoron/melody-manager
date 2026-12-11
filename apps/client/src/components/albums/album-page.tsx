@@ -8,7 +8,7 @@ import { httpOrigin } from '@/lib/http-origin';
 import { formatDuration } from '@/lib/utils';
 import type { Album, Artist, Track } from '@/shared';
 import { LibraryButton } from '../atoms/library-button';
-import { SourceLink } from '../atoms/source-link';
+import { ProviderChip } from '../atoms/provider-chip';
 import { PageHeader } from '../layout/page-header-block';
 import { PlayButton } from '../tracks/play-button';
 import { TrackTable } from '../tracks/track-table';
@@ -85,7 +85,7 @@ export function AlbumPage({ album, tracks, artists }: Props) {
             {source && (
               <>
                 <span>·</span>
-                <SourceLink origin={source.origin} source={source.provider} />
+                <ProviderChip provider={source.provider} href={source.origin} />
               </>
             )}
           </>

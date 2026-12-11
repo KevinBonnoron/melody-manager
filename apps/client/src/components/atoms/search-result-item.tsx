@@ -2,10 +2,10 @@ import type { LucideIcon } from 'lucide-react';
 import { Check, Disc, ExternalLink, Library, Loader2, Music, Plus, User } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge } from '@/components/ui/badge';
+import { ProviderChip } from '@/components/atoms/provider-chip';
 import { Button } from '@/components/ui/button';
 import { CommandItem } from '@/components/ui/command';
-import { formatDuration, getProviderColor } from '@/lib/utils';
+import { formatDuration } from '@/lib/utils';
 import type { AlbumSearchResult, ArtistSearchResult, PlaylistSearchResult, TrackSearchResult } from '@/shared';
 
 export interface LibraryStatus {
@@ -22,11 +22,12 @@ interface SearchResultItemProps {
   title: string;
   subtitle: ReactNode;
   status: LibraryStatus;
+  showProvider: boolean;
   isAdding: boolean;
   onAdd: () => void;
 }
 
-function SearchResultItem({ origin, provider, image, Icon, title, subtitle, status, isAdding, onAdd }: SearchResultItemProps) {
+function SearchResultItem({ origin, provider, image, Icon, title, subtitle, status, showProvider, isAdding, onAdd }: SearchResultItemProps) {
   const { t } = useTranslation();
   const isComplete = status.isInLibrary && !status.tracksInLibrary;
   const isPartial = status.tracksInLibrary && status.totalTracks && status.tracksInLibrary < status.totalTracks;
@@ -45,9 +46,7 @@ function SearchResultItem({ origin, provider, image, Icon, title, subtitle, stat
       <div className="flex-1 min-w-0">
         <div className="flex items-center justify-between gap-2">
           <p className="font-semibold text-card-foreground truncate flex-1">{title}</p>
-          <Badge variant="outline" className={`text-xs flex-shrink-0 ${getProviderColor(provider)}`}>
-            {provider}
-          </Badge>
+          {showProvider && <ProviderChip provider={provider} iconOnly />}
         </div>
         {subtitle}
       </div>
@@ -104,14 +103,15 @@ function Subtitle({ left, right }: { left: string; right?: string }) {
   );
 }
 
-export interface TrackResultItemProps {
-  result: TrackSearchResult;
+interface ResultItemProps<T> {
+  result: T;
   status: LibraryStatus;
+  showProvider: boolean;
   isAdding: boolean;
   onAdd: () => void;
 }
 
-export function TrackResultItem({ result, status, isAdding, onAdd }: TrackResultItemProps) {
+export function TrackResultItem({ result, status, showProvider, isAdding, onAdd }: ResultItemProps<TrackSearchResult>) {
   return (
     <SearchResultItem
       origin={result.origin}
@@ -121,46 +121,26 @@ export function TrackResultItem({ result, status, isAdding, onAdd }: TrackResult
       title={result.title}
       subtitle={<Subtitle left={[result.artist, result.album].filter(Boolean).join(' • ')} right={result.duration ? formatDuration(result.duration) : undefined} />}
       status={status}
+      showProvider={showProvider}
       isAdding={isAdding}
       onAdd={onAdd}
     />
   );
 }
 
-export interface AlbumResultItemProps {
-  result: AlbumSearchResult;
-  status: LibraryStatus;
-  isAdding: boolean;
-  onAdd: () => void;
-}
-
-export function AlbumResultItem({ result, status, isAdding, onAdd }: AlbumResultItemProps) {
+export function AlbumResultItem({ result, status, showProvider, isAdding, onAdd }: ResultItemProps<AlbumSearchResult>) {
   const { t } = useTranslation();
   const right = [result.trackCount ? t('GlobalSearch.tracksCount', { count: result.trackCount }) : null, result.releaseYear].filter(Boolean).join(' • ') || undefined;
-  return <SearchResultItem origin={result.origin} provider={result.provider} image={result.coverUrl ?? ''} Icon={Disc} title={result.name} subtitle={<Subtitle left={result.artist ?? ''} right={right} />} status={status} isAdding={isAdding} onAdd={onAdd} />;
+  return <SearchResultItem origin={result.origin} provider={result.provider} image={result.coverUrl ?? ''} Icon={Disc} title={result.name} subtitle={<Subtitle left={result.artist ?? ''} right={right} />} status={status} showProvider={showProvider} isAdding={isAdding} onAdd={onAdd} />;
 }
 
-export interface ArtistResultItemProps {
-  result: ArtistSearchResult;
-  status: LibraryStatus;
-  isAdding: boolean;
-  onAdd: () => void;
-}
-
-export function ArtistResultItem({ result, status, isAdding, onAdd }: ArtistResultItemProps) {
+export function ArtistResultItem({ result, status, showProvider, isAdding, onAdd }: ResultItemProps<ArtistSearchResult>) {
   const { t } = useTranslation();
   const right = [result.albumCount ? t('GlobalSearch.albumsCount', { count: result.albumCount }) : null, result.trackCount ? t('GlobalSearch.tracksCount', { count: result.trackCount }) : null].filter(Boolean).join(' • ') || undefined;
-  return <SearchResultItem origin={result.origin} provider={result.provider} image={result.coverUrl ?? ''} Icon={User} title={result.name} subtitle={<Subtitle left={result.genres?.join(', ') ?? ''} right={right} />} status={status} isAdding={isAdding} onAdd={onAdd} />;
+  return <SearchResultItem origin={result.origin} provider={result.provider} image={result.coverUrl ?? ''} Icon={User} title={result.name} subtitle={<Subtitle left={result.genres?.join(', ') ?? ''} right={right} />} status={status} showProvider={showProvider} isAdding={isAdding} onAdd={onAdd} />;
 }
 
-export interface PlaylistResultItemProps {
-  result: PlaylistSearchResult;
-  status: LibraryStatus;
-  isAdding: boolean;
-  onAdd: () => void;
-}
-
-export function PlaylistResultItem({ result, status, isAdding, onAdd }: PlaylistResultItemProps) {
+export function PlaylistResultItem({ result, status, showProvider, isAdding, onAdd }: ResultItemProps<PlaylistSearchResult>) {
   const { t } = useTranslation();
   return (
     <SearchResultItem
@@ -171,6 +151,7 @@ export function PlaylistResultItem({ result, status, isAdding, onAdd }: Playlist
       title={result.name}
       subtitle={<Subtitle left={result.owner ?? result.description ?? ''} right={result.trackCount ? t('GlobalSearch.tracksCount', { count: result.trackCount }) : undefined} />}
       status={status}
+      showProvider={showProvider}
       isAdding={isAdding}
       onAdd={onAdd}
     />
