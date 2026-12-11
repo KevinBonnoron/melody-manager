@@ -279,9 +279,59 @@ type retention struct {
 	paths []string
 }
 
+type danglingLink struct {
+	path, target, title string
+	key                 playKey
+}
+
+// danglingScan is a walk of the playback roots made without editMu; a nil scan makes the check walk the roots itself.
+type danglingScan struct {
+	roots []string
+	links []danglingLink
+}
+
+var scanDanglingLinks = func(roots []string) *danglingScan {
+	scan := &danglingScan{roots: roots}
+	playbackFiles(roots, func(root, path string, entry os.DirEntry) {
+		if entry.Type()&fs.ModeSymlink == 0 {
+			return
+		}
+		if file, ok := asPlayable(entry.Name()); ok {
+			if link, ok := danglingLinkAt(root, path, file); ok {
+				scan.links = append(scan.links, link)
+			}
+		}
+	})
+
+	return scan
+}
+
+// A link whose target lies outside its root is not followed by playback, so it cannot start playing a file there.
+func danglingLinkAt(root, path string, file playable) (danglingLink, bool) {
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		return danglingLink{}, false
+	}
+	if _, inside, err := containedPath(root, path); err == nil && !inside {
+		return danglingLink{}, false
+	}
+
+	return danglingLink{path: path, target: physicalPath(path), title: file.title, key: file.key(filepath.Dir(path))}, true
+}
+
+func stillDangling(link danglingLink) bool {
+	info, err := os.Lstat(link.path)
+	if err != nil || info.Mode()&fs.ModeSymlink == 0 {
+		return false
+	}
+	_, err = os.Stat(link.path)
+
+	return errors.Is(err, fs.ErrNotExist) && physicalPath(link.path) == link.target
+}
+
 // Replacing files needs only their own titles and file symlinks that reach them; folder aliases are already refused by the plan's key check.
 // A moved path that does not exist yet is an arriving output: a dangling link to it plays once it is installed, under the link's own title.
-func checkRetainedDownloads(app core.App, roots, moved []string, keeps func(*core.Record, string) bool) error {
+// A batch of arriving outputs only needs the links the caller's scan found outside editMu; replaced files need the walk to find who plays through them.
+func checkRetainedDownloads(app core.App, roots, moved []string, scan *danglingScan, keeps func(*core.Record, string) bool) error {
 	if len(moved) == 0 {
 		return nil
 	}
@@ -305,28 +355,35 @@ func checkRetainedDownloads(app core.App, roots, moved []string, keeps func(*cor
 			return fmt.Errorf("inspect %s: %w", source, err)
 		}
 	}
-	type danglingLink struct {
-		key    playKey
-		target string
+	var links []danglingLink
+	if scan != nil && len(arriving) == len(moved) {
+		links = scan.links
+	} else {
+		playbackFiles(roots, func(root, path string, entry os.DirEntry) {
+			if entry.Type()&fs.ModeSymlink == 0 {
+				return
+			}
+			file, ok := asPlayable(entry.Name())
+			if !ok {
+				return
+			}
+			if len(crossedMoves(path, moved)) > 0 {
+				titles[file.title] = true
+			}
+			if len(arriving) > 0 {
+				if link, ok := danglingLinkAt(root, path, file); ok {
+					links = append(links, link)
+				}
+			}
+		})
 	}
 	var dangling []danglingLink
-	playbackFiles(roots, func(_, path string, entry os.DirEntry) {
-		if entry.Type()&fs.ModeSymlink == 0 {
-			return
+	for _, link := range links {
+		if slices.Contains(arriving, link.target) && stillDangling(link) {
+			titles[link.title] = true
+			dangling = append(dangling, link)
 		}
-		file, ok := asPlayable(entry.Name())
-		if !ok {
-			return
-		}
-		if len(crossedMoves(path, moved)) > 0 {
-			titles[file.title] = true
-		}
-		if len(arriving) > 0 && slices.Contains(arriving, physicalPath(path)) {
-			if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
-				dangling = append(dangling, danglingLink{key: file.key(filepath.Dir(path)), target: physicalPath(path)})
-			}
-		}
-	})
+	}
 	candidates, err := titleCandidates(app, titles)
 	if err != nil {
 		return err
@@ -362,6 +419,10 @@ func checkRetainedDownloads(app core.App, roots, moved []string, keeps func(*cor
 }
 
 func refusedRetentions(app core.App, roots []string, batch []retention) map[string]error {
+	return refusedRetentionsFrom(app, roots, nil, batch)
+}
+
+func refusedRetentionsFrom(app core.App, roots []string, scan *danglingScan, batch []retention) map[string]error {
 	owner := map[string]string{}
 	var moved []string
 	for _, r := range batch {
@@ -373,7 +434,7 @@ func refusedRetentions(app core.App, roots []string, batch []retention) map[stri
 	if len(moved) == 0 {
 		return nil
 	}
-	err := checkRetained(app, roots, moved, func(player *core.Record, path string) bool { return owner[path] == player.Id })
+	err := checkRetained(app, roots, moved, scan, func(player *core.Record, path string) bool { return owner[path] == player.Id })
 	if err == nil {
 		return nil
 	}
@@ -381,8 +442,8 @@ func refusedRetentions(app core.App, roots []string, batch []retention) map[stri
 		return map[string]error{batch[0].id: err}
 	}
 	refused := map[string]error{}
-	maps.Copy(refused, refusedRetentions(app, roots, batch[:len(batch)/2]))
-	maps.Copy(refused, refusedRetentions(app, roots, batch[len(batch)/2:]))
+	maps.Copy(refused, refusedRetentionsFrom(app, roots, scan, batch[:len(batch)/2]))
+	maps.Copy(refused, refusedRetentionsFrom(app, roots, scan, batch[len(batch)/2:]))
 
 	return refused
 }
@@ -408,7 +469,7 @@ func setAside(dir *os.Root, path string, want os.FileInfo) (string, error) {
 		return aside, err
 	}
 	if linkAside(dir, base, name) == nil {
-		linked, err := dir.Stat(name)
+		linked, err := dir.Lstat(name)
 		if err == nil && !sameContent(linked, want) {
 			err = errPredecessorChanged
 		}
@@ -883,6 +944,8 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 				}
 			}
 
+			// Walking the roots can stall on a mount, so it happens here; the locked check revalidates the links it found.
+			scan := scanDanglingLinks(localRoots(app))
 			again, stop := func() (again []*encodedPart, stop bool) {
 				editMu.Lock()
 				defer editMu.Unlock()
@@ -972,7 +1035,10 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 					settled = append(settled, in)
 					retained = append(retained, retention{id: in.pub.track.Id, paths: overwritten})
 				}
-				refused := refusedRetentions(app, roots, retained)
+				if scan != nil && !slices.Equal(scan.roots, roots) {
+					scan = nil
+				}
+				refused := refusedRetentionsFrom(app, roots, scan, retained)
 				for _, in := range settled {
 					if err := refused[in.pub.track.Id]; err != nil {
 						in.discard()
