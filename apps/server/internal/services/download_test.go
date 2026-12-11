@@ -1043,10 +1043,10 @@ func TestDownloadAlbumCopiesAPredecessorBackupWithoutTheEditLock(t *testing.T) {
 	})
 	linkAside = func(*os.Root, string, string) error { return syscall.EPERM }
 	copies := 0
-	copyAside = func(dir *os.Root, from, to string, mode os.FileMode) error {
+	copyAside = func(dir *os.Root, from, to string, mode os.FileMode, want os.FileInfo) error {
 		copies++
 		if copies == 1 {
-			if err := wasCopy(dir, from, to, mode); err != nil {
+			if err := wasCopy(dir, from, to, mode, want); err != nil {
 				return err
 			}
 			name := "Renamed"
@@ -1065,7 +1065,7 @@ func TestDownloadAlbumCopiesAPredecessorBackupWithoutTheEditLock(t *testing.T) {
 			}
 			return nil
 		}
-		return wasCopy(dir, from, to, mode)
+		return wasCopy(dir, from, to, mode, want)
 	}
 
 	if task := runDownload(t, f, album); task.Status != tasks.Completed || task.Error != "" {
@@ -1089,14 +1089,14 @@ func TestDownloadAlbumRevalidatesAPredecessorAfterCopyingItsBackup(t *testing.T)
 	t.Cleanup(func() { linkAside, copyAside = wasLink, wasCopy })
 	linkAside = func(*os.Root, string, string) error { return syscall.EPERM }
 	copies := 0
-	copyAside = func(dir *os.Root, from, to string, mode os.FileMode) error {
+	copyAside = func(dir *os.Root, from, to string, mode os.FileMode, want os.FileInfo) error {
 		copies++
 		if copies == 1 {
 			if err := dir.WriteFile(from, []byte("changed"), 0o644); err != nil {
 				t.Error(err)
 			}
 		}
-		return wasCopy(dir, from, to, mode)
+		return wasCopy(dir, from, to, mode, want)
 	}
 	f.app.OnRecordUpdate("tracks").BindFunc(func(e *core.RecordEvent) error {
 		return errors.New("database unavailable")
@@ -1131,6 +1131,10 @@ func TestPredecessorBackupsStayInTheirPinnedDirectoryAfterItsPathIsReplaced(t *t
 			if err := os.WriteFile(path, []byte("original"), 0o644); err != nil {
 				t.Fatal(err)
 			}
+			want, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
 			dir, err := os.OpenRoot(original)
 			if err != nil {
 				t.Fatal(err)
@@ -1148,7 +1152,7 @@ func TestPredecessorBackupsStayInTheirPinnedDirectoryAfterItsPathIsReplaced(t *t
 				t.Cleanup(func() { linkAside = was })
 				linkAside = func(*os.Root, string, string) error { return syscall.EPERM }
 			}
-			aside, err := setAside(dir, path)
+			aside, err := setAside(dir, path, want)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1163,6 +1167,117 @@ func TestPredecessorBackupsStayInTheirPinnedDirectoryAfterItsPathIsReplaced(t *t
 			backup.discard()
 			if names := entryNames(t, moved); !slices.Equal(names, []string{"Song.m4a"}) {
 				t.Fatalf("moved directory contains %v after cleanup", names)
+			}
+		})
+	}
+}
+
+func TestDownloadAlbumDoesNotRestoreAnotherPublicationsCutFromABackupTakenDuringIt(t *testing.T) {
+	for _, fallback := range []bool{false, true} {
+		name := "hardlink"
+		if fallback {
+			name = "copy"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newRegroupFixture(t)
+			album := f.album("Album")
+			f.track(album, "Song", nil)
+			stubDownloads(t)
+			wasLink, wasCopy := linkAside, copyAside
+			t.Cleanup(func() { linkAside, copyAside = wasLink, wasCopy })
+			out := filepath.Join(f.root, "Channel", "Album", "01 - Song.m4a")
+			// Another publication's cut sits at the output while the backup is taken, then it rolls back to the original.
+			during := func(dir *os.Root, from string, capture func() error) error {
+				path, parked := filepath.Join(dir.Name(), from), filepath.Join(dir.Name(), "parked")
+				if err := os.Rename(path, parked); err != nil {
+					t.Error(err)
+				}
+				if err := os.WriteFile(path, []byte("another publication's cut"), 0o644); err != nil {
+					t.Error(err)
+				}
+				err := capture()
+				if rollback := errors.Join(os.Remove(path), os.Rename(parked, path)); rollback != nil {
+					t.Error(rollback)
+				}
+				return err
+			}
+			backups := 0
+			if fallback {
+				linkAside = func(*os.Root, string, string) error { return syscall.EPERM }
+				copyAside = func(dir *os.Root, from, to string, mode os.FileMode, want os.FileInfo) error {
+					if backups++; backups > 1 {
+						return wasCopy(dir, from, to, mode, want)
+					}
+					return during(dir, from, func() error { return wasCopy(dir, from, to, mode, want) })
+				}
+			} else {
+				linkAside = func(dir *os.Root, from, to string) error {
+					if backups++; backups > 1 {
+						return wasLink(dir, from, to)
+					}
+					return during(dir, from, func() error { return wasLink(dir, from, to) })
+				}
+			}
+			f.app.OnRecordUpdate("tracks").BindFunc(func(e *core.RecordEvent) error {
+				return errors.New("database unavailable")
+			})
+
+			if task := runDownload(t, f, album); task.Status != tasks.Failed || !strings.Contains(task.Error, "record the download") {
+				t.Fatalf("task = %+v, want the failed save reported", task)
+			}
+			if backups != 2 {
+				t.Fatalf("%d backups, want the one taken during the other publication retried", backups)
+			}
+			if data, err := os.ReadFile(out); err != nil || string(data) != "Song" {
+				t.Fatalf("the restored output holds %q (%v), want the original file", data, err)
+			}
+			if names := entryNames(t, filepath.Dir(out)); !slices.Equal(names, []string{"01 - Song.m4a"}) {
+				t.Fatalf("the album folder holds %v, want no staged or backup files", names)
+			}
+		})
+	}
+}
+
+func TestDownloadAlbumRefusesAnOutputATrackAlreadyHasADanglingLinkTo(t *testing.T) {
+	for _, linked := range []bool{false, true} {
+		name := "without a link"
+		if linked {
+			name = "with a link"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newRegroupFixture(t)
+			album, other := f.album("Album"), f.album("Other")
+			song := f.track(album, "Song", nil)
+			f.track(other, "Encore", nil)
+			song.Set("availability", AvailabilityStream)
+			f.save(song)
+			out := filepath.Join(f.root, "Channel", "Album", "01 - Song.m4a")
+			link := filepath.Join(f.root, "Channel", "Other", "01 - Encore.m4a")
+			if err := os.Remove(out); err != nil {
+				t.Fatal(err)
+			}
+			if linked {
+				if err := os.Remove(link); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(out, link); err != nil {
+					t.Skipf("no symlinks here: %v", err)
+				}
+			}
+			stubDownloads(t)
+
+			task := runDownload(t, f, album)
+			if !linked {
+				if task.Status != tasks.Completed || !exists(out) {
+					t.Fatalf("task = %+v, exists = %v, want the new output published", task, exists(out))
+				}
+				return
+			}
+			if task.Status != tasks.Failed || !strings.Contains(task.Error, errAmbiguousDownloadedFile.Error()) {
+				t.Fatalf("task = %+v, want the publication refused as ambiguous", task)
+			}
+			if exists(out) {
+				t.Fatal("the output was installed although another track's link would start playing it")
 			}
 		})
 	}
@@ -1763,15 +1878,25 @@ func TestDownloadTracksResultSurvivesClearingTaskHistory(t *testing.T) {
 	}
 }
 
-type flakyLookupApp struct {
-	core.App
-	lookups *int
+type albumLookupFailure struct {
+	track   string
+	current string
+	failed  bool
 }
 
+type flakyLookupApp struct {
+	core.App
+	failure *albumLookupFailure
+}
+
+// The first album lookup made while handling the named track fails, whichever order the tracks are handled in.
 func (a flakyLookupApp) FindRecordById(collection any, id string, options ...func(*dbx.SelectQuery) error) (*core.Record, error) {
-	if collection == "albums" {
-		*a.lookups++
-		if *a.lookups == 2 {
+	switch collection {
+	case "tracks":
+		a.failure.current = id
+	case "albums":
+		if a.failure.current == a.failure.track && !a.failure.failed {
+			a.failure.failed = true
 			return nil, errors.New("album lookup failed")
 		}
 	}
@@ -1793,8 +1918,7 @@ func TestDownloadTracksCountsARecutDroppedByALookupFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lookups := 0
-	app := flakyLookupApp{App: f.app, lookups: &lookups}
+	app := flakyLookupApp{App: f.app, failure: &albumLookupFailure{track: first.Id}}
 	svc := tasks.New()
 	task := svc.Create("download", "Album")
 
@@ -1933,8 +2057,14 @@ func TestDownloadAlbumFlushesAtTheStagedPartLimit(t *testing.T) {
 	tempBytes, tempParts = 1<<30, 2
 	t.Cleanup(func() { tempBytes, tempParts = wasBudget, wasParts })
 	encodes := 0
-	saveSegment = func(_ context.Context, _ string, _, _ float64, out string, _ ...ffmpeg.Tag) error {
+	var encoded []string
+	saveSegment = func(_ context.Context, _ string, _, _ float64, out string, tags ...ffmpeg.Tag) error {
 		encodes++
+		for _, tag := range tags {
+			if tag.Name == "title" {
+				encoded = append(encoded, tag.Value)
+			}
+		}
 		var previous []string
 		for _, name := range entryNames(t, f.root) {
 			if name != filepath.Base(out) && strings.HasPrefix(name, stagedPrefix) {
@@ -1945,7 +2075,7 @@ func TestDownloadAlbumFlushesAtTheStagedPartLimit(t *testing.T) {
 			t.Errorf("%d earlier staged parts remain during encode %d, want at most one", len(previous), encodes)
 		}
 		if encodes == 3 {
-			for _, title := range titles[:2] {
+			for _, title := range encoded[:2] {
 				path := filepath.Join(f.root, "Channel", "Album", "01 - "+title+".m4a")
 				if data, err := os.ReadFile(path); err != nil || len(data) != 0 {
 					t.Errorf("%s holds %q (%v), want its flushed empty cut", title, data, err)
@@ -2022,14 +2152,14 @@ func TestDownloadAlbumBoundsTheSpaceHeldByPredecessorBackups(t *testing.T) {
 	tempBytes = 10
 	linkAside = func(*os.Root, string, string) error { return syscall.EPERM }
 	copies := 0
-	copyAside = func(dir *os.Root, from, to string, mode os.FileMode) error {
+	copyAside = func(dir *os.Root, from, to string, mode os.FileMode, want os.FileInfo) error {
 		for _, name := range entryNames(t, dir.Name()) {
 			if strings.HasPrefix(name, stagedPrefix) {
 				t.Error("a predecessor backup was still held while another was copied")
 			}
 		}
 		copies++
-		return wasCopy(dir, from, to, mode)
+		return wasCopy(dir, from, to, mode, want)
 	}
 	albumDir := filepath.Join(f.root, "Channel", "Album")
 	for _, name := range entryNames(t, albumDir) {
