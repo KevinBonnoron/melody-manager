@@ -32,14 +32,14 @@ func TestPlannedSkipsWhatIsNotThere(t *testing.T) {
 	here := filepath.Join(root, "here")
 	mkdirs(t, here)
 
-	got := planned([]move{
+	got, err := planned([]move{
 		{from: here, to: filepath.Join(root, "moved")},
 		{from: filepath.Join(root, "absent"), to: filepath.Join(root, "elsewhere")},
 		{from: here, to: here},
 	})
 
-	if len(got) != 1 || got[0].from != here {
-		t.Fatalf("got %+v", got)
+	if err != nil || len(got) != 1 || got[0].from != here {
+		t.Fatalf("got %+v, %v", got, err)
 	}
 }
 
