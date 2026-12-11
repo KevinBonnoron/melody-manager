@@ -1,7 +1,7 @@
 import { ListMusic, Music2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { LibraryButton } from '@/components/atoms/library-button';
-import { SourceLink } from '@/components/atoms/source-link';
+import { ProviderChip } from '@/components/atoms/provider-chip';
 import { PageHeader } from '@/components/layout/page-header-block';
 import { PlayButton } from '@/components/tracks/play-button';
 import { TrackTable } from '@/components/tracks/track-table';
@@ -50,7 +50,7 @@ export function PlaylistPage({ playlist, tracks }: Props) {
             {origin && (
               <>
                 <span>·</span>
-                <SourceLink origin={origin} source={tracks[0]?.source} />
+                <ProviderChip provider={tracks[0]?.source} href={origin} />
               </>
             )}
           </>

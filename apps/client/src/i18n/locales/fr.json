@@ -500,10 +500,6 @@
       "CREDENTIALS_REQUIRED": "{{provider}} nécessite des identifiants pour afficher des résultats.",
       "configure": "Configurer →"
     },
-    "filters": {
-      "allGenres": "Tous les genres",
-      "clearGenre": "Effacer le filtre de genre"
-    },
     "history": {
       "title": "Recherches récentes",
       "clear": "Effacer l'historique",
@@ -1279,7 +1275,7 @@
       "subtitle": "Tes artistes, tes morceaux, tes heures, et l'auditeur que tu as été."
     }
   },
-  "SourceLink": {
+  "ProviderChip": {
     "open": "Ouvrir sur {{name}}"
   }
 }

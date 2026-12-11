@@ -155,6 +155,8 @@ export function AddMusicButton() {
     return results.filter((result) => result.provider === selectedProvider.type);
   }, [results, selectedProvider]);
 
+  const showProvider = useMemo(() => new Set(filteredResults.map((r) => r.provider)).size > 1, [filteredResults]);
+
   const filteredArtists = useMemo(() => filteredResults.filter(isArtistResult), [filteredResults]);
   const filteredAlbums = useMemo(() => filteredResults.filter(isAlbumResult), [filteredResults]);
   const filteredTracks = useMemo(() => filteredResults.filter(isTrackResult), [filteredResults]);
@@ -204,7 +206,7 @@ export function AddMusicButton() {
               {filteredTracks.length > 0 && (
                 <CommandGroup heading={t('GlobalSearch.tracks')} className="[&_[cmdk-group-heading]]:text-sm [&_[cmdk-group-heading]]:text-foreground [&_[cmdk-group-heading]]:py-2 border-b border-border/50">
                   {filteredTracks.map((result) => (
-                    <TrackResultItem key={`track-${result.origin}`} result={result} status={getLibraryStatus(result)} isAdding={addingUrls.has(result.origin)} onAdd={() => handleAdd(result)} />
+                    <TrackResultItem key={`track-${result.origin}`} result={result} status={getLibraryStatus(result)} isAdding={addingUrls.has(result.origin)} onAdd={() => handleAdd(result)} showProvider={showProvider} />
                   ))}
                 </CommandGroup>
               )}
@@ -212,7 +214,7 @@ export function AddMusicButton() {
               {filteredAlbums.length > 0 && (
                 <CommandGroup heading={t('GlobalSearch.albums')} className="[&_[cmdk-group-heading]]:text-sm [&_[cmdk-group-heading]]:text-foreground [&_[cmdk-group-heading]]:py-2 border-b border-border/50">
                   {filteredAlbums.map((result) => (
-                    <AlbumResultItem key={`album-${result.origin}`} result={result} status={getLibraryStatus(result)} isAdding={addingUrls.has(result.origin)} onAdd={() => handleAdd(result)} />
+                    <AlbumResultItem key={`album-${result.origin}`} result={result} status={getLibraryStatus(result)} isAdding={addingUrls.has(result.origin)} onAdd={() => handleAdd(result)} showProvider={showProvider} />
                   ))}
                 </CommandGroup>
               )}
@@ -220,7 +222,7 @@ export function AddMusicButton() {
               {filteredPlaylists.length > 0 && (
                 <CommandGroup heading={t('GlobalSearch.playlists')} className="[&_[cmdk-group-heading]]:text-sm [&_[cmdk-group-heading]]:text-foreground [&_[cmdk-group-heading]]:py-2 border-b border-border/50">
                   {filteredPlaylists.map((result) => (
-                    <PlaylistResultItem key={`playlist-${result.origin}`} result={result} status={getLibraryStatus(result)} isAdding={addingUrls.has(result.origin)} onAdd={() => handleAdd(result)} />
+                    <PlaylistResultItem key={`playlist-${result.origin}`} result={result} status={getLibraryStatus(result)} isAdding={addingUrls.has(result.origin)} onAdd={() => handleAdd(result)} showProvider={showProvider} />
                   ))}
                 </CommandGroup>
               )}
@@ -228,7 +230,7 @@ export function AddMusicButton() {
               {filteredArtists.length > 0 && (
                 <CommandGroup heading={t('GlobalSearch.artists')} className="[&_[cmdk-group-heading]]:text-sm [&_[cmdk-group-heading]]:text-foreground [&_[cmdk-group-heading]]:py-2 border-b border-border/50">
                   {filteredArtists.map((result) => (
-                    <ArtistResultItem key={`artist-${result.origin}`} result={result} status={getLibraryStatus(result)} isAdding={addingUrls.has(result.origin)} onAdd={() => handleAdd(result)} />
+                    <ArtistResultItem key={`artist-${result.origin}`} result={result} status={getLibraryStatus(result)} isAdding={addingUrls.has(result.origin)} onAdd={() => handleAdd(result)} showProvider={showProvider} />
                   ))}
                 </CommandGroup>
               )}

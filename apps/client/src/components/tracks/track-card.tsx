@@ -1,11 +1,12 @@
 import { Link } from '@tanstack/react-router';
 import { Loader2, Music2, Pause, Play, Volume2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { ProviderChip } from '@/components/atoms/provider-chip';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent } from '@/components/ui/card';
 import { resolveAll, useAlbumsById, useArtistsById, useGenresById } from '@/hooks/use-library-index';
 import { getAlbumCoverUrl } from '@/lib/cover-url';
-import { formatDuration, getProviderColor } from '@/lib/utils';
+import { formatDuration } from '@/lib/utils';
 import type { Track } from '@/shared';
 
 interface Props {
@@ -35,9 +36,7 @@ export function TrackCard({ track, onPlay, isPlaying, isLoading }: Props) {
         {album && getAlbumCoverUrl(album) ? <img src={getAlbumCoverUrl(album)} alt={track.title} className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105" /> : <Music2 className="h-8 w-8 sm:h-12 sm:w-12 text-primary/60" />}
 
         <div className="absolute top-2 right-2 z-10">
-          <Badge variant="secondary" className={`text-xs font-medium shadow-lg backdrop-blur-sm ${getProviderColor(track.source, 'contrast')}`}>
-            {track.source}
-          </Badge>
+          <ProviderChip provider={track.source} iconOnly className="shadow-lg" />
         </div>
 
         <div className="absolute inset-x-0 bottom-0 h-2/3 bg-gradient-to-t from-black/80 via-black/40 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300" />

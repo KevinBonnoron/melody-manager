@@ -9,6 +9,8 @@ import { albumsClient } from '@/clients/albums.client';
 import { artistsClient } from '@/clients/artists.client';
 import { playlistsClient } from '@/clients/playlists.client';
 import { tracksClient } from '@/clients/tracks.client';
+import { FilterChip, SourceFilterChip } from '@/components/atoms/filter-chip';
+import { ProviderChip } from '@/components/atoms/provider-chip';
 import { ProviderConnectDialog } from '@/components/providers/provider-connect-dialog';
 import { canImportSource, canSearchSource, isUserConnectable } from '@/components/sources/source-status';
 import { Button } from '@/components/ui/button';
@@ -29,7 +31,7 @@ import { useTracks } from '@/hooks/use-tracks';
 import { getAlbumCoverUrl, getArtistCoverUrl } from '@/lib/cover-url';
 import { fromTrack } from '@/lib/from-track';
 import { getSourceColor } from '@/lib/source-colors';
-import { cn, formatDuration, getProviderColor } from '@/lib/utils';
+import { cn, formatDuration } from '@/lib/utils';
 import type { Album, Artist, SearchResult, Track } from '@/shared';
 import { isAlbumResult, isArtistResult, isPlaylistResult, isTrackResult } from '@/shared';
 import { announcedPreview, shownPreviews, supportsTrackPreview } from './track-preview';
@@ -217,6 +219,7 @@ export function SearchExperience({ variant = 'page', initialQuery = '', onNaviga
 
   const suggestedAlbums = useMemo(() => albums.slice(0, 4), [albums]);
   const visibleExternal = useMemo(() => (scope === ALL ? externalResults : externalResults.filter((r) => r.provider === scope)), [externalResults, scope]);
+  const showExternalProvider = useMemo(() => new Set(visibleExternal.map((r) => r.provider)).size > 1, [visibleExternal]);
 
   const shownPreviewUrls = useMemo(() => {
     const drawn = visibleExternal.filter((result) => isTrackResult(result) && supportsTrackPreview(result.provider)).map((result) => result.origin);
@@ -328,47 +331,18 @@ export function SearchExperience({ variant = 'page', initialQuery = '', onNaviga
       {!urlMatch && (
         <div className="flex items-center gap-2">
           <div className="flex min-w-0 flex-1 gap-2 overflow-x-auto pb-1">
-            <button
-              type="button"
-              className={cn(
-                'inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-[12.5px] font-medium border transition-all whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
-                scope === ALL ? 'bg-muted/50 border-primary-border text-foreground' : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/30',
-              )}
-              onClick={() => setScope(ALL)}
-            >
+            <FilterChip active={scope === ALL} onClick={() => setScope(ALL)}>
               {t('LibraryPage.tabAll')}
-            </button>
+            </FilterChip>
 
-            <button
-              type="button"
-              className={cn(
-                'inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-[12.5px] font-medium border transition-all whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
-                scope === 'library' ? 'bg-muted/50 border-primary-border text-foreground' : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/30',
-              )}
-              onClick={() => setScope(scope === 'library' ? ALL : 'library')}
-            >
+            <FilterChip active={scope === 'library'} onClick={() => setScope(scope === 'library' ? ALL : 'library')}>
               <Library className="h-3.5 w-3.5" />
               {t('SearchPage.myLibrary')}
-            </button>
+            </FilterChip>
 
-            {searchableProviders.map((p) => {
-              const isActive = scope === p.type;
-              const label = manifests.find((m) => m.id === p.type)?.name ?? p.type.charAt(0).toUpperCase() + p.type.slice(1);
-              return (
-                <button
-                  type="button"
-                  key={p.id}
-                  className={cn(
-                    'inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-[12.5px] font-medium border transition-all whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
-                    isActive ? 'bg-muted/50 border-primary-border text-foreground' : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/30',
-                  )}
-                  onClick={() => setScope(isActive ? ALL : p.type)}
-                >
-                  <span className="w-2 h-2 rounded-full" style={{ backgroundColor: getSourceColor(p.type) }} />
-                  {label}
-                </button>
-              );
-            })}
+            {searchableProviders.map((p) => (
+              <SourceFilterChip key={p.id} provider={p.type} active={scope === p.type} onClick={() => setScope(scope === p.type ? ALL : p.type)} />
+            ))}
           </div>
 
           {variant === 'overlay' && trimmedQuery && (
@@ -604,7 +578,7 @@ export function SearchExperience({ variant = 'page', initialQuery = '', onNaviga
                         {isTrackResult(result) && result.duration ? ` · ${formatDuration(result.duration)}` : ''}
                       </div>
                     </div>
-                    <span className={`w-[76px] shrink-0 rounded border px-1.5 py-0.5 text-center text-[10px] ${getProviderColor(result.provider)}`}>{result.provider}</span>
+                    {showExternalProvider && <ProviderChip provider={result.provider} iconOnly />}
                     {canPreview && (
                       <button
                         type="button"

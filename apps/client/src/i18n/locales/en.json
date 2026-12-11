@@ -500,10 +500,6 @@
       "CREDENTIALS_REQUIRED": "{{provider}} requires credentials to show results.",
       "configure": "Configure →"
     },
-    "filters": {
-      "allGenres": "All genres",
-      "clearGenre": "Clear genre filter"
-    },
     "history": {
       "title": "Recent searches",
       "clear": "Clear history",
@@ -592,7 +588,7 @@
   },
   "ProviderCard": {
     "local": {
-      "title": "Local",
+      "title": "Local Files",
       "description": "Scan your local music files",
       "fields": {
         "path": {
@@ -1279,7 +1275,7 @@
       "subtitle": "Your top artists, your songs, your hours, and who you were as a listener."
     }
   },
-  "SourceLink": {
+  "ProviderChip": {
     "open": "Open on {{name}}"
   }
 }
