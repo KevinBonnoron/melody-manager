@@ -3,6 +3,8 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -50,11 +52,11 @@ func TestResyncKeepsManualNumbersAndNumbersTheRest(t *testing.T) {
 		return rec.GetString("title"), meta
 	}
 	title, meta := read(first.Id)
-	if title != "One" || *meta.EndTime != 90 || *meta.TrackNumber != 7 || *meta.DiscNumber != 2 || *meta.TotalTracks != 12 {
+	if title != "One" || meta.EndTime == nil || *meta.EndTime != 90 || meta.TrackNumber == nil || *meta.TrackNumber != 7 || meta.DiscNumber == nil || *meta.DiscNumber != 2 || meta.TotalTracks == nil || *meta.TotalTracks != 12 {
 		t.Errorf("edited chapter: %q %+v, want new timing and title with track 7 on disc 2 kept", title, meta)
 	}
 	title, meta = read(second.Id)
-	if title != "Two" || *meta.StartTime != 90 || *meta.TrackNumber != 2 || *meta.DiscNumber != 1 || *meta.TotalTracks != 2 {
+	if title != "Two" || meta.StartTime == nil || *meta.StartTime != 90 || meta.TrackNumber == nil || *meta.TrackNumber != 2 || meta.DiscNumber == nil || *meta.DiscNumber != 1 || meta.TotalTracks == nil || *meta.TotalTracks != 2 {
 		t.Errorf("legacy chapter: %q %+v, want it numbered by position on disc 1", title, meta)
 	}
 }
@@ -1136,6 +1138,24 @@ func TestMatchChaptersAssignsUntimedTitlesAlongsideTimedTracks(t *testing.T) {
 	}
 }
 
+func heaviestPairs(weight [][]float64) [][2]int {
+	m := 0
+	if len(weight) > 0 {
+		m = len(weight[0])
+	}
+	pairs, _ := heaviestComponentPairs(positiveComponents(weight), len(weight), m)
+	return pairs
+}
+
+func pairsWeight(weight [][]float64, pairs [][2]int) float64 {
+	sum := 0.0
+	for _, pair := range pairs {
+		sum += weight[pair[0]][pair[1]]
+	}
+
+	return sum
+}
+
 func TestHeaviestPairsSolvesPositiveComponentsWithoutIsolatedRowsOrColumns(t *testing.T) {
 	weight := [][]float64{
 		{0, 0, 0, 0, 0, 0},
@@ -1201,8 +1221,8 @@ func TestResyncCountsCurrentTracksWhenExtractionFails(t *testing.T) {
 	ResyncAlbum(t.Context(), orderedResyncApp{f.app}, svc, nil, task.ID, album.Id)
 
 	got, _ := svc.Get(task.ID)
-	if got.Status != tasks.Completed || got.Skipped != 1 || !strings.Contains(got.Error, "chapter extraction failed") {
-		t.Fatalf("task = %+v, want only the failed origin's current chapter-bearing member counted", got)
+	if got.Status != tasks.Completed || got.Skipped != 2 || !strings.Contains(got.Error, "chapter extraction failed") {
+		t.Fatalf("task = %+v, want the failed origin's current chapter-bearing member and the origin that returned no chapters counted", got)
 	}
 	if meta := metadataOf(f, good); meta["endTime"] != float64(90) {
 		t.Fatalf("the later video was not processed: metadata %v", meta)
@@ -1396,4 +1416,159 @@ func TestResyncAlternateCheckKeepsUnaffectedComponentAssignment(t *testing.T) {
 	if len(matches) != 2 || got[wide.Id] != 3 || got[narrow.Id] != 2 {
 		t.Fatalf("matches = %+v, want the unaffected component's optimum kept", matches)
 	}
+}
+
+func TestResyncReportsChapterTracksWhenTheSourceReturnsNoChapters(t *testing.T) {
+	f := newRegroupFixture(t)
+	album := f.album("Chapters")
+	chapterTrack := f.track(album, "Song", map[string]any{"startTime": 0, "endTime": 100})
+	f.track(album, "Plain", nil)
+
+	wasExtract := extractTrackInfo
+	t.Cleanup(func() { extractTrackInfo = wasExtract })
+	extractTrackInfo = func(_ context.Context, origin, _ string) (*ytdlp.TrackInfo, error) {
+		return &ytdlp.TrackInfo{}, nil
+	}
+	svc := tasks.New()
+	task := svc.Create("resync", "Chapters")
+	ResyncAlbum(t.Context(), f.app, svc, nil, task.ID, album.Id)
+	got, _ := svc.Get(task.ID)
+	if got.Status != tasks.Completed || got.Skipped != 1 || !strings.Contains(got.Error, "returned no chapters") {
+		t.Fatalf("task = %+v, want the chapter track counted with the missing chapters explained", got)
+	}
+	if meta := metadataOf(f, chapterTrack); meta["endTime"] != float64(100) {
+		t.Fatalf("metadata = %v, want the bounds kept", meta)
+	}
+
+	if err := f.app.Delete(f.reload(chapterTrack)); err != nil {
+		t.Fatal(err)
+	}
+	task = svc.Create("resync", "Chapters")
+	ResyncAlbum(t.Context(), f.app, svc, nil, task.ID, album.Id)
+	got, _ = svc.Get(task.ID)
+	if got.Status != tasks.Completed || got.Skipped != 0 || got.Error != "" {
+		t.Fatalf("task = %+v, want an origin without chapter tracks left alone", got)
+	}
+}
+
+func TestResyncStreamOnlyTrackKeepsRecordedInstalledCut(t *testing.T) {
+	f := newRegroupFixture(t)
+	album := f.album("Chapters")
+	track := f.track(album, "Song", map[string]any{"startTime": 0, "endTime": 100, "cutStart": 0, "cutEnd": 100})
+	track.Set("availability", AvailabilityStream)
+	f.save(track)
+	path := filepath.Join(f.root, "Channel", "Chapters", "01 - Song.m4a")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
+	chapter := ytdlp.Chapter{Title: "Song", StartTime: 0, EndTime: 90}
+	task := resyncWith(t, f, album, chapter)
+	meta := metadataOf(f, track)
+	if task.Skipped != 0 || meta["endTime"] != float64(90) || meta["cutStart"] != float64(0) || meta["cutEnd"] != float64(100) {
+		t.Fatalf("task = %+v, metadata = %v, want the new bounds with the recorded installed cut kept", task, meta)
+	}
+	if err := os.WriteFile(path, []byte("Song"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	task = resyncWith(t, f, album, chapter)
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "cut 0-90" || task.Skipped != 0 {
+		t.Fatalf("task = %+v, restored file holds %q (%v), want it cut again", task, data, err)
+	}
+}
+
+func referenceTied(weight [][]float64) map[[2]int]bool {
+	pairs := heaviestPairs(weight)
+	best := pairsWeight(weight, pairs)
+	tied := map[[2]int]bool{}
+	for _, pair := range pairs {
+		kept := weight[pair[0]][pair[1]]
+		weight[pair[0]][pair[1]] = 0
+		if pairsWeight(weight, heaviestPairs(weight)) >= best-1e-9 {
+			tied[pair] = true
+		}
+		weight[pair[0]][pair[1]] = kept
+	}
+
+	return tied
+}
+
+func TestHeaviestComponentPairsTiesMatchSolvingWithoutEachPair(t *testing.T) {
+	random := rand.New(rand.NewPCG(1, 2))
+	for round := range 4000 {
+		n, m := 1+random.IntN(7), 1+random.IntN(7)
+		weight := make([][]float64, n)
+		for i := range weight {
+			weight[i] = make([]float64, m)
+			for j := range weight[i] {
+				if random.IntN(10) < 6 {
+					weight[i][j] = float64(1 + random.IntN(3))
+				}
+			}
+		}
+		pairs, tied := heaviestComponentPairs(positiveComponents(weight), n, m)
+		want := referenceTied(weight)
+		for _, pair := range pairs {
+			if tied[pair] != want[pair] {
+				t.Fatalf("round %d: weight %v pair %v tied = %v, want %v", round, weight, pair, tied[pair], want[pair])
+			}
+		}
+	}
+}
+
+func chapterTracks(n int) []*core.Record {
+	collection := core.NewBaseCollection("tracks")
+	collection.Fields.Add(&core.TextField{Name: "title"}, &core.JSONField{Name: "metadata"})
+	tracks := make([]*core.Record, n)
+	for i := range tracks {
+		start, end := float64(10*i), float64(10*i+10)
+		track := core.NewRecord(collection)
+		track.Id = fmt.Sprintf("track%05d", i)
+		track.Set("title", fmt.Sprintf("Track %d", i))
+		track.Set("metadata", domain.TrackMetadata{StartTime: &start, EndTime: &end})
+		tracks[i] = track
+	}
+
+	return tracks
+}
+
+func TestMatchChaptersLargeOverlapGraphIsDecidedQuickly(t *testing.T) {
+	const count = 800
+	chaptersFrom := func(first, shift float64, n int) []ytdlp.Chapter {
+		chapters := make([]ytdlp.Chapter, n)
+		for j := range chapters {
+			start := first + float64(10*j) + shift
+			chapters[j] = ytdlp.Chapter{Title: fmt.Sprintf("Chapter %d", j), StartTime: start, EndTime: start + 10}
+		}
+		return chapters
+	}
+
+	t.Run("unique pairing", func(t *testing.T) {
+		const count = 300
+		began := time.Now()
+		matches, ambiguous, unmatched := matchChapters(chapterTracks(count), chaptersFrom(0, 5, count))
+		if len(matches) != count || len(ambiguous) != 0 || len(unmatched) != 0 {
+			t.Fatalf("matches = %d, ambiguous = %d, unmatched = %d, want every track matched", len(matches), len(ambiguous), len(unmatched))
+		}
+		for _, match := range matches {
+			if want := fmt.Sprintf("track%05d", match.chapter); match.track.Id != want {
+				t.Fatalf("chapter %d went to %s, want %s", match.chapter, match.track.Id, want)
+			}
+		}
+		if elapsed := time.Since(began); elapsed > 20*time.Second {
+			t.Fatalf("matching took %v", elapsed)
+		}
+	})
+
+	t.Run("every pair tied", func(t *testing.T) {
+		began := time.Now()
+		matches, ambiguous, unmatched := matchChapters(chapterTracks(count), chaptersFrom(0, -5, count+1))
+		if len(matches) != 0 || len(ambiguous) != count || len(unmatched) != 0 {
+			t.Fatalf("matches = %d, ambiguous = %d, unmatched = %d, want every track left undecided", len(matches), len(ambiguous), len(unmatched))
+		}
+		if elapsed := time.Since(began); elapsed > 20*time.Second {
+			t.Fatalf("matching took %v", elapsed)
+		}
+	})
 }
