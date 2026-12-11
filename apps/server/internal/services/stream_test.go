@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/KevinBonnoron/melody-manager/api/internal/cache"
+	"github.com/KevinBonnoron/melody-manager/api/internal/domain"
 	"github.com/KevinBonnoron/melody-manager/api/internal/ffmpeg"
 	"github.com/KevinBonnoron/melody-manager/api/internal/providers"
 	"github.com/pocketbase/pocketbase/core"
@@ -315,8 +316,8 @@ func TestTranscodeCacheUsesTheCapturedFileVersion(t *testing.T) {
 	if original.err != nil {
 		t.Fatal(original.err)
 	}
-	if data, err := os.ReadFile(original.path); err != nil || string(data) != "old" {
-		t.Fatalf("original transcode contains %q, %v", data, err)
+	if data, err := os.ReadFile(original.path); err != nil || string(data) != "new" || original.path != newer.path {
+		t.Fatalf("original transcode contains %q, %v at %q, want the replacement's %q", data, err, original.path, newer.path)
 	}
 
 	unchanged, _, err := transcodeFile(context.Background(), audio, "source", input, "mp3")
@@ -446,7 +447,7 @@ func TestTrackPeaksUsesTheCapturedFileVersionForCacheAndSingleflight(t *testing.
 	releaseOld()
 	select {
 	case original := <-first:
-		if original.err != nil || len(original.peaks) != 1 || original.peaks[0] != 'x' {
+		if original.err != nil || len(original.peaks) != 1 || original.peaks[0] != 'y' {
 			t.Fatalf("original peaks = %v, %v", original.peaks, original.err)
 		}
 	case <-time.After(testWait):
@@ -459,6 +460,116 @@ func TestTrackPeaksUsesTheCapturedFileVersionForCacheAndSingleflight(t *testing.
 	}
 	if got := len(extracted); got != 2 {
 		t.Fatalf("%d peak extractions ran, want one for each file version", got)
+	}
+}
+
+func TestTranscodeDoesNotCacheTheOutputOfAFileReplacedBeforeTheDecoderOpensIt(t *testing.T) {
+	audio, err := cache.New(t.TempDir(), 10, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := filepath.Join(t.TempDir(), "track.wav")
+	if err := os.WriteFile(input, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldKey, err := transcodeKey("source", input, "mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wasSaveTranscode := saveTranscode
+	t.Cleanup(func() { saveTranscode = wasSaveTranscode })
+	calls := 0
+	saveTranscode = func(_ context.Context, src, _ string, out string) error {
+		calls++
+		if calls == 1 {
+			info, err := os.Stat(src)
+			if err != nil {
+				return err
+			}
+			replacement := filepath.Join(filepath.Dir(src), "replacement.wav")
+			if err := os.WriteFile(replacement, []byte("new"), 0o644); err != nil {
+				return err
+			}
+			if err := os.Chtimes(replacement, info.ModTime(), info.ModTime()); err != nil {
+				return err
+			}
+			if err := os.Rename(replacement, src); err != nil {
+				return err
+			}
+		}
+		data, err := os.ReadFile(src)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(out, data, 0o644)
+	}
+
+	path, _, err := transcodeFile(context.Background(), audio, "source", input, "mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "new" {
+		t.Fatalf("transcode contains %q, %v, want the replacement's audio", data, err)
+	}
+	if calls != 2 {
+		t.Fatalf("%d transcodes ran, want the discarded one and a retry", calls)
+	}
+	errMiss := errors.New("nothing cached")
+	if got, err := audio.Fetch(context.Background(), oldKey, func(context.Context) (string, error) { return "", errMiss }); !errors.Is(err, errMiss) {
+		t.Fatalf("the replaced file's version holds %q, want nothing", got)
+	}
+}
+
+func TestTrackPeaksDoNotCacheTheOutputOfAFileReplacedBeforeTheDecoderOpensIt(t *testing.T) {
+	f := newRegroupFixture(t)
+	track := f.track(f.album("Album"), "Song", nil)
+	input := filepath.Join(f.root, "Channel", "Album", "01 - Song.m4a")
+	if err := os.WriteFile(input, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldKey, err := peaksKey(track.Id, track.GetString("origin"), input, domain.TrackMetadata{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wasExtractPeaks := extractPeaks
+	t.Cleanup(func() { extractPeaks = wasExtractPeaks })
+	calls := 0
+	extractPeaks = func(_ context.Context, path string, _ int) ([]float64, error) {
+		calls++
+		if calls == 1 {
+			info, err := os.Stat(path)
+			if err != nil {
+				return nil, err
+			}
+			replacement := filepath.Join(filepath.Dir(path), "replacement.m4a")
+			if err := os.WriteFile(replacement, []byte("y"), 0o644); err != nil {
+				return nil, err
+			}
+			if err := os.Chtimes(replacement, info.ModTime(), info.ModTime()); err != nil {
+				return nil, err
+			}
+			if err := os.Rename(replacement, path); err != nil {
+				return nil, err
+			}
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		return []float64{float64(data[0])}, nil
+	}
+
+	peaks, err := TrackPeaks(context.Background(), f.app, providers.NewRegistry(), nil, track.Id, "")
+	if err != nil || len(peaks) != 1 || peaks[0] != 'y' {
+		t.Fatalf("peaks = %v, %v, want the replacement's", peaks, err)
+	}
+	if calls != 2 {
+		t.Fatalf("%d extractions ran, want the discarded one and a retry", calls)
+	}
+	if stale, ok := peaksCache.Get(oldKey); ok {
+		t.Fatalf("the replaced file's version holds %v", stale)
 	}
 }
 
@@ -749,21 +860,35 @@ func TestDownloadPrefixTakesFullSourceWhenProbeAdmissionExpires(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	wasProbeDuration, wasAdmissionTimeout := probeDuration, probeAdmissionTimeout
-	probeAdmissionTimeout = 25 * time.Millisecond
+	const admission = 200 * time.Millisecond
+	probeAdmissionTimeout = admission
+	probes := 0
 	probeDuration = func(context.Context, string) (float64, error) {
+		probes++
 		return 0, ffmpeg.ErrProbesBusy
 	}
 	t.Cleanup(func() {
 		probeDuration, probeAdmissionTimeout = wasProbeDuration, wasAdmissionTimeout
 	})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	start := time.Now()
 	path, err := downloadPrefix(ctx, server.URL, 1)
+	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Remove(path) })
+	if ctx.Err() != nil {
+		t.Fatalf("the request was cancelled: %v", ctx.Err())
+	}
+	if elapsed < admission {
+		t.Fatalf("the full download came after %v, before the %v admission window expired", elapsed, admission)
+	}
+	if probes < 2 {
+		t.Fatalf("%d duration probes, want the busy one and at least one retry before expiry", probes)
+	}
 	for _, want := range []int64{0, prefixChunk} {
 		select {
 		case offset := <-requests:
