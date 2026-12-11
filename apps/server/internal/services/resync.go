@@ -1,6 +1,7 @@
 package services
 
 import (
+	"container/heap"
 	"context"
 	"database/sql"
 	"errors"
@@ -80,13 +81,16 @@ func ResyncAlbum(ctx context.Context, app core.App, taskSvc *tasks.Service, audi
 	recut := recutFiles{}
 	queued := map[string]string{}
 	requested := map[string][2]float64{}
+	var abort error
 	skipChapterTracks := func(origin string) (count int, err error) {
 		affected, err := app.FindRecordsByFilter("tracks", "album = {:a} && origin = {:o}", "", 0, 0, dbx.Params{"a": albumID, "o": origin})
 		if err != nil {
 			return 0, err
 		}
 		for _, track := range affected {
-			if trackSpan(track).timed {
+			var meta domain.TrackMetadata
+			_ = track.UnmarshalJSONField("metadata", &meta)
+			if meta.StartTime != nil {
 				markSkipped(track.Id)
 				count++
 			}
@@ -97,8 +101,8 @@ func ResyncAlbum(ctx context.Context, app core.App, taskSvc *tasks.Service, audi
 		info, err := extractTrackInfo(ctx, u, "")
 		if err != nil {
 			if _, lookupErr := skipChapterTracks(u); lookupErr != nil {
-				fail(lookupErr)
-				return
+				abort = lookupErr
+				break
 			}
 			if firstSkip == nil {
 				firstSkip = fmt.Errorf("extracting chapters of %s: %w", u, err)
@@ -108,8 +112,8 @@ func ResyncAlbum(ctx context.Context, app core.App, taskSvc *tasks.Service, audi
 		if len(info.Chapters) == 0 {
 			count, lookupErr := skipChapterTracks(u)
 			if lookupErr != nil {
-				fail(lookupErr)
-				return
+				abort = lookupErr
+				break
 			}
 			if count > 0 && firstSkip == nil {
 				firstSkip = fmt.Errorf("%s returned no chapters, so its tracks kept their chapter", u)
@@ -119,8 +123,8 @@ func ResyncAlbum(ctx context.Context, app core.App, taskSvc *tasks.Service, audi
 		// Tracks come and go while the video is read, so its chapters are matched with who is in the album now.
 		stamps, ambiguous, unmatched, err := stampOrigin(app, audio, albumID, u, info.Chapters)
 		if err != nil {
-			fail(err)
-			return
+			abort = err
+			break
 		}
 		for _, t := range ambiguous {
 			markSkipped(t.Id)
@@ -166,7 +170,11 @@ func ResyncAlbum(ctx context.Context, app core.App, taskSvc *tasks.Service, audi
 			}
 		}
 	}
-	if len(recut) > 0 {
+	if len(recut) > 0 && abort != nil && ctx.Err() != nil {
+		if firstSkip == nil {
+			firstSkip = fmt.Errorf("%d new cuts were not attempted, so their files kept the old bounds", len(recut))
+		}
+	} else if len(recut) > 0 {
 		// The files stay in place until their new cuts are installed, so a failure leaves the old cut playing.
 		name := albumID
 		if album, err := app.FindRecordById("albums", albumID); err == nil {
@@ -221,9 +229,17 @@ func ResyncAlbum(ctx context.Context, app core.App, taskSvc *tasks.Service, audi
 		}
 	}
 	taskSvc.Update(taskID, func(t *tasks.Task) {
+		t.Skipped = skipped
+		if abort != nil {
+			t.Status = tasks.Failed
+			t.Error = abort.Error()
+			if firstSkip != nil {
+				t.Error += "; " + firstSkip.Error()
+			}
+			return
+		}
 		t.Status = tasks.Completed
 		t.Progress = 100
-		t.Skipped = skipped
 		if firstSkip != nil {
 			t.Error = firstSkip.Error()
 		}
@@ -759,12 +775,64 @@ func heaviestPairsDense(weight [][]float64) (pairs [][2]int, tied []bool) {
 	return pairs, tied
 }
 
-// tiedRows marks the rows whose assigned column some other optimal assignment gives up.
+// tiedTolerance is what an alternate assignment may lose in total and still count as equal to the chosen one.
+const tiedTolerance = 1e-9
+
+type tieEdge struct {
+	to   int
+	cost float64
+}
+
+type tieItem struct {
+	row  int
+	dist float64
+}
+
+type tieQueue []tieItem
+
+func (q tieQueue) Len() int           { return len(q) }
+func (q tieQueue) Less(a, b int) bool { return q[a].dist < q[b].dist }
+func (q tieQueue) Swap(a, b int)      { q[a], q[b] = q[b], q[a] }
+func (q *tieQueue) Push(x any)        { *q = append(*q, x.(tieItem)) }
+func (q *tieQueue) Pop() any {
+	old := *q
+	item := old[len(old)-1]
+	*q = old[:len(old)-1]
+	return item
+}
+
+// tightDistances is the cheapest cost of reaching each row from the start costs over edges, with +Inf beyond the tolerance.
+func tightDistances(adj [][]tieEdge, start []float64) []float64 {
+	dist := make([]float64, len(adj))
+	var queue tieQueue
+	for a, d := range start {
+		dist[a] = math.Inf(1)
+		if d <= tiedTolerance {
+			dist[a] = d
+			queue = append(queue, tieItem{a, d})
+		}
+	}
+	heap.Init(&queue)
+	for queue.Len() > 0 {
+		item := heap.Pop(&queue).(tieItem)
+		if item.dist > dist[item.row] {
+			continue
+		}
+		for _, e := range adj[item.row] {
+			if d := item.dist + e.cost; d <= tiedTolerance && d < dist[e.to] {
+				dist[e.to] = d
+				heap.Push(&queue, tieItem{e.to, d})
+			}
+		}
+	}
+	return dist
+}
+
+// tiedRows marks the rows whose assigned column some other assignment, losing no more than the tolerance in total, gives up.
 // Optimal assignments use only tight edges (reduced cost zero) and leave no column with a negative dual free, so one that
-// drops a row's column is an alternating cycle through that row, or a path from it to a free column that ends by
-// freeing a column whose dual is zero.
+// drops a row's column is an alternating cycle through that row, or a path through it from a row that frees a column to a free column.
+// What the alternate loses is the sum of the reduced costs along it plus the dual of the column it frees, so the tolerance is applied to that sum.
 func tiedRows(weight [][]float64, owner []int, rowCost, colCost []float64) []bool {
-	const eps = 1e-9
 	n, m := len(weight), len(weight[0])
 	colOf := make([]int, n)
 	for j := 1; j <= m; j++ {
@@ -772,104 +840,50 @@ func tiedRows(weight [][]float64, owner []int, rowCost, colCost []float64) []boo
 			colOf[owner[j]-1] = j
 		}
 	}
-	// An edge a -> b means row a could take the column of row b.
-	next := make([][]int, n)
-	previous := make([][]int, n)
-	reachesFree := make([]bool, n)
+	// An edge a -> b means row a could take the column of row b, at the cost of its reduced cost.
+	next := make([][]tieEdge, n)
+	previous := make([][]tieEdge, n)
+	freeing := make([]float64, n)
+	toFree := make([]float64, n)
 	for a := range n {
+		freeing[a], toFree[a] = math.Abs(colCost[colOf[a]]), math.Inf(1)
 		for j := 1; j <= m; j++ {
-			if j == colOf[a] || -weight[a][j-1]-rowCost[a+1]-colCost[j] > eps {
+			if j == colOf[a] {
+				continue
+			}
+			cost := max(0, -weight[a][j-1]-rowCost[a+1]-colCost[j])
+			if cost > tiedTolerance {
 				continue
 			}
 			if owner[j] == 0 {
-				reachesFree[a] = true
+				toFree[a] = min(toFree[a], cost)
 				continue
 			}
-			next[a] = append(next[a], owner[j]-1)
-			previous[owner[j]-1] = append(previous[owner[j]-1], a)
+			b := owner[j] - 1
+			next[a] = append(next[a], tieEdge{b, cost})
+			previous[b] = append(previous[b], tieEdge{a, cost})
 		}
 	}
 
+	fromFreeing := tightDistances(next, freeing)
+	untilFree := tightDistances(previous, toFree)
 	tied := make([]bool, n)
-	index, low := make([]int, n), make([]int, n)
-	onStack := make([]bool, n)
-	var stack []int
-	counter := 0
-	var connect func(a int)
-	connect = func(a int) {
-		counter++
-		index[a], low[a] = counter, counter
-		stack = append(stack, a)
-		onStack[a] = true
-		for _, b := range next[a] {
-			switch {
-			case index[b] == 0:
-				connect(b)
-				low[a] = min(low[a], low[b])
-			case onStack[b]:
-				low[a] = min(low[a], index[b])
-			}
-		}
-		if low[a] != index[a] {
-			return
-		}
-		top := len(stack) - 1
-		for stack[top] != a {
-			top--
-		}
-		cycle := stack[top:]
-		stack = stack[:top]
-		for _, b := range cycle {
-			onStack[b] = false
-			tied[b] = len(cycle) > 1
-		}
-	}
+	start := make([]float64, n)
 	for a := range n {
-		if index[a] == 0 {
-			connect(a)
-		}
-	}
-
-	toFree := make([]bool, n)
-	var queue []int
-	for a := range n {
-		if reachesFree[a] {
-			toFree[a] = true
-			queue = append(queue, a)
-		}
-	}
-	for len(queue) > 0 {
-		b := queue[0]
-		queue = queue[1:]
-		for _, a := range previous[b] {
-			if !toFree[a] {
-				toFree[a] = true
-				queue = append(queue, a)
-			}
-		}
-	}
-	fromZero := make([]bool, n)
-	queue = queue[:0]
-	for a := range n {
-		if math.Abs(colCost[colOf[a]]) <= eps {
-			fromZero[a] = true
-			queue = append(queue, a)
-		}
-	}
-	for len(queue) > 0 {
-		a := queue[0]
-		queue = queue[1:]
-		for _, b := range next[a] {
-			if !fromZero[b] {
-				fromZero[b] = true
-				queue = append(queue, b)
-			}
-		}
-	}
-	for a := range n {
-		if toFree[a] && fromZero[a] {
+		if fromFreeing[a]+untilFree[a] <= tiedTolerance {
 			tied[a] = true
+			continue
 		}
+		if len(next[a]) == 0 || len(previous[a]) == 0 {
+			continue
+		}
+		for b := range start {
+			start[b] = math.Inf(1)
+		}
+		for _, e := range next[a] {
+			start[e.to] = min(start[e.to], e.cost)
+		}
+		tied[a] = tightDistances(next, start)[a] <= tiedTolerance
 	}
 	return tied
 }
