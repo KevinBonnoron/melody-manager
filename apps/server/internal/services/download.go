@@ -280,12 +280,18 @@ type retention struct {
 }
 
 // Replacing files needs only their own titles and file symlinks that reach them; folder aliases are already refused by the plan's key check.
+// A moved path that does not exist yet is an arriving output: a dangling link to it plays once it is installed, under the link's own title.
 func checkRetainedDownloads(app core.App, roots, moved []string, keeps func(*core.Record, string) bool) error {
 	if len(moved) == 0 {
 		return nil
 	}
 	titles := map[string]bool{}
+	var arriving []string
 	for _, source := range moved {
+		if _, err := os.Lstat(source); errors.Is(err, fs.ErrNotExist) {
+			arriving = append(arriving, source)
+			continue
+		}
 		err := filepath.WalkDir(source, func(_ string, entry fs.DirEntry, err error) error {
 			if err != nil {
 				return err
@@ -299,12 +305,26 @@ func checkRetainedDownloads(app core.App, roots, moved []string, keeps func(*cor
 			return fmt.Errorf("inspect %s: %w", source, err)
 		}
 	}
+	type danglingLink struct {
+		key    playKey
+		target string
+	}
+	var dangling []danglingLink
 	playbackFiles(roots, func(_, path string, entry os.DirEntry) {
 		if entry.Type()&fs.ModeSymlink == 0 {
 			return
 		}
-		if file, ok := asPlayable(entry.Name()); ok && len(crossedMoves(path, moved)) > 0 {
+		file, ok := asPlayable(entry.Name())
+		if !ok {
+			return
+		}
+		if len(crossedMoves(path, moved)) > 0 {
 			titles[file.title] = true
+		}
+		if len(arriving) > 0 && slices.Contains(arriving, physicalPath(path)) {
+			if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+				dangling = append(dangling, danglingLink{key: file.key(filepath.Dir(path)), target: physicalPath(path)})
+			}
 		}
 	})
 	candidates, err := titleCandidates(app, titles)
@@ -316,12 +336,24 @@ func checkRetainedDownloads(app core.App, roots, moved []string, keeps func(*cor
 			continue
 		}
 		found, _ := findLocalFile(app, track, roots, nil, lookupPlay)
-		if found.entry == "" {
+		if found.entry != "" {
+			for _, path := range crossedMoves(found.entry, moved) {
+				if !keeps(track, path) {
+					return refuseAmbiguous(fmt.Errorf("%w: track %s plays through what would move away", errAmbiguousDownloadedFile, track.Id))
+				}
+			}
+		}
+		if len(dangling) == 0 {
 			continue
 		}
-		for _, path := range crossedMoves(found.entry, moved) {
-			if !keeps(track, path) {
-				return refuseAmbiguous(fmt.Errorf("%w: track %s plays through what would move away", errAmbiguousDownloadedFile, track.Id))
+		album, err := app.FindRecordById("albums", track.GetString("album"))
+		if err != nil {
+			return err
+		}
+		keys := playbackKeys(app, roots, track, album, track.GetString("title"))
+		for _, link := range dangling {
+			if slices.Contains(keys, link.key) && !keeps(track, link.target) {
+				return refuseAmbiguous(fmt.Errorf("%w: track %s would play the file about to be installed at %s", errAmbiguousDownloadedFile, track.Id, link.target))
 			}
 		}
 	}
@@ -355,11 +387,17 @@ func refusedRetentions(app core.App, roots []string, batch []retention) map[stri
 	return refused
 }
 
-func setAside(dir *os.Root, path string) (string, error) {
+var errPredecessorChanged = errors.New("the file to replace changed while it was backed up")
+
+// The backup is taken before editMu, so the file at the path can be another publication's uncommitted cut; only the snapshot's own file is kept.
+func setAside(dir *os.Root, path string, want os.FileInfo) (string, error) {
 	base := filepath.Base(path)
 	info, err := dir.Stat(base)
 	if err != nil {
 		return "", err
+	}
+	if !sameContent(info, want) {
+		return "", errPredecessorChanged
 	}
 	name, holder, err := tempInRoot(dir, filepath.Ext(path), info.Mode())
 	if err != nil {
@@ -370,17 +408,24 @@ func setAside(dir *os.Root, path string) (string, error) {
 		return aside, err
 	}
 	if linkAside(dir, base, name) == nil {
-		return aside, nil
+		linked, err := dir.Stat(name)
+		if err == nil && !sameContent(linked, want) {
+			err = errPredecessorChanged
+		}
+		return aside, err
 	}
-	return aside, copyAside(dir, base, name, info.Mode())
+	return aside, copyAside(dir, base, name, info.Mode(), want)
 }
 
-func copyAsideFile(dir *os.Root, from, to string, mode os.FileMode) error {
+func copyAsideFile(dir *os.Root, from, to string, mode os.FileMode, want os.FileInfo) error {
 	src, err := dir.Open(from)
 	if err != nil {
 		return err
 	}
 	defer src.Close()
+	if opened, err := src.Stat(); err != nil || !sameContent(opened, want) {
+		return errors.Join(errPredecessorChanged, err)
+	}
 	dst, err := dir.OpenFile(to, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode.Perm())
 	if err != nil {
 		return err
@@ -756,7 +801,7 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 		if backup.err != nil {
 			return backup
 		}
-		backup.aside, backup.err = setAside(backup.dir, e.snapshot.path)
+		backup.aside, backup.err = setAside(backup.dir, e.snapshot.path, backup.info)
 		return backup
 	}
 
@@ -920,7 +965,8 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 					if stale != "" {
 						overwritten = append(overwritten, stale)
 					}
-					if _, err := inspectOutput(in.pub.out); err == nil {
+					// A link that dangles to a new output starts playing once the output exists.
+					if _, err := inspectOutput(in.pub.out); err == nil || errors.Is(err, fs.ErrNotExist) {
 						overwritten = append(overwritten, physicalPath(in.pub.out))
 					}
 					settled = append(settled, in)
@@ -935,7 +981,7 @@ func downloadTracks(ctx context.Context, app core.App, taskSvc *tasks.Service, a
 					}
 					path := predecessor(in.pub, in.stale)
 					backup := backups[in.encoded]
-					if path != "" && (backup.info == nil || !samePredecessor(path, backup.info) || (backup.err != nil && in.encoded.snapshot.path != path)) {
+					if path != "" && (backup.info == nil || !samePredecessor(path, backup.info) || errors.Is(backup.err, errPredecessorChanged) || (backup.err != nil && in.encoded.snapshot.path != path)) {
 						backupAttempts[in.pub.track.Id]++
 						if backupAttempts[in.pub.track.Id] >= maxPublishAttempts {
 							in.discard()
