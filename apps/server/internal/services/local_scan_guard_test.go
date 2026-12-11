@@ -43,6 +43,47 @@ func stallingProbe(t *testing.T) (started func(), release func()) {
 	return started, release
 }
 
+type scanOutcome struct {
+	result ScanResult
+	err    error
+}
+
+// scanInBackground runs a scan and returns a bounded wait for its outcome; teardown releases the stalled probe before joining the worker.
+func scanInBackground(t *testing.T, ctx context.Context, app core.App, cancel context.CancelFunc, releaseProbe func()) func() scanOutcome {
+	t.Helper()
+	done := make(chan scanOutcome, 1)
+	go func() {
+		result, err := ScanLocal(ctx, app)
+		done <- scanOutcome{result, err}
+	}()
+	var got scanOutcome
+	joined := false
+	t.Cleanup(func() {
+		cancel()
+		releaseProbe()
+		if joined {
+			return
+		}
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Error("the scan worker was not joined")
+		}
+	})
+	return func() scanOutcome {
+		t.Helper()
+		if !joined {
+			select {
+			case got = <-done:
+				joined = true
+			case <-time.After(10 * time.Second):
+				t.Fatal("the scan did not finish")
+			}
+		}
+		return got
+	}
+}
+
 func TestAStalledMediaReadDoesNotHoldUpAnEdit(t *testing.T) {
 	f := newRegroupFixture(t)
 	file := local(f, "Channel/Album/01.flac")
@@ -52,7 +93,8 @@ func TestAStalledMediaReadDoesNotHoldUpAnEdit(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	imported := make(chan error, 1)
 	edited := make(chan error, 1)
-	importPending, editPending := true, false
+	importPending, editPending, holdPending := true, false, false
+	holdDone := make(chan struct{})
 	defer func() {
 		cancel()
 		releaseProbe()
@@ -61,6 +103,13 @@ func TestAStalledMediaReadDoesNotHoldUpAnEdit(t *testing.T) {
 			case <-imported:
 			case <-time.After(10 * time.Second):
 				t.Error("the import worker was not joined")
+			}
+		}
+		if holdPending {
+			select {
+			case <-holdDone:
+			case <-time.After(10 * time.Second):
+				t.Error("the path hold worker was not joined")
 			}
 		}
 		if editPending {
@@ -72,14 +121,22 @@ func TestAStalledMediaReadDoesNotHoldUpAnEdit(t *testing.T) {
 		}
 	}()
 	defer cancel()
-	go func() { imported <- ImportLocalPath(ctx, f.app, file, nil) }()
+	go func() {
+		_, err := ImportLocalPath(ctx, f.app, file, nil)
+		imported <- err
+	}()
 	started()
 
-	held := make(chan func(), 1)
-	go func() { held <- HoldPaths(local(f, "Channel/Elsewhere")) }()
-	select {
-	case release := <-held:
+	held := make(chan struct{})
+	holdPending = true
+	go func() {
+		defer close(holdDone)
+		release := HoldPaths(local(f, "Channel/Elsewhere"))
+		close(held)
 		release()
+	}()
+	select {
+	case <-held:
 	case <-time.After(2 * time.Second):
 		t.Error("an unrelated edit could not begin while a file was being read")
 	}
@@ -128,7 +185,7 @@ func TestAKnownFileIsInspectedBeforeTheGateIsTaken(t *testing.T) {
 		}
 		return write()
 	}
-	if err := ImportLocalPath(t.Context(), f.app, file, inspectedFirst); err != nil {
+	if _, err := ImportLocalPath(t.Context(), f.app, file, inspectedFirst); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.reload(track).GetString("availability"); got != AvailabilityFile {
@@ -141,25 +198,17 @@ func TestScanSkipsAFileThatWentWhileItWasRead(t *testing.T) {
 	setLocalPath(f, f.localRoot)
 	file := local(f, "Aaa/Single/01.flac")
 	writeFile(t, file)
-	started, _ := stallingProbe(t)
+	started, releaseProbe := stallingProbe(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	type outcome struct {
-		result ScanResult
-		err    error
-	}
-	done := make(chan outcome, 1)
-	go func() {
-		result, err := ScanLocal(ctx, f.app)
-		done <- outcome{result, err}
-	}()
+	scanned := scanInBackground(t, ctx, f.app, cancel, releaseProbe)
 	started()
 
 	if err := os.Remove(file); err != nil {
 		t.Fatal(err)
 	}
 	cancel()
-	got := <-done
+	got := scanned()
 	if got.err != nil || got.result.Added != 0 {
 		t.Fatalf("scan = %+v, %v; want the vanished file left out", got.result, got.err)
 	}
@@ -174,15 +223,15 @@ func TestScanLeavesADownloadAloneWhoseFolderAnEditRenamedDuringTheWalk(t *testin
 	zed := f.artistNamed("Zed")
 	album := f.albumBy("Old", zed)
 	f.downloadedBy(album, zed, 1, "Song")
-	writeFile(t, filepath.Join(f.root, "Aaa", "Single", "01.flac"))
-	started, _ := stallingProbe(t)
+	unrelated, err := filepath.Abs(filepath.Join(f.root, "Aaa", "Single", "01.flac"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, unrelated)
+	started, releaseProbe := stallingProbe(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	done := make(chan ScanResult, 1)
-	go func() {
-		result, _ := ScanLocal(ctx, f.app)
-		done <- result
-	}()
+	scanned := scanInBackground(t, ctx, f.app, cancel, releaseProbe)
 	started()
 
 	name := "New"
@@ -193,9 +242,18 @@ func TestScanLeavesADownloadAloneWhoseFolderAnEditRenamedDuringTheWalk(t *testin
 	t.Cleanup(func() { moveNow = wasNow })
 	moveNow = func() time.Time { return time.Now().Add(time.Hour) }
 	cancel()
-	<-done
+	if got := scanned(); got.err != nil {
+		t.Fatalf("scan = %+v, %v", got.result, got.err)
+	}
 	if count, err := f.app.CountRecords("tracks"); err != nil || count != 2 {
 		t.Fatalf("got %d tracks (%v), want the download and the one new file: the renamed download was imported as a local track", count, err)
+	}
+	localRecs, err := f.app.FindRecordsByFilter("tracks", "origin ~ {:p}", "", 0, 0, dbx.Params{"p": "file://"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(localRecs) != 1 || localRecs[0].GetString("origin") != "file://"+unrelated {
+		t.Fatalf("local records = %d, want only %s: the renamed download acquired a local record", len(localRecs), unrelated)
 	}
 }
 
@@ -228,14 +286,10 @@ func TestScanDoesNotKeepWhatItReadFromAFileThatWasReplaced(t *testing.T) {
 	setLocalPath(f, f.localRoot)
 	file := local(f, "Aaa/Single/01.flac")
 	writeFile(t, file)
-	started, _ := stallingProbe(t)
+	started, releaseProbe := stallingProbe(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	done := make(chan ScanResult, 1)
-	go func() {
-		result, _ := ScanLocal(ctx, f.app)
-		done <- result
-	}()
+	scanned := scanInBackground(t, ctx, f.app, cancel, releaseProbe)
 	started()
 
 	if err := os.Remove(file); err != nil {
@@ -245,8 +299,8 @@ func TestScanDoesNotKeepWhatItReadFromAFileThatWasReplaced(t *testing.T) {
 		t.Fatal(err)
 	}
 	cancel()
-	if result := <-done; result.Added != 0 {
-		t.Fatalf("scan = %+v, want nothing taken from a file that changed while it was read", result)
+	if got := scanned(); got.result.Added != 0 {
+		t.Fatalf("scan = %+v, %v; want nothing taken from a file that changed while it was read", got.result, got.err)
 	}
 	if count, err := f.app.CountRecords("tracks"); err != nil || count != 0 {
 		t.Fatalf("got %d tracks (%v), want none", count, err)
@@ -322,7 +376,7 @@ func TestAKnownTrackWhoseFileBecameAPipeIsNotReportedPresent(t *testing.T) {
 		t.Skipf("no pipes here: %v", err)
 	}
 
-	if err := ImportLocalPath(t.Context(), f.app, file, nil); err != nil {
+	if _, err := ImportLocalPath(t.Context(), f.app, file, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.reload(track).GetString("availability"); got != AvailabilityNone {
@@ -375,7 +429,7 @@ func TestAnImportThatCouldNotProbeItsDurationIsMeasuredByTheNextScan(t *testing.
 	refused, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	if err := ImportLocalPath(refused, f.app, file, nil); err != nil {
+	if _, err := ImportLocalPath(refused, f.app, file, nil); err != nil {
 		t.Fatal(err)
 	}
 	track, err := f.app.FindFirstRecordByData("tracks", "origin", "file://"+file)

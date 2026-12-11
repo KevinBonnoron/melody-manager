@@ -43,8 +43,8 @@ func newHarness(t *testing.T) *harness {
 		importLocal, markPresence, inMotion, settle, stat, spawn, reconcileInterval, scheduleRetry = wasImport, wasMark, wasMotion, wasSettle, wasStat, wasSpawn, wasInterval, wasRetry
 	})
 
-	importLocal = func(_ context.Context, _ core.App, path string, gate func(func() error) error) error {
-		return gate(func() error {
+	importLocal = func(_ context.Context, _ core.App, path string, gate func(func() error) error) (func(), error) {
+		return nil, gate(func() error {
 			h.mu.Lock()
 			defer h.mu.Unlock()
 			h.imported = append(h.imported, path)
@@ -260,8 +260,8 @@ func TestAFileGoneWhileItWasImportedIsMarkedGone(t *testing.T) {
 	h := newHarness(t)
 	file := filepath.Join(t.TempDir(), "01.flac")
 	touch(t, file)
-	importLocal = func(_ context.Context, _ core.App, path string, gate func(func() error) error) error {
-		return gate(func() error { return os.Remove(path) })
+	importLocal = func(_ context.Context, _ core.App, path string, gate func(func() error) error) (func(), error) {
+		return nil, gate(func() error { return os.Remove(path) })
 	}
 
 	handle(nil, nil, fsnotify.Event{Name: file, Op: fsnotify.Create}, generation.Load())
@@ -269,6 +269,45 @@ func TestAFileGoneWhileItWasImportedIsMarkedGone(t *testing.T) {
 	if _, gone := h.seen(); !slices.Equal(gone, []string{file}) {
 		t.Fatalf("marked gone %v, want the file that vanished during its import", gone)
 	}
+}
+
+func TestArtworkIsFetchedAfterThePathIsReleased(t *testing.T) {
+	h := newHarness(t)
+	file := filepath.Join(t.TempDir(), "01.flac")
+	touch(t, file)
+	record := importLocal
+	fetching, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	free := func() { releaseOnce.Do(func() { close(release) }) }
+	defer free()
+	importLocal = func(ctx context.Context, app core.App, path string, gate func(func() error) error) (func(), error) {
+		if _, err := record(ctx, app, path, gate); err != nil {
+			return nil, err
+		}
+		return func() {
+			close(fetching)
+			<-release
+		}, nil
+	}
+
+	handle(nil, nil, fsnotify.Event{Name: file, Op: fsnotify.Create}, generation.Load())
+	select {
+	case <-fetching:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the artwork was never fetched")
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	handle(nil, nil, fsnotify.Event{Name: file, Op: fsnotify.Remove}, generation.Load())
+	select {
+	case <-h.removed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the removal waited for the artwork fetch of the file's import")
+	}
+
+	free()
+	h.work.Wait()
 }
 
 func TestSettledWaitsForTheWriterToFinish(t *testing.T) {
@@ -592,9 +631,9 @@ func TestAnImportTheMoveGuardRefusedIsRetriedOnceTheHoldEnds(t *testing.T) {
 	touch(t, file)
 	record := importLocal
 	var calls atomic.Int32
-	importLocal = func(ctx context.Context, app core.App, path string, gate func(func() error) error) error {
+	importLocal = func(ctx context.Context, app core.App, path string, gate func(func() error) error) (func(), error) {
 		if calls.Add(1) == 1 {
-			return services.ErrPathInMotion
+			return nil, services.ErrPathInMotion
 		}
 		return record(ctx, app, path, gate)
 	}
@@ -760,7 +799,7 @@ func TestAStalledImportDoesNotBlockTheReplacementOfTheWatchedRoot(t *testing.T) 
 	touch(t, file)
 	reading, release := make(chan struct{}), make(chan struct{})
 	record := importLocal
-	importLocal = func(ctx context.Context, app core.App, path string, gate func(func() error) error) error {
+	importLocal = func(ctx context.Context, app core.App, path string, gate func(func() error) error) (func(), error) {
 		close(reading)
 		<-release
 		return record(ctx, app, path, gate)
@@ -941,7 +980,12 @@ func TestAStalledMotionCheckOnANewFileDoesNotHoldUpTheEventLoop(t *testing.T) {
 
 	gen := generation.Load()
 	dispatched := make(chan struct{})
+	var dispatch sync.WaitGroup
+	// Registered after the harness's cleanup, so it runs first: dispatch is joined before the hooks are restored.
+	t.Cleanup(dispatch.Wait)
+	dispatch.Add(1)
 	go func() {
+		defer dispatch.Done()
 		handle(nil, nil, fsnotify.Event{Name: stalled, Op: fsnotify.Create}, gen)
 		handle(nil, nil, fsnotify.Event{Name: removed, Op: fsnotify.Remove}, gen)
 		close(dispatched)

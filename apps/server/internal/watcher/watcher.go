@@ -232,26 +232,34 @@ func importSettled(app core.App, path string, gen uint64, attempt int) {
 		slog.Warn("a file that appeared never stopped changing", "path", path)
 		return
 	}
+	// Artwork comes from remote requests, so it is fetched once the path is released: a removal never waits on it.
+	if fetchArtwork := importLocked(app, path, gen, attempt); fetchArtwork != nil {
+		fetchArtwork()
+	}
+}
+
+func importLocked(app core.App, path string, gen uint64, attempt int) (fetchArtwork func()) {
 	defer lockPath(gen, path)()
 	// Settling and waiting for the path lock take time, in which an edit may have started moving the file.
 	if inMotion(path) {
 		reconcileLater(app, path, gen)
-		return
+		return nil
 	}
 	// Reading the file can stall, so only its write waits for the root: a replaced root never waits on an old import.
-	err = importLocal(context.Background(), app, path, gateFor(gen))
+	fetchArtwork, err := importLocal(context.Background(), app, path, gateFor(gen))
 	switch {
 	case errors.Is(err, services.ErrPathInMotion):
 		reconcileLater(app, path, gen)
-		return
+		return nil
 	case err != nil:
 		slog.Warn("importing a file that appeared failed", "path", path, "error", err)
-		return
+		return nil
 	}
 	// The file may have gone while it was imported, and its removal been heard before the record existed.
 	if _, err := stat(path); errors.Is(err, fs.ErrNotExist) {
 		markGone(app, path, gen, attempt)
 	}
+	return fetchArtwork
 }
 
 // A path an edit holds cannot be judged gone, so it is checked again once the hold ends.
