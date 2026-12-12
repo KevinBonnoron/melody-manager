@@ -1101,7 +1101,8 @@
     "waveStyles": {
       "filled": "Plein",
       "stroked": "Trait"
-    }
+    },
+    "saveError": "Impossible d'enregistrer l'apparence sur votre compte. Elle n'est gardée que sur cet appareil."
   },
   "DevicesPage": {
     "title": "Appareils",

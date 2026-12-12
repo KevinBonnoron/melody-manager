@@ -1101,7 +1101,8 @@
     "waveStyles": {
       "filled": "Filled",
       "stroked": "Line"
-    }
+    },
+    "saveError": "Could not save your appearance to your account. It is kept on this device only."
   },
   "DevicesPage": {
     "title": "Devices",
