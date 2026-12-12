@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.1](https://github.com/KevinBonnoron/melody-manager/compare/v0.2.0...v0.2.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **client:** make switching the search scope cheap ([e4e93a1](https://github.com/KevinBonnoron/melody-manager/commit/e4e93a136b78819c343941c2442861946b9bbbbb))
+* **client:** one provider palette for badges, chips and filters ([2d37aea](https://github.com/KevinBonnoron/melody-manager/commit/2d37aeacee33dbbdd5c47fd511a5b7c4f097e15f)), closes [#186](https://github.com/KevinBonnoron/melody-manager/issues/186)
+* **client:** reserve the preview slot on search results that cannot be previewed ([fc75057](https://github.com/KevinBonnoron/melody-manager/commit/fc75057364663e859a305a443bd06c6c09df4b73)), closes [#185](https://github.com/KevinBonnoron/melody-manager/issues/185)
+
 ## [0.2.0](https://github.com/KevinBonnoron/melody-manager/compare/v0.1.0...v0.2.0) (2026-12-11)
 
 
