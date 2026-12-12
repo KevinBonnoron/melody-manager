@@ -1,5 +1,5 @@
 import type { PlayerState, Track } from '@/shared';
-import { queueOf } from './play-order';
+import { queueOf, startedFrom } from './play-order';
 import { describe, expect, it } from 'bun:test';
 
 const library = (...ids: string[]) => new Map(ids.map((id) => [id, { id, title: id } as Track]));
@@ -28,5 +28,40 @@ describe('queueOf', () => {
 
   it('shows nothing when the library has not loaded yet', () => {
     expect(queueOf(state(['a', 'b'], [0, 1]), new Map())).toEqual([]);
+  });
+});
+
+const tracks = (...ids: string[]) => ids.map((id) => ({ id, availability: id.startsWith('x') ? 'none' : 'file' }) as Track);
+
+describe('startedFrom', () => {
+  it('holds for the list the tracks were handed over as', () => {
+    expect(startedFrom(['a', 'b', 'c'], tracks('a', 'b', 'c'))).toBe(true);
+  });
+
+  it('holds once the player has extended the list', () => {
+    expect(startedFrom(['a', 'b', 'c', 'd', 'e'], tracks('a', 'b', 'c'))).toBe(true);
+  });
+
+  it('does not hold for another list sharing the playing track', () => {
+    expect(startedFrom(['b', 'a', 'c'], tracks('a', 'b', 'c'))).toBe(false);
+    expect(startedFrom(['q', 'a', 'b', 'c'], tracks('a', 'b', 'c'))).toBe(false);
+  });
+
+  it('does not hold for a list that stops short of the tracks', () => {
+    expect(startedFrom(['a', 'b'], tracks('a', 'b', 'c'))).toBe(false);
+  });
+
+  it('holds whether or not the unplayable tracks were handed over', () => {
+    expect(startedFrom(['a', 'x1', 'b'], tracks('a', 'x1', 'b'))).toBe(true);
+    expect(startedFrom(['a', 'b'], tracks('a', 'x1', 'b'))).toBe(true);
+  });
+
+  it('holds for nothing when no track can be played', () => {
+    expect(startedFrom([], [])).toBe(false);
+    expect(startedFrom(['x1'], tracks('x1'))).toBe(false);
+  });
+
+  it('matches a track listed twice against the one the player keeps', () => {
+    expect(startedFrom(['a', 'b'], tracks('a', 'b', 'a'))).toBe(true);
   });
 });

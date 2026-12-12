@@ -123,6 +123,8 @@
     "noTracks": "No tracks in this playlist",
     "notFound": "Playlist not found",
     "play": "Play Playlist",
+    "pause": "Pause Playlist",
+    "resume": "Resume Playlist",
     "actions": "Playlist actions",
     "delete": "Delete",
     "deleting": "Deleting…",
