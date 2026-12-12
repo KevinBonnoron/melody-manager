@@ -38,7 +38,9 @@ the seed's track paths do not point at real files. The audio element plays that
 fixture, while commands and realtime updates still use the real server.
 `album-card-playback.spec.ts` holds the stream to check the loading control,
 then checks that pausing and resuming from the card preserves the second track
-and its position. This covers playback controls, not the server's media files.
+and its position. `playlist-card-playback.spec.ts` checks that a playlist card
+marks itself as playing only for the run it started, not for its tracks played
+in another order. These cover playback controls, not the server's media files.
 
 ## Writing one
 

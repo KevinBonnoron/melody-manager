@@ -123,6 +123,8 @@
     "noTracks": "Aucun titre dans cette playlist",
     "notFound": "Playlist introuvable",
     "play": "Lire la playlist",
+    "pause": "Mettre la playlist en pause",
+    "resume": "Reprendre la playlist",
     "actions": "Actions de la playlist",
     "delete": "Supprimer",
     "deleting": "Suppression…",
