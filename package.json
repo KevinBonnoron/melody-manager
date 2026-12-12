@@ -28,7 +28,11 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
+    "caniuse-lite": "1.0.30001833",
     "typescript": "7.0.2"
+  },
+  "overrides": {
+    "caniuse-lite": "$caniuse-lite"
   },
   "patchedDependencies": {
     "@jofr/capacitor-media-session@4.0.0": "patches/@jofr%2Fcapacitor-media-session@4.0.0.patch"

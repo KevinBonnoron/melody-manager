@@ -76,6 +76,9 @@ updates:
         update-types: [minor, patch]
 
   # The root lockfile covers the client workspace; the website keeps its own.
+  # caniuse-lite is a root dev dependency only so that it is bumped here, and
+  # the override carries each bump to browserslist's copy: as a transitive
+  # dependency it would never move, and builds warn once its data is stale.
   - package-ecosystem: bun
     directories: [/, /apps/website]
     schedule:
