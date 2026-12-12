@@ -545,26 +545,3 @@ func TestDownloadsAreNotSentThroughAProxy(t *testing.T) {
 		t.Fatal("a proxy would be the only address the dial guard sees")
 	}
 }
-
-func TestPublicOnlyAnswersPerAddress(t *testing.T) {
-	for address, public := range map[string]bool{
-		"93.184.216.34:443":       true,
-		"[2606:2800:220:1::1]:80": true,
-		"127.0.0.1:80":            false,
-		"[::1]:80":                false,
-		"10.0.0.5:80":             false,
-		"172.16.3.4:80":           false,
-		"192.168.1.1:80":          false,
-		"169.254.169.254:80":      false,
-		"[fe80::1]:80":            false,
-		"[fd00::1]:80":            false,
-		"100.64.0.1:80":           false,
-		"0.0.0.0:80":              false,
-		"[::ffff:127.0.0.1]:80":   false,
-		"224.0.0.1:80":            false,
-	} {
-		if err := publicOnly("tcp", address, nil); (err == nil) != public {
-			t.Errorf("%s: err = %v, want public = %v", address, err, public)
-		}
-	}
-}

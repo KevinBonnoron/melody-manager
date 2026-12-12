@@ -6,16 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/pocketbase/pocketbase/tools/filesystem"
+
+	"github.com/KevinBonnoron/melody-manager/api/internal/egress"
 )
 
 const MaxImageBytes = 10 << 20
@@ -34,27 +33,14 @@ var ErrUnusable = errors.New("unusable artwork")
 // AllowPrivateHosts lets Download reach loopback and private addresses, which tests serving artwork from a local server need.
 var AllowPrivateHosts bool
 
-var notPublic = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("198.18.0.0/15"),
-}
-
-// publicOnly is checked on the address of every connection, so a redirect or a second DNS answer cannot reach a private host.
-func publicOnly(_, address string, _ syscall.RawConn) error {
-	host, _, err := net.SplitHostPort(address)
-	if err != nil {
-		return err
-	}
-	ip, err := netip.ParseAddr(host)
-	if err != nil {
-		return err
-	}
-	ip = ip.Unmap()
-	if AllowPrivateHosts || (ip.IsGlobalUnicast() && !ip.IsPrivate() && !slices.ContainsFunc(notPublic, func(p netip.Prefix) bool { return p.Contains(ip) })) {
+func publicOnly(network, address string, c syscall.RawConn) error {
+	if AllowPrivateHosts {
 		return nil
 	}
-	return fmt.Errorf("%w: %s is not a public address", ErrUnusable, ip)
+	if err := egress.PublicOnly(network, address, c); err != nil {
+		return fmt.Errorf("%w: %w", ErrUnusable, err)
+	}
+	return nil
 }
 
 var dialGuard = publicOnly
@@ -63,16 +49,7 @@ var dialGuard = publicOnly
 var downloadClient = &http.Client{Timeout: time.Minute, Transport: guardedTransport()}
 
 func guardedTransport() *http.Transport {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	dialer := &net.Dialer{
-		Timeout:   30 * time.Second,
-		KeepAlive: 30 * time.Second,
-		Control:   func(network, address string, c syscall.RawConn) error { return dialGuard(network, address, c) },
-	}
-	transport.DialContext = dialer.DialContext
-	// Through a proxy the guard would only see the proxy's address, so the destination is dialed directly.
-	transport.Proxy = nil
-	return transport
+	return egress.Transport(func(network, address string, c syscall.RawConn) error { return dialGuard(network, address, c) })
 }
 
 func Download(ctx context.Context, rawURL string) (*filesystem.File, error) {

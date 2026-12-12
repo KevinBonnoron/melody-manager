@@ -978,6 +978,13 @@ func TestAFailureNeverAnswersInItsOwnWords(t *testing.T) {
 	}
 }
 
+func useLocalSource(t *testing.T, server *httptest.Server) {
+	t.Helper()
+	was := sourceClient
+	sourceClient = server.Client()
+	t.Cleanup(func() { sourceClient = was })
+}
+
 func TestDownloadPrefixRetriesWhileProbeCapacityIsBusy(t *testing.T) {
 	const total = 4 * prefixChunk
 	requests := make(chan int64, total/prefixChunk+1)
@@ -995,6 +1002,7 @@ func TestDownloadPrefixRetriesWhileProbeCapacityIsBusy(t *testing.T) {
 		_, _ = w.Write(chunk[:end-offset])
 	}))
 	t.Cleanup(server.Close)
+	useLocalSource(t, server)
 
 	wasProbeDuration := probeDuration
 	t.Cleanup(func() { probeDuration = wasProbeDuration })
@@ -1121,6 +1129,7 @@ func TestDownloadPrefixTakesFullSourceWhenProbeAdmissionExpires(t *testing.T) {
 		_, _ = w.Write(chunk[:end-offset])
 	}))
 	t.Cleanup(server.Close)
+	useLocalSource(t, server)
 
 	wasProbeDuration, wasAdmissionTimeout := probeDuration, probeAdmissionTimeout
 	const admission = 200 * time.Millisecond

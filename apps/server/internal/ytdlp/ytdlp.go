@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -18,11 +20,13 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hashicorp/golang-lru/v2/expirable"
 
 	"github.com/KevinBonnoron/melody-manager/api/internal/domain"
+	"github.com/KevinBonnoron/melody-manager/api/internal/egress"
 )
 
 // Chapter is a yt-dlp chapter (or one parsed from the description).
@@ -174,8 +178,24 @@ func withoutPaths(reason string) string {
 	return strings.Join(fields, " ")
 }
 
+// proxy is where every run is sent. yt-dlp resolves names and follows redirects itself, so no
+// check of a URL beforehand holds by the time it connects; the proxy decides on each connection.
+var proxy = sync.OnceValues(func() (string, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", fmt.Errorf("start the yt-dlp proxy: %w", err)
+	}
+	srv := &http.Server{Handler: egress.Proxy(egress.PublicOnly), ReadHeaderTimeout: 30 * time.Second}
+	go func() { _ = srv.Serve(ln) }()
+	return "http://" + ln.Addr().String(), nil
+})
+
 func run(ctx context.Context, args ...string) ([]byte, error) {
-	out, err := exec.CommandContext(ctx, "yt-dlp", args...).Output()
+	proxyURL, err := proxy()
+	if err != nil {
+		return nil, &RunError{Args: args, err: err}
+	}
+	out, err := exec.CommandContext(ctx, "yt-dlp", append([]string{"--proxy", proxyURL}, args...)...).Output()
 	if err == nil {
 		return out, nil
 	}
