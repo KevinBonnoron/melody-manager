@@ -328,6 +328,18 @@
     @apply border-border outline-ring/50;
   }
 
+  /* Recharts makes pie sectors focusable, so a click outlines a sector's
+     bounding box. Keyboard focus on the chart (the accessibility layer drives
+     the tooltip) rings the chart's box instead. */
+  .recharts-surface:focus,
+  .recharts-surface :focus {
+    outline: none;
+  }
+
+  .recharts-wrapper:has(.recharts-surface:focus-visible, .recharts-surface :focus-visible) {
+    @apply rounded-md ring-[3px] ring-ring/50;
+  }
+
   /* Only where the ::-webkit- rules cannot reach, which today means Firefox.
      Setting it in Chrome as well switches the whole scrollbar to the platform's
      own widget, ignoring every rule under it and drawing stepper arrows into a
