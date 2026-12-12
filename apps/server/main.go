@@ -27,6 +27,7 @@ import (
 	"github.com/KevinBonnoron/melody-manager/api/internal/services"
 	"github.com/KevinBonnoron/melody-manager/api/internal/sonos"
 	"github.com/KevinBonnoron/melody-manager/api/internal/watcher"
+	"github.com/KevinBonnoron/melody-manager/api/internal/ytdlp"
 )
 
 func isServe() bool {
@@ -73,6 +74,7 @@ func main() {
 		}
 
 		routes.Register(se, deps)
+		go ytdlp.Prepare()
 		go watcher.Start(se.App, deps.Tasks)
 		go func() {
 			result, err := services.CheckLibrary(context.Background(), se.App)

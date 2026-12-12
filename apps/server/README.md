@@ -61,6 +61,18 @@ skips the affected track without discarding other valid cuts.
 Local scans update availability without overwriting concurrent metadata edits
 and retry a temporarily unmeasured duration on the next scan.
 
+## yt-dlp and outbound traffic
+
+yt-dlp resolves names and follows redirects itself, so every run goes through an
+in-process proxy that refuses loopback, private and link-local addresses.
+On Linux, when the system lets an unprivileged process create user and network
+namespaces, each run also happens in a fresh namespace holding only a loopback
+whose single way out is that proxy (a unix socket), so a connection that skips
+`--proxy` has nowhere to go. The server logs which of the two it uses once, at
+start. Where namespaces are not allowed (the default Docker seccomp profile,
+non-Linux, `kernel.unprivileged_userns_clone=0`) it logs why and runs behind the
+proxy alone.
+
 ## Quick test — local library
 
 1. In the admin UI, add a `provider_settings` record: `type=local`,
