@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -18,11 +20,13 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hashicorp/golang-lru/v2/expirable"
 
 	"github.com/KevinBonnoron/melody-manager/api/internal/domain"
+	"github.com/KevinBonnoron/melody-manager/api/internal/egress"
 )
 
 // Chapter is a yt-dlp chapter (or one parsed from the description).
@@ -174,8 +178,24 @@ func withoutPaths(reason string) string {
 	return strings.Join(fields, " ")
 }
 
+// proxy is where every run is sent. yt-dlp resolves names and follows redirects itself, so no
+// check of a URL beforehand holds by the time it connects; the proxy decides on each connection.
+var proxy = sync.OnceValues(func() (string, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", fmt.Errorf("start the yt-dlp proxy: %w", err)
+	}
+	srv := &http.Server{Handler: egress.Proxy(egress.PublicOnly), ReadHeaderTimeout: 30 * time.Second}
+	go func() { _ = srv.Serve(ln) }()
+	return "http://" + ln.Addr().String(), nil
+})
+
 func run(ctx context.Context, args ...string) ([]byte, error) {
-	out, err := exec.CommandContext(ctx, "yt-dlp", args...).Output()
+	proxyURL, err := proxy()
+	if err != nil {
+		return nil, &RunError{Args: args, err: err}
+	}
+	out, err := exec.CommandContext(ctx, "yt-dlp", append([]string{"--proxy", proxyURL}, args...)...).Output()
 	if err == nil {
 		return out, nil
 	}
@@ -211,6 +231,12 @@ func lastError(stderr []byte) string {
 	return ""
 }
 
+// External downloaders such as rtmpdump do not honor yt-dlp's HTTP proxy.
+const (
+	proxyAudio  = "bestaudio[protocol~='^(https?|m3u8(_native)?|http_dash_segments)$']"
+	directAudio = "bestaudio[protocol~='^https?$']"
+)
+
 const streamURLTTL = 4 * time.Hour
 
 // streamURLMargin is how much of an address's life goes unused. One handed out
@@ -233,14 +259,12 @@ func StreamURL(ctx context.Context, sourceURL, cookiesFile string) (string, erro
 		return v.url, nil
 	}
 
-	format := "bestaudio"
+	format := proxyAudio
 	switch {
 	case strings.Contains(sourceURL, "youtube.com"), strings.Contains(sourceURL, "youtu.be"):
-		format = "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio"
-	case strings.Contains(sourceURL, "soundcloud.com"):
-		format = "bestaudio"
-	default:
-		format = "bestaudio[protocol!=m3u8][protocol!=m3u8_native][protocol!=http_dash_segments]/bestaudio"
+		format = proxyAudio + "[ext=m4a]/" + proxyAudio + "[ext=webm]/" + proxyAudio
+	case !strings.Contains(sourceURL, "soundcloud.com"):
+		format = directAudio + "/" + proxyAudio
 	}
 
 	args := append([]string{"-f", format, "-g"}, cookieArgs(cookiesFile)...)
@@ -548,7 +572,7 @@ func DownloadAudio(ctx context.Context, url string) (string, error) {
 		return "", err
 	}
 	output := filepath.Join(os.TempDir(), fmt.Sprintf("yt-audio-%d.%%(ext)s", time.Now().UnixNano()))
-	format := "bestaudio[ext=m4a]/bestaudio[ext=opus]/bestaudio[protocol!=m3u8][protocol!=m3u8_native][protocol!=http_dash_segments]/bestaudio"
+	const format = proxyAudio + "[ext=m4a]/" + proxyAudio + "[ext=opus]/" + directAudio + "/" + proxyAudio
 	args := append([]string{"-f", format, "-o", output}, extraArgs...)
 	args = append(args, "--print", "after_move:filepath", "--", url)
 	out, err := run(ctx, args...)
