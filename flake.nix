@@ -39,6 +39,10 @@
           jdk21
           gradle
           lefthook
+          # `task api` rebuilds and restarts the backend on Go changes; `task dev`
+          # polls its health endpoint before starting the client.
+          watchexec
+          curl
 
           # Desktop client (Wails): it builds against the system webview rather
           # than shipping one, so the headers have to be here.

@@ -10,8 +10,8 @@ The repo uses [Task](https://taskfile.dev) (provided by the nix dev shell, which
 `.envrc`'s `use flake` loads automatically). From the repo root:
 
 ```bash
-task dev      # Go backend (:8090) + Vite client (:5173)
-task api      # backend only
+task dev      # Go backend (:8090) + Vite client (:5173), once the backend answers
+task api      # backend only, rebuilt and restarted on every Go change
 task build    # build the Go binary (bin/melody-api) + client bundle
 task --list   # all tasks
 ```
