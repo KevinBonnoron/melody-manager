@@ -9,6 +9,7 @@ import { MusicPlayerProvider } from '@/contexts/music-player-context';
 import { TaskProvider } from '@/contexts/task-context';
 import { isStandaloneClient } from '@/lib/client-target';
 import { pb } from '@/lib/pocketbase';
+import { LanguageProvider } from '@/providers/LanguageProvider';
 import { ThemeProvider } from '@/providers/ThemeProvider';
 
 function RootComponent() {
@@ -30,20 +31,22 @@ function RootComponent() {
 
   return (
     <PocketBaseProvider pocketBase={pb}>
-      <ThemeProvider defaultTheme="dark" storageKey="melody-manager-theme">
-        <TooltipProvider>
-          {pb.authStore.isValid ? (
-            <TaskProvider>
-              <MusicPlayerProvider>{page}</MusicPlayerProvider>
-            </TaskProvider>
-          ) : (
-            page
-          )}
-          {/* The app shells ship their own build; a service worker would only stand between them and it. */}
-          {!isStandaloneClient && <NewVersion />}
-          <Toaster />
-        </TooltipProvider>
-      </ThemeProvider>
+      <LanguageProvider>
+        <ThemeProvider defaultTheme="dark" storageKey="melody-manager-theme">
+          <TooltipProvider>
+            {pb.authStore.isValid ? (
+              <TaskProvider>
+                <MusicPlayerProvider>{page}</MusicPlayerProvider>
+              </TaskProvider>
+            ) : (
+              page
+            )}
+            {/* The app shells ship their own build; a service worker would only stand between them and it. */}
+            {!isStandaloneClient && <NewVersion />}
+            <Toaster />
+          </TooltipProvider>
+        </ThemeProvider>
+      </LanguageProvider>
     </PocketBaseProvider>
   );
 }
