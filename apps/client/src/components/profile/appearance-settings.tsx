@@ -4,7 +4,9 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
+import { LANGUAGES, type Language } from '@/i18n';
 import { cn } from '@/lib/utils';
+import { useLanguage } from '@/providers/LanguageProvider';
 import { ACCENTS, type Accent, PROGRESS_SHAPES, type ProgressShape, useTheme, WAVE_STYLES, type WaveStyle } from '@/providers/ThemeProvider';
 import { ProgressShapePreview } from './progress-shape-preview';
 
@@ -17,6 +19,7 @@ const MODES = [
 export function AppearanceSettings() {
   const { t } = useTranslation();
   const { theme, setTheme, accent, setAccent, progressShape, setProgressShape, progressCursor, setProgressCursor, waveStyle, setWaveStyle } = useTheme();
+  const { language, setLanguage } = useLanguage();
 
   return (
     <div className="space-y-4">
@@ -27,6 +30,20 @@ export function AppearanceSettings() {
             <Button key={id} type="button" variant={theme === id ? 'default' : 'outline'} size="sm" aria-pressed={theme === id} onClick={() => setTheme(id)}>
               <Icon className="h-4 w-4 mr-1.5" />
               {t(`Appearance.${id}`)}
+            </Button>
+          ))}
+        </div>
+      </Card>
+
+      <Card className="space-y-2 p-4">
+        <h3 className="font-semibold">{t('Appearance.language')}</h3>
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" variant={language === '' ? 'default' : 'outline'} size="sm" aria-pressed={language === ''} onClick={() => setLanguage('')}>
+            {t('Appearance.languages.browser')}
+          </Button>
+          {LANGUAGES.map((id: Language) => (
+            <Button key={id} type="button" variant={language === id ? 'default' : 'outline'} size="sm" aria-pressed={language === id} onClick={() => setLanguage(id)}>
+              {t(`Appearance.languages.${id}`)}
             </Button>
           ))}
         </div>

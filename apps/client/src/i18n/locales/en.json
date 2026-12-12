@@ -1101,7 +1101,15 @@
     "waveStyles": {
       "filled": "Filled",
       "stroked": "Line"
-    }
+    },
+    "language": "Language",
+    "languages": {
+      "browser": "Follow the browser",
+      "en": "English",
+      "fr": "Français"
+    },
+    "languageSaveError": "Could not save your language to your account. It is kept on this device only.",
+    "saveError": "Could not save your appearance to your account. It is kept on this device only."
   },
   "DevicesPage": {
     "title": "Devices",
