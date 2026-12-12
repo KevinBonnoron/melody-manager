@@ -5,9 +5,10 @@ import (
 	m "github.com/pocketbase/pocketbase/migrations"
 )
 
-// addUserAppearance gives each account the appearance it picks. Every field
-// starts empty, which the client reads as "never chosen" and fills from what
-// the browser had remembered.
+// addUserAppearance gives each account the appearance it picks, and the
+// language it reads the interface in. Every field starts empty, which the
+// client reads as "never chosen" and fills from what the browser had
+// remembered (an empty language follows the browser).
 func addUserAppearance(app core.App) error {
 	users, err := app.FindCollectionByNameOrId("users")
 	if err != nil {
@@ -20,6 +21,7 @@ func addUserAppearance(app core.App) error {
 		{Name: "progressShape", MaxSelect: 1, Values: []string{"bars", "columns", "wave", "plain"}},
 		{Name: "progressCursor", MaxSelect: 1, Values: []string{"on", "off"}},
 		{Name: "waveStyle", MaxSelect: 1, Values: []string{"filled", "stroked"}},
+		{Name: "language", MaxSelect: 1, Values: []string{"en", "fr"}},
 	}
 	for _, field := range choices {
 		if users.Fields.GetByName(field.Name) == nil {

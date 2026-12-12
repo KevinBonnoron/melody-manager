@@ -13,4 +13,5 @@ export interface User extends PocketBaseRecord {
   progressShape?: string;
   progressCursor?: '' | 'on' | 'off';
   waveStyle?: string;
+  language?: '' | 'en' | 'fr';
 }

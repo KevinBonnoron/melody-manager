@@ -1102,6 +1102,13 @@
       "filled": "Plein",
       "stroked": "Trait"
     },
+    "language": "Langue",
+    "languages": {
+      "browser": "Suivre le navigateur",
+      "en": "English",
+      "fr": "Français"
+    },
+    "languageSaveError": "Impossible d'enregistrer la langue sur votre compte. Elle n'est gardée que sur cet appareil.",
     "saveError": "Impossible d'enregistrer l'apparence sur votre compte. Elle n'est gardée que sur cet appareil."
   },
   "DevicesPage": {
