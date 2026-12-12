@@ -175,7 +175,11 @@ func withoutPaths(reason string) string {
 }
 
 func run(ctx context.Context, args ...string) ([]byte, error) {
-	out, err := exec.CommandContext(ctx, "yt-dlp", args...).Output()
+	cmd, err := launch()(ctx, "yt-dlp", args)
+	if err != nil {
+		return nil, &RunError{Args: args, err: err}
+	}
+	out, err := cmd.Output()
 	if err == nil {
 		return out, nil
 	}
