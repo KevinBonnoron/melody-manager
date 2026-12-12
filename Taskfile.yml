@@ -15,15 +15,27 @@ tasks:
     silent: true
 
   dev:
-    desc: Run the Go backend (:8090) and the Vite client (:5173) together
-    deps: [api, client]
+    desc: Run the Go backend (:8090) and, once it answers, the Vite client (:5173)
+    deps: [api, dev:client]
+
+  # The client proxies /api to the backend, so starting it first only logs
+  # refused connections and drops the page's first realtime subscription.
+  dev:client:
+    internal: true
+    cmds:
+      - echo "Waiting for the backend on :8090…"
+      - until curl -sf -o /dev/null http://localhost:8090/api/health; do sleep 0.5; done
+      - task: client
+    silent: true
 
   api:
-    desc: Run the Go backend (embedded PocketBase + custom /api) on :8090
+    desc: Run the Go backend (embedded PocketBase + custom /api) on :8090, rebuilt and restarted on every Go change
+    dir: apps/server
     cmds:
       # The listen address comes from config/config.json; pass --http to override.
-      - task: server
-        vars: { ARGS: serve }
+      # go run ignores SIGINT and leaves it to the server, then removes its
+      # build; SIGTERM would kill it first and leave both behind.
+      - watchexec --restart --stop-signal SIGINT --exts go,mod,sum -- go run . serve --dir pb_data
 
   client:
     desc: Run the Vite client on :5173
@@ -39,6 +51,8 @@ tasks:
 
   superuser:
     desc: 'Create or update a PocketBase superuser (dashboard at /_/) — task superuser -- <email> <password>'
+    dir: apps/server
+    # Silent, or the password would be echoed with the command line.
     silent: true
     cmds:
       - |
@@ -46,40 +60,7 @@ tasks:
           echo "Usage: task superuser -- <email> <password>" >&2
           exit 1
         fi
-      # Silent, or the password would be echoed with the command line.
-      - task: server
-        silent: true
-        vars: { ARGS: 'superuser upsert {{.CLI_ARGS}}' }
-
-  # Runs the server binary for `api` and `superuser`, so both see the same state.
-  #
-  # A checkout that ran from apps/api before the rename still has its data and
-  # config there: keep using them rather than starting an empty database beside
-  # the new directory. The new locations win once they exist, so a fresh setup
-  # is untouched.
-  #
-  # When the legacy config is the one in use the server runs from apps/api, so
-  # a relative path inside it (cacheDir) keeps meaning what it always did
-  # instead of landing in apps/server, where the cache would be adopted from
-  # whatever happens to sit there and trimmed to its limits.
-  server:
-    internal: true
-    dir: apps/server
-    vars:
-      DATA_DIR:
-        sh: '[ -d ../api/pb_data ] && [ ! -d pb_data ] && echo ../api/pb_data || echo pb_data'
-      LEGACY_CONFIG:
-        sh: '([ -z "${CONFIG_FILE:-}" ] || [ "$CONFIG_FILE" = config/config.json ]) && [ -f ../api/config/config.json ] && [ ! -f config/config.json ] && echo 1 || echo 0'
-    cmds:
-      - |
-        if [ "{{.LEGACY_CONFIG}}" = 1 ]; then
-          go build -o ../../bin/melody-api-legacy .
-          data="$PWD/{{.DATA_DIR}}"
-          cd ../api
-          CONFIG_FILE=config/config.json ../../bin/melody-api-legacy {{.ARGS}} --dir "$data"
-        else
-          CONFIG_FILE="${CONFIG_FILE:-config/config.json}" go run . {{.ARGS}} --dir {{.DATA_DIR}}
-        fi
+      - go run . superuser upsert {{.CLI_ARGS}} --dir pb_data
 
   build:
     desc: Build the Go binary, with the client compiled into it
