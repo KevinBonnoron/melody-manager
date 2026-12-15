@@ -41,8 +41,12 @@ test('an ignored track is skipped at once and left out of what plays next', asyn
     expect(after.playing).toBe(true);
     expect(after.list).not.toContain(ignored);
 
-    // A list handed over whole, as an album card does, leaves it out too.
-    await page.request.post('/api/player/play', { headers, data: { tracks: [ignored, following] } });
+    // A list handed over whole, as an album card does, leaves it out too. The
+    // playback is moved elsewhere first, so that only a new start passes.
+    await page.request.post('/api/player/play', { headers, data: { tracks: [elsewhere] } });
+    expect((await playerState(page)).track).toBe(elsewhere);
+    const replay = await page.request.post('/api/player/play', { headers, data: { tracks: [ignored, following] } });
+    expect(replay.ok()).toBe(true);
     const replayed = await playerState(page);
     expect(replayed.track).toBe(following);
     expect(replayed.list).not.toContain(ignored);
