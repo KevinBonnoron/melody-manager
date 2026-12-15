@@ -37,7 +37,7 @@ export async function authorization(page: Page): Promise<{ Authorization: string
 }
 
 /** Reads the playback record as the signed-in user. */
-export async function playerState(page: Page): Promise<{ track: string; beganAt: string; devices: string[]; playing: boolean; waiting: boolean; position: number }> {
+export async function playerState(page: Page): Promise<{ track: string; list: string[]; beganAt: string; devices: string[]; playing: boolean; waiting: boolean; position: number }> {
   const response = await page.request.get('/api/player', { headers: await authorization(page) });
   return response.json();
 }
