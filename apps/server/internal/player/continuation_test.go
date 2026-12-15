@@ -90,6 +90,29 @@ func TestMoreLeavesOutIgnoredTracks(t *testing.T) {
 	}
 }
 
+// A sample is drawn from what may still be played: a listener who ignored
+// most of the library still gets the rest of it.
+func TestMoreDrawsFromTracksNotIgnored(t *testing.T) {
+	app := libraryApp(t)
+	chosen := saveRecord(t, app, "tracks", map[string]any{"title": "chosen", "availability": "file"})
+	saveRecord(t, app, "track_ratings", map[string]any{"user": "u1", "track": chosen, "value": "dislike"})
+	for i := 0; i < 20; i++ {
+		id := saveRecord(t, app, "tracks", map[string]any{"title": "ignored", "availability": "file"})
+		saveRecord(t, app, "track_ratings", map[string]any{"user": "u1", "track": id, "value": "dislike"})
+	}
+	kept := saveRecord(t, app, "tracks", map[string]any{"title": "kept", "availability": "file"})
+
+	for range 5 {
+		found, err := NewLibrary(app).More(context.Background(), "u1", []string{chosen}, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(found) != 1 || found[0] != kept {
+			t.Fatalf("want only the track not ignored, got %v", found)
+		}
+	}
+}
+
 func contains(ids []string, want string) bool {
 	for _, id := range ids {
 		if id == want {
