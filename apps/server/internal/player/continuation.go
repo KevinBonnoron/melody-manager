@@ -34,34 +34,26 @@ func (l *Library) More(_ context.Context, owner string, list []string, want int)
 		return nil, err
 	}
 
-	where := []string{"availability != 'none'"}
-	params := dbx.Params{}
+	query := l.app.RecordQuery("tracks").
+		AndWhere(dbx.NewExp("[[tracks.availability]] != 'none'")).
+		// Left out by the query rather than after it: a sample drawn first
+		// could be all ignored tracks, and the list would run dry with others
+		// to give. One clause however many there are, so that a long list of
+		// them does not outgrow what the database will parse.
+		AndWhere(dbx.NewExp("[[tracks.id]] NOT IN (SELECT [[track]] FROM {{track_ratings}} WHERE [[user]] = {:owner} AND [[value]] = 'dislike')", dbx.Params{"owner": owner}))
 	if len(genres) > 0 {
-		shared := make([]string, 0, len(genres))
+		keys := make([]string, 0, len(genres))
+		params := dbx.Params{}
 		for i, id := range genres {
 			key := fmt.Sprintf("g%d", i)
-			shared = append(shared, fmt.Sprintf("genres.id ?= {:%s}", key))
+			keys = append(keys, "{:"+key+"}")
 			params[key] = id
 		}
-		where = append(where, "("+strings.Join(shared, " || ")+")")
+		query = query.AndWhere(dbx.NewExp("EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid([[tracks.genres]]) THEN [[tracks.genres]] ELSE '[]' END) WHERE [[value]] IN ("+strings.Join(keys, ", ")+"))", params))
 	}
 
-	// Left out by the query rather than after it: a sample drawn first could
-	// be all ignored tracks, and the list would run dry with others to give.
-	ignored, err := l.Ignored(owner)
-	if err != nil {
-		return nil, err
-	}
-	i := 0
-	for id := range ignored {
-		key := fmt.Sprintf("x%d", i)
-		where = append(where, fmt.Sprintf("id != {:%s}", key))
-		params[key] = id
-		i++
-	}
-
-	found, err := l.app.FindRecordsByFilter("tracks", strings.Join(where, " && "), "@random", want*spread, 0, params)
-	if err != nil {
+	var found []*core.Record
+	if err := query.OrderBy("RANDOM()").Limit(int64(want * spread)).All(&found); err != nil {
 		return nil, err
 	}
 

@@ -2,6 +2,7 @@ package player
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/pocketbase/pocketbase/core"
@@ -18,11 +19,17 @@ func libraryApp(t *testing.T) core.App {
 	}
 	t.Cleanup(func() { app.ResetBootstrapState() })
 
+	genres := core.NewBaseCollection("genres")
+	genres.Fields.Add(&core.TextField{Name: "name"})
+	if err := app.Save(genres); err != nil {
+		t.Fatal(err)
+	}
+
 	tracks := core.NewBaseCollection("tracks")
 	tracks.Fields.Add(
 		&core.TextField{Name: "title"},
 		&core.TextField{Name: "availability"},
-		&core.JSONField{Name: "genres"},
+		&core.RelationField{Name: "genres", CollectionId: genres.Id, MaxSelect: 10},
 	)
 	if err := app.Save(tracks); err != nil {
 		t.Fatal(err)
@@ -109,6 +116,53 @@ func TestMoreDrawsFromTracksNotIgnored(t *testing.T) {
 		}
 		if len(found) != 1 || found[0] != kept {
 			t.Fatalf("want only the track not ignored, got %v", found)
+		}
+	}
+}
+
+// A listener who ignored a great deal still gets a continuation: how many
+// tracks they ignored does not grow the query past what the database parses.
+func TestMoreWithManyIgnoredTracks(t *testing.T) {
+	app := libraryApp(t)
+	chosen := saveRecord(t, app, "tracks", map[string]any{"title": "chosen", "availability": "file"})
+	kept := saveRecord(t, app, "tracks", map[string]any{"title": "kept", "availability": "file"})
+	for i := 0; i < 1500; i++ {
+		saveRecord(t, app, "track_ratings", map[string]any{"user": "u1", "track": fmt.Sprintf("gone%010d", i), "value": "dislike"})
+	}
+	saveRecord(t, app, "track_ratings", map[string]any{"user": "u1", "track": chosen, "value": "dislike"})
+
+	found, err := NewLibrary(app).More(context.Background(), "u1", []string{chosen}, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(found) != 1 || found[0] != kept {
+		t.Fatalf("want only the track not ignored, got %v", found)
+	}
+}
+
+// The continuation sounds like what was chosen: it keeps to the genres of the
+// list, and still leaves out what was ignored within them.
+func TestMoreKeepsToTheGenresOfTheList(t *testing.T) {
+	app := libraryApp(t)
+	rock := saveRecord(t, app, "genres", map[string]any{"name": "rock"})
+	jazz := saveRecord(t, app, "genres", map[string]any{"name": "jazz"})
+	chosen := saveRecord(t, app, "tracks", map[string]any{"title": "chosen", "availability": "file", "genres": []string{rock}})
+	same := saveRecord(t, app, "tracks", map[string]any{"title": "same", "availability": "file", "genres": []string{jazz, rock}})
+	ignored := saveRecord(t, app, "tracks", map[string]any{"title": "ignored", "availability": "file", "genres": []string{rock}})
+	other := saveRecord(t, app, "tracks", map[string]any{"title": "other", "availability": "file", "genres": []string{jazz}})
+	gone := saveRecord(t, app, "tracks", map[string]any{"title": "gone", "availability": "none", "genres": []string{rock}})
+	saveRecord(t, app, "track_ratings", map[string]any{"user": "u1", "track": ignored, "value": "dislike"})
+
+	found, err := NewLibrary(app).More(context.Background(), "u1", []string{chosen}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(found, chosen) || !contains(found, same) {
+		t.Fatalf("tracks sharing a genre were left out: %v", found)
+	}
+	for _, id := range []string{ignored, other, gone} {
+		if contains(found, id) {
+			t.Fatalf("%s should not be in %v", id, found)
 		}
 	}
 }
