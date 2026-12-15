@@ -51,7 +51,7 @@ func (l *Library) More(_ context.Context, owner string, list []string, want int)
 		return nil, err
 	}
 
-	ignored, err := l.ignoredBy(owner)
+	ignored, err := l.Ignored(owner)
 	if err != nil {
 		return nil, err
 	}
@@ -66,9 +66,9 @@ func (l *Library) More(_ context.Context, owner string, list []string, want int)
 	return out, nil
 }
 
-// ignoredBy is the tracks the listener asked not to hear. Carrying on with one
+// Ignored is the tracks the listener asked not to hear. Carrying on with one
 // of them would bring back what they had just skipped.
-func (l *Library) ignoredBy(owner string) (map[string]bool, error) {
+func (l *Library) Ignored(owner string) (map[string]bool, error) {
 	ignored := map[string]bool{}
 	if owner == "" {
 		return ignored, nil
