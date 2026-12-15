@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -18,6 +19,7 @@ var errBadBody = errors.New("invalid body")
 func registerPlayer(se *core.ServeEvent, g *router.RouterGroup[*core.RequestEvent], deps *app.Deps) {
 	service := player.NewService(player.NewStore(se.App), newPlayout(se.App, deps), player.NewLibrary(se.App))
 	deps.Player = service
+	skipIgnored(se.App, service)
 	se.App.OnTerminate().BindFunc(func(e *core.TerminateEvent) error {
 		if err := service.Flush(); err != nil {
 			slog.Warn("the playback was not written down on shutdown", "error", err)
@@ -193,6 +195,36 @@ func registerPlayer(se *core.ServeEvent, g *router.RouterGroup[*core.RequestEven
 		}
 		return service.Leave(e.Request.Context(), owner, id)
 	}))
+}
+
+// ignoredWithin bounds how long taking an ignored track out of the playback
+// may wait on the devices it has to reach.
+const ignoredWithin = 15 * time.Second
+
+// skipIgnored takes a track out of its listener's playback as soon as they say
+// to ignore it: the one being played gives way to the next, and one still to
+// come is no longer coming. Without it the playback only learned of the rating
+// from the next list a client handed over, which took a reload.
+//
+// It runs apart from the request that saved the rating, which has nothing to
+// wait for: the devices may be slow to answer, and the record they follow
+// already tells every client what changed.
+func skipIgnored(app core.App, service *player.Service) {
+	skip := func(e *core.RecordEvent) error {
+		owner, trackID := e.Record.GetString("user"), e.Record.GetString("track")
+		if e.Record.GetString("value") == "dislike" && owner != "" && trackID != "" {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), ignoredWithin)
+				defer cancel()
+				if _, err := service.Remove(ctx, owner, trackID); err != nil {
+					slog.Warn("an ignored track was not taken out of the playback", "user", owner, "track", trackID, "error", err)
+				}
+			}()
+		}
+		return e.Next()
+	}
+	app.OnRecordAfterCreateSuccess("track_ratings").BindFunc(skip)
+	app.OnRecordAfterUpdateSuccess("track_ratings").BindFunc(skip)
 }
 
 func track(e *core.RequestEvent) (string, error) {

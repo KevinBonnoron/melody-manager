@@ -24,7 +24,7 @@ func NewLibrary(app core.App) *Library {
 // of them will already be in the list.
 const spread = 3
 
-func (l *Library) More(_ context.Context, _ string, list []string, want int) ([]string, error) {
+func (l *Library) More(_ context.Context, owner string, list []string, want int) ([]string, error) {
 	if want <= 0 || len(list) == 0 {
 		return nil, nil
 	}
@@ -51,11 +51,36 @@ func (l *Library) More(_ context.Context, _ string, list []string, want int) ([]
 		return nil, err
 	}
 
+	ignored, err := l.ignoredBy(owner)
+	if err != nil {
+		return nil, err
+	}
+
 	out := make([]string, 0, len(found))
 	for _, record := range found {
+		if ignored[record.Id] {
+			continue
+		}
 		out = append(out, record.Id)
 	}
 	return out, nil
+}
+
+// ignoredBy is the tracks the listener asked not to hear. Carrying on with one
+// of them would bring back what they had just skipped.
+func (l *Library) ignoredBy(owner string) (map[string]bool, error) {
+	ignored := map[string]bool{}
+	if owner == "" {
+		return ignored, nil
+	}
+	records, err := l.app.FindRecordsByFilter("track_ratings", "user = {:user} && value = 'dislike'", "", 0, 0, dbx.Params{"user": owner})
+	if err != nil {
+		return nil, err
+	}
+	for _, record := range records {
+		ignored[record.GetString("track")] = true
+	}
+	return ignored, nil
 }
 
 // genresOf reads the genres of the tracks chosen most recently, which is what
