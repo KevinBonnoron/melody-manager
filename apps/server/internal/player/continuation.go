@@ -46,21 +46,27 @@ func (l *Library) More(_ context.Context, owner string, list []string, want int)
 		where = append(where, "("+strings.Join(shared, " || ")+")")
 	}
 
-	found, err := l.app.FindRecordsByFilter("tracks", strings.Join(where, " && "), "@random", want*spread, 0, params)
+	// Left out by the query rather than after it: a sample drawn first could
+	// be all ignored tracks, and the list would run dry with others to give.
+	ignored, err := l.Ignored(owner)
 	if err != nil {
 		return nil, err
 	}
+	i := 0
+	for id := range ignored {
+		key := fmt.Sprintf("x%d", i)
+		where = append(where, fmt.Sprintf("id != {:%s}", key))
+		params[key] = id
+		i++
+	}
 
-	ignored, err := l.Ignored(owner)
+	found, err := l.app.FindRecordsByFilter("tracks", strings.Join(where, " && "), "@random", want*spread, 0, params)
 	if err != nil {
 		return nil, err
 	}
 
 	out := make([]string, 0, len(found))
 	for _, record := range found {
-		if ignored[record.Id] {
-			continue
-		}
 		out = append(out, record.Id)
 	}
 	return out, nil
