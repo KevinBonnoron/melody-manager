@@ -1,0 +1,100 @@
+package player
+
+import (
+	"context"
+	"testing"
+
+	"github.com/pocketbase/pocketbase/core"
+	_ "github.com/pocketbase/pocketbase/migrations"
+)
+
+// libraryApp boots a throwaway PocketBase with tracks that can be carried on
+// with and the ratings a listener gives them.
+func libraryApp(t *testing.T) core.App {
+	t.Helper()
+	app := core.NewBaseApp(core.BaseAppConfig{DataDir: t.TempDir()})
+	if err := app.Bootstrap(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { app.ResetBootstrapState() })
+
+	tracks := core.NewBaseCollection("tracks")
+	tracks.Fields.Add(
+		&core.TextField{Name: "title"},
+		&core.TextField{Name: "availability"},
+		&core.JSONField{Name: "genres"},
+	)
+	if err := app.Save(tracks); err != nil {
+		t.Fatal(err)
+	}
+
+	ratings := core.NewBaseCollection("track_ratings")
+	ratings.Fields.Add(
+		&core.TextField{Name: "user", Required: true},
+		&core.TextField{Name: "track", Required: true},
+		&core.TextField{Name: "value", Required: true},
+	)
+	if err := app.Save(ratings); err != nil {
+		t.Fatal(err)
+	}
+	return app
+}
+
+func saveRecord(t *testing.T, app core.App, collection string, fields map[string]any) string {
+	t.Helper()
+	col, err := app.FindCollectionByNameOrId(collection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := core.NewRecord(col)
+	for key, value := range fields {
+		record.Set(key, value)
+	}
+	if err := app.Save(record); err != nil {
+		t.Fatal(err)
+	}
+	return record.Id
+}
+
+// A track the listener ignored is not what the playback carries on with,
+// though another listener who did not ignore it still gets it.
+func TestMoreLeavesOutIgnoredTracks(t *testing.T) {
+	app := libraryApp(t)
+	chosen := saveRecord(t, app, "tracks", map[string]any{"title": "chosen", "availability": "file"})
+	ignored := saveRecord(t, app, "tracks", map[string]any{"title": "ignored", "availability": "file"})
+	kept := saveRecord(t, app, "tracks", map[string]any{"title": "kept", "availability": "file"})
+	saveRecord(t, app, "track_ratings", map[string]any{"user": "u1", "track": ignored, "value": "dislike"})
+	saveRecord(t, app, "track_ratings", map[string]any{"user": "u1", "track": kept, "value": "like"})
+
+	library := NewLibrary(app)
+
+	mine, err := library.More(context.Background(), "u1", []string{chosen}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range mine {
+		if id == ignored {
+			t.Fatalf("the ignored track came back: %v", mine)
+		}
+	}
+	if !contains(mine, kept) {
+		t.Fatalf("a track that was not ignored was left out: %v", mine)
+	}
+
+	theirs, err := library.More(context.Background(), "u2", []string{chosen}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(theirs, ignored) {
+		t.Fatalf("another listener lost a track they never ignored: %v", theirs)
+	}
+}
+
+func contains(ids []string, want string) bool {
+	for _, id := range ids {
+		if id == want {
+			return true
+		}
+	}
+	return false
+}
