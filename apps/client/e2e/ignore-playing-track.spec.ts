@@ -4,7 +4,7 @@ import { expect, test } from './support/test';
 // Ignoring a track is saying it should not be heard. When it is the one being
 // played, the playback moves on to the next track at once and the ignored one
 // leaves the list, rather than waiting for a reload to start a new list.
-test('ignoring the track being played skips it and takes it out of the queue', async ({ page, library }) => {
+test('an ignored track is skipped at once and left out of what plays next', async ({ page, library }) => {
   test.setTimeout(90_000);
 
   await page.route('**/api/tracks/*/stream?**', (route) => route.fulfill({ body: SILENCE_WAV, contentType: 'audio/wav' }));
@@ -40,6 +40,12 @@ test('ignoring the track being played skips it and takes it out of the queue', a
     const after = await playerState(page);
     expect(after.playing).toBe(true);
     expect(after.list).not.toContain(ignored);
+
+    // A list handed over whole, as an album card does, leaves it out too.
+    await page.request.post('/api/player/play', { headers, data: { tracks: [ignored, following] } });
+    const replayed = await playerState(page);
+    expect(replayed.track).toBe(following);
+    expect(replayed.list).not.toContain(ignored);
   } finally {
     await restore();
   }

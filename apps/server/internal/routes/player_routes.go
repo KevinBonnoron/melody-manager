@@ -17,7 +17,8 @@ import (
 var errBadBody = errors.New("invalid body")
 
 func registerPlayer(se *core.ServeEvent, g *router.RouterGroup[*core.RequestEvent], deps *app.Deps) {
-	service := player.NewService(player.NewStore(se.App), newPlayout(se.App, deps), player.NewLibrary(se.App))
+	library := player.NewLibrary(se.App)
+	service := player.NewService(player.NewStore(se.App), newPlayout(se.App, deps), library)
 	deps.Player = service
 	skipIgnored(se.App, service)
 	se.App.OnTerminate().BindFunc(func(e *core.TerminateEvent) error {
@@ -47,7 +48,22 @@ func registerPlayer(se *core.ServeEvent, g *router.RouterGroup[*core.RequestEven
 				return player.State{}, errBadBody
 			}
 		}
-		return service.Start(e.Request.Context(), owner, body.Tracks)
+		// A list handed over as an album or a playlist still holds the tracks
+		// the listener ignored: they are not to be heard from there either.
+		ignored, err := library.Ignored(owner)
+		if err != nil {
+			return player.State{}, err
+		}
+		wanted := make([]string, 0, len(body.Tracks))
+		for _, id := range body.Tracks {
+			if !ignored[id] {
+				wanted = append(wanted, id)
+			}
+		}
+		if len(wanted) == 0 {
+			return service.State(owner)
+		}
+		return service.Start(e.Request.Context(), owner, wanted)
 	}))
 
 	g.POST("/player/resume", order(func(e *core.RequestEvent, owner string) (player.State, error) {
