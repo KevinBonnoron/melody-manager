@@ -10,8 +10,8 @@ The repo uses [Task](https://taskfile.dev) (provided by the nix dev shell, which
 `.envrc`'s `use flake` loads automatically). From the repo root:
 
 ```bash
-task dev      # Go backend (:8090) + Vite client (:5173)
-task api      # backend only
+task dev      # Go backend (:8090) + Vite client (:5173), once the backend answers
+task api      # backend only, rebuilt and restarted on every Go change
 task build    # build the Go binary (bin/melody-api) + client bundle
 task --list   # all tasks
 ```
@@ -60,6 +60,25 @@ sources are removed as soon as their pending cuts have settled. A folder error
 skips the affected track without discarding other valid cuts.
 Local scans update availability without overwriting concurrent metadata edits
 and retry a temporarily unmeasured duration on the next scan.
+
+## yt-dlp and outbound traffic
+
+yt-dlp resolves names and follows redirects itself, so every run goes through an
+in-process proxy that refuses loopback, private and link-local addresses.
+On Linux, when the system lets an unprivileged process create user and network
+namespaces, each run also happens in a fresh namespace with only a loopback
+interface. The proxy handles outbound IP traffic over a private Unix socket.
+The server removes that socket and its directory on graceful shutdown.
+
+The network namespace does not isolate the filesystem. yt-dlp and its child
+processes can still connect to accessible host Unix sockets without using the
+proxy. Do not mount privileged sockets such as `/var/run/docker.sock` into the
+server container.
+
+The server logs its isolation mode at startup. Where namespaces are not
+allowed (the default Docker seccomp profile,
+non-Linux, `kernel.unprivileged_userns_clone=0`) it logs why and runs behind the
+proxy alone.
 
 ## Quick test — local library
 

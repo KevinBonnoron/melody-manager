@@ -175,7 +175,15 @@ func withoutPaths(reason string) string {
 }
 
 func run(ctx context.Context, args ...string) ([]byte, error) {
-	out, err := exec.CommandContext(ctx, "yt-dlp", args...).Output()
+	command, err := launch.wait(ctx)
+	if err != nil {
+		return nil, &RunError{Args: args, err: err}
+	}
+	cmd, err := command(ctx, "yt-dlp", args)
+	if err != nil {
+		return nil, &RunError{Args: args, err: err}
+	}
+	out, err := cmd.Output()
 	if err == nil {
 		return out, nil
 	}
@@ -211,6 +219,12 @@ func lastError(stderr []byte) string {
 	return ""
 }
 
+// External downloaders such as rtmpdump do not honor yt-dlp's HTTP proxy.
+const (
+	proxyAudio  = "bestaudio[protocol~='^(https?|m3u8(_native)?|http_dash_segments)$']"
+	directAudio = "bestaudio[protocol~='^https?$']"
+)
+
 const streamURLTTL = 4 * time.Hour
 
 // streamURLMargin is how much of an address's life goes unused. One handed out
@@ -233,14 +247,12 @@ func StreamURL(ctx context.Context, sourceURL, cookiesFile string) (string, erro
 		return v.url, nil
 	}
 
-	format := "bestaudio"
+	format := proxyAudio
 	switch {
 	case strings.Contains(sourceURL, "youtube.com"), strings.Contains(sourceURL, "youtu.be"):
-		format = "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio"
-	case strings.Contains(sourceURL, "soundcloud.com"):
-		format = "bestaudio"
-	default:
-		format = "bestaudio[protocol!=m3u8][protocol!=m3u8_native][protocol!=http_dash_segments]/bestaudio"
+		format = proxyAudio + "[ext=m4a]/" + proxyAudio + "[ext=webm]/" + proxyAudio
+	case !strings.Contains(sourceURL, "soundcloud.com"):
+		format = directAudio + "/" + proxyAudio
 	}
 
 	args := append([]string{"-f", format, "-g"}, cookieArgs(cookiesFile)...)
@@ -548,7 +560,7 @@ func DownloadAudio(ctx context.Context, url string) (string, error) {
 		return "", err
 	}
 	output := filepath.Join(os.TempDir(), fmt.Sprintf("yt-audio-%d.%%(ext)s", time.Now().UnixNano()))
-	format := "bestaudio[ext=m4a]/bestaudio[ext=opus]/bestaudio[protocol!=m3u8][protocol!=m3u8_native][protocol!=http_dash_segments]/bestaudio"
+	const format = proxyAudio + "[ext=m4a]/" + proxyAudio + "[ext=opus]/" + directAudio + "/" + proxyAudio
 	args := append([]string{"-f", format, "-o", output}, extraArgs...)
 	args = append(args, "--print", "after_move:filepath", "--", url)
 	out, err := run(ctx, args...)

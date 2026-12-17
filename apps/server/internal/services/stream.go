@@ -23,6 +23,7 @@ import (
 
 	"github.com/KevinBonnoron/melody-manager/api/internal/cache"
 	"github.com/KevinBonnoron/melody-manager/api/internal/domain"
+	"github.com/KevinBonnoron/melody-manager/api/internal/egress"
 	"github.com/KevinBonnoron/melody-manager/api/internal/ffmpeg"
 	"github.com/KevinBonnoron/melody-manager/api/internal/pbx"
 	"github.com/KevinBonnoron/melody-manager/api/internal/providers"
@@ -221,6 +222,9 @@ const peaksTTL = 24 * time.Hour
 var peaksInflight sync.Map
 
 var extractPeaks = ffmpeg.Peaks
+
+// sourceClient fetches an address a resolver handed back, which is whatever the source said it was.
+var sourceClient = &http.Client{Transport: egress.Transport(egress.PublicOnly)}
 
 var errInputChanged = errors.New("the audio file changed while it was being read")
 
@@ -822,7 +826,7 @@ func fetchRange(ctx context.Context, url string, offset, length int64, w io.Writ
 		return 0, 0, err
 	}
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", offset, offset+length-1))
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := sourceClient.Do(req)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -1190,7 +1194,7 @@ func proxyURL(e *core.RequestEvent, url string) error {
 	if rng := e.Request.Header.Get("Range"); rng != "" {
 		req.Header.Set("Range", rng)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := sourceClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("asking the source for the audio: %w", err)
 	}

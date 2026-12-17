@@ -1,6 +1,13 @@
-import { createContext, useContext, useEffect, useState } from 'react';
+import type { RecordModel } from 'pocketbase';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { toast } from 'sonner';
+import i18n from '@/i18n';
+import { pb } from '@/lib/pocketbase';
+import { readPreference, writePreference } from '@/lib/preference-cache';
+import { saveQueue } from '@/lib/save-queue';
 
-type Theme = 'dark' | 'light' | 'system';
+const THEMES = ['dark', 'light', 'system'] as const;
+type Theme = (typeof THEMES)[number];
 
 type Resolved = 'dark' | 'light';
 
@@ -50,24 +57,150 @@ const initialState: ThemeProviderState = {
 };
 
 const ThemeProviderContext = createContext<ThemeProviderState>(initialState);
+const saveAppearance = saveQueue();
+
+type Appearance = {
+  theme: Theme;
+  accent: Accent;
+  progressShape: ProgressShape;
+  progressCursor: boolean;
+  waveStyle: WaveStyle;
+};
+
+type AppearanceFields = {
+  theme?: Theme;
+  accent?: Accent;
+  progressShape?: ProgressShape;
+  progressCursor?: 'on' | 'off';
+  waveStyle?: WaveStyle;
+};
+
+function oneOf<T extends string>(values: readonly T[], value: unknown): T | undefined {
+  return values.includes(value as T) ? (value as T) : undefined;
+}
+
+function cursorOf(value: unknown): boolean | undefined {
+  return value === 'on' ? true : value === 'off' ? false : undefined;
+}
+
+function cacheKeys(storageKey: string) {
+  return {
+    theme: storageKey,
+    accent: `${storageKey}-accent`,
+    progressShape: `${storageKey}-progress`,
+    progressCursor: `${storageKey}-cursor`,
+    waveStyle: `${storageKey}-wave`,
+  } satisfies Record<keyof Appearance, string>;
+}
+
+function defaults(theme: Theme): Appearance {
+  return { theme, accent: 'violet', progressShape: 'bars', progressCursor: true, waveStyle: 'filled' };
+}
+
+function readCache(storageKey: string): Partial<Appearance> {
+  return fromFields(Object.fromEntries(Object.entries(cacheKeys(storageKey)).map(([field, key]) => [field, readPreference(key)])));
+}
+
+function writeCache(storageKey: string, patch: Partial<Appearance>) {
+  const keys = cacheKeys(storageKey);
+  for (const [field, value] of Object.entries(toFields(patch))) {
+    writePreference(keys[field as keyof Appearance], value);
+  }
+}
+
+function clearCache(storageKey: string) {
+  for (const key of Object.values(cacheKeys(storageKey))) {
+    writePreference(key, null);
+  }
+}
+
+function fromFields(record: Record<string, unknown>): Partial<Appearance> {
+  const chosen: Partial<Appearance> = {
+    theme: oneOf(THEMES, record.theme),
+    accent: oneOf(ACCENTS, record.accent),
+    progressShape: oneOf(PROGRESS_SHAPES, record.progressShape),
+    progressCursor: cursorOf(record.progressCursor),
+    waveStyle: oneOf(WAVE_STYLES, record.waveStyle),
+  };
+  return Object.fromEntries(Object.entries(chosen).filter(([, value]) => value !== undefined)) as Partial<Appearance>;
+}
+
+function toFields(appearance: Partial<Appearance>): AppearanceFields {
+  const { progressCursor, ...rest } = appearance;
+  return progressCursor === undefined ? rest : { ...rest, progressCursor: progressCursor ? 'on' : 'off' };
+}
+
+function persist(id: string, patch: Partial<Appearance>) {
+  const keys = Object.keys(patch);
+  if (keys.length > 0) {
+    saveAppearance(keys, () => pb.collection('users').update(id, toFields(patch), { requestKey: null })).catch(() => toast.error(i18n.t('Appearance.saveError')));
+  }
+}
+
 export function ThemeProvider({ children, defaultTheme = 'system', storageKey = 'melody-manager-theme', ...props }: ThemeProviderProps) {
-  const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem(storageKey) as Theme) || defaultTheme);
-  const [accent, setAccent] = useState<Accent>(() => {
-    const stored = localStorage.getItem(`${storageKey}-accent`) as Accent | null;
-    return stored && ACCENTS.includes(stored) ? stored : 'violet';
-  });
+  // The cache decides the first frame; the user record, once read, decides the rest.
+  const [appearance, setAppearance] = useState<Appearance>(() => ({ ...defaults(defaultTheme), ...readCache(storageKey) }));
+  // Choices made in one event build on each other, not on the render they started from.
+  const latest = useRef(appearance);
+  // Fields chosen here while the startup read is in flight; its answer must not undo them.
+  const chosenDuringRead = useRef<Set<keyof Appearance> | null>(null);
+  const { theme, accent, progressShape, progressCursor, waveStyle } = appearance;
 
-  const [progressShape, setProgressShape] = useState<ProgressShape>(() => {
-    const stored = localStorage.getItem(`${storageKey}-progress`) as ProgressShape | null;
-    return stored && PROGRESS_SHAPES.includes(stored) ? stored : 'bars';
-  });
+  const apply = useCallback(
+    (patch: Partial<Appearance>) => {
+      latest.current = { ...latest.current, ...patch };
+      setAppearance(latest.current);
+      writeCache(storageKey, patch);
+    },
+    [storageKey],
+  );
 
-  const [progressCursor, setProgressCursor] = useState<boolean>(() => localStorage.getItem(`${storageKey}-cursor`) !== 'off');
+  useEffect(() => {
+    const adopt = (record: RecordModel, keep: ReadonlySet<keyof Appearance> = new Set()) => {
+      const chosen = Object.fromEntries(Object.entries(fromFields(record)).filter(([key]) => !keep.has(key as keyof Appearance))) as Partial<Appearance>;
+      const cached = Object.fromEntries(Object.entries(readCache(storageKey)).filter(([key]) => !(key in chosen) && !keep.has(key as keyof Appearance))) as Partial<Appearance>;
+      apply({ ...cached, ...chosen });
+      persist(record.id, cached);
+    };
 
-  const [waveStyle, setWaveStyle] = useState<WaveStyle>(() => {
-    const stored = localStorage.getItem(`${storageKey}-wave`) as WaveStyle | null;
-    return stored && WAVE_STYLES.includes(stored) ? stored : 'filled';
-  });
+    let signedIn = pb.authStore.isValid ? (pb.authStore.record?.id ?? '') : '';
+    if (signedIn) {
+      const keep = new Set<keyof Appearance>();
+      chosenDuringRead.current = keep;
+      pb.collection('users')
+        .getOne(signedIn, { requestKey: null })
+        .then((record) => {
+          if (record.id === signedIn && chosenDuringRead.current === keep) {
+            adopt(record, keep);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (chosenDuringRead.current === keep) {
+            chosenDuringRead.current = null;
+          }
+        });
+    }
+
+    return pb.authStore.onChange((token, record) => {
+      if (!token || !record) {
+        chosenDuringRead.current = null;
+        if (signedIn) {
+          clearCache(storageKey);
+          latest.current = defaults(defaultTheme);
+          setAppearance(latest.current);
+        }
+        signedIn = '';
+        return;
+      }
+      if (record.id !== signedIn) {
+        chosenDuringRead.current = null;
+        signedIn = record.id;
+        latest.current = defaults(defaultTheme);
+        adopt(record);
+      }
+    });
+  }, [storageKey, defaultTheme, apply]);
 
   useEffect(() => {
     window.document.documentElement.dataset.accent = accent;
@@ -98,33 +231,28 @@ export function ThemeProvider({ children, defaultTheme = 'system', storageKey = 
     });
   }, [resolved]);
 
+  const choose = <K extends keyof Appearance>(key: K, value: Appearance[K]) => {
+    chosenDuringRead.current?.add(key);
+    const patch = { [key]: value };
+    apply(patch);
+    const id = pb.authStore.isValid ? pb.authStore.record?.id : undefined;
+    if (id) {
+      persist(id, patch);
+    }
+  };
+
   const value = {
     theme,
     resolvedTheme: resolved,
-    setTheme: (theme: Theme) => {
-      localStorage.setItem(storageKey, theme);
-      setTheme(theme);
-    },
+    setTheme: (theme: Theme) => choose('theme', theme),
     accent,
-    setAccent: (accent: Accent) => {
-      localStorage.setItem(`${storageKey}-accent`, accent);
-      setAccent(accent);
-    },
+    setAccent: (accent: Accent) => choose('accent', accent),
     progressShape,
-    setProgressShape: (shape: ProgressShape) => {
-      localStorage.setItem(`${storageKey}-progress`, shape);
-      setProgressShape(shape);
-    },
+    setProgressShape: (shape: ProgressShape) => choose('progressShape', shape),
     progressCursor,
-    setProgressCursor: (shown: boolean) => {
-      localStorage.setItem(`${storageKey}-cursor`, shown ? 'on' : 'off');
-      setProgressCursor(shown);
-    },
+    setProgressCursor: (shown: boolean) => choose('progressCursor', shown),
     waveStyle,
-    setWaveStyle: (style: WaveStyle) => {
-      localStorage.setItem(`${storageKey}-wave`, style);
-      setWaveStyle(style);
-    },
+    setWaveStyle: (style: WaveStyle) => choose('waveStyle', style),
   };
 
   return (

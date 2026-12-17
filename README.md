@@ -229,9 +229,10 @@ The repository ships a Nix dev shell with Go, Bun, Task, FFmpeg and yt-dlp. With
 task dev
 ```
 
-That runs the Go server on `http://localhost:8090` and the client on
-`http://localhost:5173`. `task --list` has the rest: `build`, `lint`,
-`type-check`, `test`, `test:e2e`, `desktop`.
+That runs the Go server on `http://localhost:8090`, rebuilt and restarted
+whenever a Go file changes, and the client on `http://localhost:5173` once the
+server answers. `task --list` has the rest: `build`, `lint`, `type-check`,
+`test`, `test:e2e`, `desktop`.
 
 The server is a single Go binary with [PocketBase](https://pocketbase.io)
 embedded, serving the database, the authentication, its own `/api` endpoints and
