@@ -3,6 +3,9 @@
 # Installs the Docker server, the terminal client, or the Linux desktop client.
 # The server setup writes a compose file and configuration and starts nothing;
 # client setup downloads and verifies a GitHub release beneath the user's prefix.
+
+# Bash must parse the closing brace before a piped install can change anything.
+{
 set -euo pipefail
 
 IMAGE="ghcr.io/kevinbonnoron/melody-manager:latest"
@@ -345,7 +348,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-if [ -t 0 ]; then
+# With curl | bash, Bash's -s flag means stdin carries the script, not answers.
+if [[ -t 0 || ( $- == *s* && -t 1 && -t 2 ) ]] && ( : </dev/tty ) 2>/dev/null; then
   interactive=1
 fi
 
@@ -524,3 +528,4 @@ Then open ${public_url} and create your account, the first one administers the
 server. Point the Local source at /music, which is $(quoted "$music") seen from
 inside.
 DONE
+}

@@ -134,6 +134,13 @@ jobs:
           printf '%s\n' "$asset" >> /tmp/melody-downloads
           STUB
           chmod +x /tmp/melody-stub/curl
+      - name: Choose the CLI through curl | bash
+        run: |
+          export installer="file://$PWD/install.sh"
+          cd "$(mktemp -d)"
+          printf 'cli\n' | script -qec 'curl -fsSL "$installer" | PATH=/tmp/melody-stub:$PATH bash -s -- --prefix "$PWD" --release v1.2.3' /dev/null
+          test ! -e install.sh
+          bin/melody | grep -q 'melody cli'
       - name: Install the CLI without a network
         run: |
           PATH=/tmp/melody-stub:$PATH ./install.sh --cli --prefix /tmp/melody-cli --release v1.2.3

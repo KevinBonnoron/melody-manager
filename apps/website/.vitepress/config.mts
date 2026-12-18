@@ -2,9 +2,10 @@ import { defineConfig } from 'vitepress';
 
 export default defineConfig({
   title: 'Melody Manager',
-  description: 'Self-hosted music library manager — aggregate, stream, and manage your music from multiple sources',
+  description: 'A self-hosted music player for your files, YouTube, Spotify, SoundCloud and Bandcamp. Listen in your browser or on Sonos and Chromecast.',
 
   base: '/melody-manager/',
+  head: [['link', { rel: 'icon', href: '/melody-manager/icon.svg' }]],
 
   // The guide points at the admin UI and the API on the machine the reader is
   // setting up, which the link checker cannot reach and reports as dead.
@@ -15,9 +16,11 @@ export default defineConfig({
   },
 
   themeConfig: {
+    logo: '/icon.svg',
     nav: [
       { text: 'Guide', link: '/guide/getting-started' },
       { text: 'API', link: '/guide/api' },
+      { text: 'Downloads', link: 'https://github.com/KevinBonnoron/melody-manager/releases/latest' },
     ],
 
     sidebar: [
