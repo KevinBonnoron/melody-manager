@@ -138,7 +138,7 @@ jobs:
         run: |
           export installer="file://$PWD/install.sh"
           cd "$(mktemp -d)"
-          printf 'cli\n' | script -qec 'curl -fsSL "$installer" | PATH=/tmp/melody-stub:$PATH bash -s -- --prefix "$PWD" --release v1.2.3' /dev/null
+          printf 'cli\n' | SHELL=/bin/bash script -qec '(set -o pipefail && curl -fsSL "$installer" | PATH=/tmp/melody-stub:$PATH bash -s -- --prefix "$PWD" --release v1.2.3)' /dev/null
           test ! -e install.sh
           bin/melody | grep -q 'melody cli'
       - name: Install the CLI without a network

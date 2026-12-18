@@ -48,11 +48,11 @@ NoCopyrightSounds.</sub>
 
 ## Install
 
-Run the [latest released installer](https://kevinbonnoron.github.io/melody-manager/install.sh)
-in your terminal and choose `server`, `cli` or `desktop`. Only the server needs Docker.
+Run the [installer](install.sh) in Bash or Zsh and choose `server`, `cli` or
+`desktop`. Only the server needs Docker.
 
 ```bash
-curl -fsSL https://kevinbonnoron.github.io/melody-manager/install.sh | bash
+(set -o pipefail && curl -fsSL https://raw.githubusercontent.com/KevinBonnoron/melody-manager/main/install.sh | bash)
 ```
 
 For `server`, run the command in the folder where you want `docker-compose.yml`
@@ -104,8 +104,8 @@ newer will do.
 
 Both use the latest GitHub release. To skip the menu, replace `| bash` in the
 install command with `| bash -s -- --cli` or `| bash -s -- --desktop`.
-Add `--release vX.Y.Z` to choose a release or `--prefix PATH` to change
-`~/.local`.
+Before the closing `)`, add `--release vX.Y.Z` to choose a release or
+`--prefix PATH` to change `~/.local`.
 
 Each release also includes Windows terminal binaries (`amd64` and `arm64`),
 a Windows desktop archive (`amd64`), and macOS desktop archives (`amd64` and

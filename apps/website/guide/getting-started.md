@@ -14,10 +14,10 @@ This page takes you from nothing to listening.
 
 ## Run it
 
-Open a terminal in your install folder, run this command and choose `server`:
+Open Bash or Zsh in your install folder, run this command and choose `server`:
 
 ```bash
-curl -fsSL https://kevinbonnoron.github.io/melody-manager/install.sh | bash
+(set -o pipefail && curl -fsSL https://raw.githubusercontent.com/KevinBonnoron/melody-manager/main/install.sh | bash)
 ```
 
 It asks about your music folder, speaker discovery, port and server address.
