@@ -3,7 +3,7 @@ import { onUnmounted, ref } from 'vue';
 import { withBase } from 'vitepress';
 
 const installer = withBase('/install.sh');
-const command = `(set -o pipefail && curl -fsSL https://kevinbonnoron.github.io${installer} | bash)`;
+const command = `curl -fsSL https://kevinbonnoron.github.io${installer} | bash`;
 const snippet = ref<HTMLElement>();
 const copyLabel = ref('Copy');
 let reset: ReturnType<typeof setTimeout>;
@@ -39,7 +39,7 @@ const active = ref(screens[0]);
       <p class="eyebrow">Self-hosted music player</p>
       <h1>Your music, <em>in one place.</em></h1>
       <p class="intro">Bring your files, YouTube, Spotify, SoundCloud and Bandcamp into one library. Listen in your browser, on Sonos or on Chromecast.</p>
-      <div class="terminal" role="group" aria-label="Install with Bash or Zsh">
+      <div class="terminal" role="group" aria-label="Install Melody Manager">
         <span aria-hidden="true">$</span>
         <code ref="snippet">{{ command }}</code>
         <button type="button" aria-live="polite" @click="copyCommand">
@@ -142,7 +142,7 @@ em { font-family: Georgia, serif; font-weight: 400; color: var(--accent); letter
   box-shadow: 0 8px 24px #2512521a;
   color: #f3efff;
   text-align: left;
-  font-size: 13px;
+  font-size: 14px;
 }
 .terminal span { color: #b69aff; user-select: none; }
 code { overflow-wrap: anywhere; user-select: all; line-height: 1.55; }
@@ -185,9 +185,9 @@ a:hover { text-decoration: underline; }
 .features { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 32px; }
 h2 { font-size: 19px; font-weight: 650; letter-spacing: -.03em; }
 article p { margin: 10px 0; color: var(--vp-c-text-2); line-height: 1.65; }
-@media (max-width: 980px) {
+@media (max-width: 840px) {
   .left, .right { display: none; }
-  .terminal { display: grid; grid-template-columns: auto 1fr; padding: 14px; }
+  .terminal { display: grid; grid-template-columns: auto 1fr; padding: 14px; font-size: 13px; }
   .terminal span { align-self: start; }
   .terminal button { grid-column: 1 / -1; }
   .screens { gap: 0; justify-content: space-evenly; }
