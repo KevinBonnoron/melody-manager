@@ -519,6 +519,25 @@
     "title": "Bon retour parmi nous",
     "description": "Connectez-vous à votre compte pour continuer"
   },
+  "CliApproval": {
+    "title": "Autoriser le terminal",
+    "description": "Connectez le terminal à votre compte Melody Manager.",
+    "signInDescription": "Connectez-vous pour autoriser votre terminal.",
+    "identity": "Connecté en tant que {{identity}}",
+    "warning": "N’autorisez qu’un code affiché dans votre propre terminal.",
+    "lifetime": "Les codes expirent après cinq minutes.",
+    "code": "Code du terminal",
+    "approve": "Autoriser le terminal",
+    "approving": "Autorisation en cours…",
+    "cancel": "Annuler et retourner à la bibliothèque",
+    "invalid": "Ce code est invalide ou a expiré. Recommencez dans votre terminal.",
+    "sessionExpired": "Votre session a expiré. Reconnectez-vous pour autoriser votre terminal.",
+    "signIn": "Se reconnecter",
+    "error": "Impossible d’autoriser le terminal. Réessayez.",
+    "successTitle": "Terminal autorisé",
+    "successDescription": "Vous pouvez retourner à votre terminal.",
+    "library": "Accéder à la bibliothèque"
+  },
   "LoginForm": {
     "error": "Email ou mot de passe invalide",
     "success": "Vous êtes connecté !",

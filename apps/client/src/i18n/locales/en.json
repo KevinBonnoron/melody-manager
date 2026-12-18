@@ -519,6 +519,25 @@
     "title": "Welcome back",
     "description": "Sign in to your account to continue"
   },
+  "CliApproval": {
+    "title": "Authorize terminal",
+    "description": "Connect the terminal to your Melody Manager account.",
+    "signInDescription": "Sign in to authorize your terminal.",
+    "identity": "Signed in as {{identity}}",
+    "warning": "Only approve a code you see in your own terminal.",
+    "lifetime": "Codes expire after five minutes.",
+    "code": "Terminal code",
+    "approve": "Authorize terminal",
+    "approving": "Authorizing…",
+    "cancel": "Cancel and return to library",
+    "invalid": "This code is invalid or has expired. Start again in your terminal.",
+    "sessionExpired": "Your session has expired. Sign in again to authorize your terminal.",
+    "signIn": "Sign in again",
+    "error": "Could not authorize the terminal. Please try again.",
+    "successTitle": "Terminal authorized",
+    "successDescription": "You can return to your terminal.",
+    "library": "Go to library"
+  },
   "LoginForm": {
     "error": "Invalid email or password",
     "success": "Welcome back!",
