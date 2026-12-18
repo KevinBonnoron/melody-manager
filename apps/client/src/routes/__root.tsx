@@ -34,7 +34,7 @@ function RootComponent() {
       <LanguageProvider>
         <ThemeProvider defaultTheme="dark" storageKey="melody-manager-theme">
           <TooltipProvider>
-            {pb.authStore.isValid ? (
+            {pb.authStore.isValid && location.pathname !== '/login' ? (
               <TaskProvider>
                 <MusicPlayerProvider>{page}</MusicPlayerProvider>
               </TaskProvider>
