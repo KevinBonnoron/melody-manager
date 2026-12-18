@@ -16,10 +16,9 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/charmbracelet/bubbles/progress"
-	"github.com/charmbracelet/bubbles/spinner"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/muesli/termenv"
+	"charm.land/bubbles/v2/progress"
+	"charm.land/bubbles/v2/spinner"
+	tea "charm.land/bubbletea/v2"
 )
 
 const usage = `Melody Manager terminal player
@@ -28,14 +27,15 @@ Usage:
   melody                      Browse and play your library (requires sign-in)
   melody --help               Show this help
 ` + authUsage + `
-
-Browse albums with the arrow keys or h/j/k/l, and press Enter to open one.
-Use / to open a fresh search modal; Enter opens an album or plays a track.
-Right plays the search selection without closing the modal.
+Browse with arrows or h/j/k/l. Tab switches between albums and tracks.
+Enter opens an album or plays a track. Use : or Ctrl+P for commands and themes.
+Use / or Ctrl+K to search by album, artist or track.
+Right plays the selection without closing search.
 On a selected track, f toggles like and d toggles dislike.
+Click a track to select it, double-click to play. Click the progress bar to seek.
 Press ? for the complete keyboard shortcut panel.
 During playback Space pauses or resumes, ,/. seek 5 seconds,
-n/p select next/previous once (including when held), r cycles repeat,
+n/p select next/previous, r cycles repeat,
 s leaves shared playback, and q quits without pressing Enter.
 Playback is shared with the web player; this terminal appears as a device.
 `
@@ -87,12 +87,6 @@ type ratingSaved struct {
 	rating  trackRating
 	err     error
 }
-type coverLoaded struct {
-	id    string
-	rows  int
-	lines []string
-	err   error
-}
 type trackFinished struct {
 	generation uint64
 	err        error
@@ -104,10 +98,6 @@ type delayedControl struct {
 type playbackUpdate struct {
 	generation uint64
 	event      PlaybackEvent
-}
-type trackSettled struct {
-	generation uint64
-	action     string
 }
 type seekSettled struct {
 	generation uint64
@@ -134,6 +124,7 @@ func (r repeatMode) String() string {
 }
 
 type searchSnapshot struct {
+	parent                   *searchSnapshot
 	query                    string
 	filtered                 []int
 	filteredTracks           []libraryTrack
@@ -158,6 +149,7 @@ type playerModel struct {
 	startPaused              bool
 	lastPositionReport       time.Time
 	library                  *Library
+	libraryErr               string
 	ratings                  map[string]trackRating
 	ratingPending            map[string]bool
 	loading                  bool
@@ -166,16 +158,17 @@ type playerModel struct {
 	searching                bool
 	searchResults            bool
 	helpOpen                 bool
-	searchReturn             searchSnapshot
+	searchReturn             *searchSnapshot
 	filtered                 []int // album index; -1 all tracks; -2-i filtered track i
 	filteredTracks           []libraryTrack
 	albumIndex, trackIndex   int
 	albumOffset, trackOffset int
 	detail                   bool
-	cover                    []string
-	coverID                  string
-	coverRows                int
-	coverErr                 string
+	commands                 commandPalette
+	mouse                    mouseTargets
+	pendingClick             trackClick
+	theme                    string
+	art                      artwork
 	queue                    []libraryTrack
 	playingIndex             int
 	playing                  bool
@@ -183,7 +176,6 @@ type playerModel struct {
 	desiredPaused            bool
 	position                 float64
 	seekTarget               float64
-	trackGeneration          uint64
 	seekGeneration           uint64
 	repeat                   repeatMode
 	generation               uint64
@@ -221,7 +213,11 @@ func browse(ctx context.Context, c *client, input io.Reader, out io.Writer) erro
 		cancel()
 		m.workers.Wait()
 	}()
-	_, err := tea.NewProgram(m, tea.WithInput(input), tea.WithOutput(out), tea.WithAltScreen(), tea.WithContext(ctx)).Run()
+	opts := []tea.ProgramOption{tea.WithInput(input), tea.WithOutput(out), tea.WithContext(ctx), tea.WithFilter(wheelFilter(time.Now))}
+	if detectRenderer() == rendererKitty {
+		opts = append(opts, tea.WithImageProtocol(tea.ImageProtocolKitty))
+	}
+	_, err := tea.NewProgram(m, opts...).Run()
 	return err
 }
 
@@ -229,15 +225,28 @@ func (m *playerModel) ensureComponents() {
 	if m.componentsReady {
 		return
 	}
-	m.spinner = spinner.New(spinner.WithSpinner(spinner.MiniDot))
-	profile := termenv.TrueColor
-	if !terminalColorEnabled() {
-		profile = termenv.Ascii
+	m.spinner = spinner.New(spinner.WithSpinner(spinner.Spinner{
+		Frames: []string{
+			"▂▃▅", "▂▂▅", "▃▂▄", "▄▂▃", "▅▂▂", "▅▃▂",
+			"▅▄▂", "▅▅▂", "▄▅▃", "▃▅▄", "▂▅▅", "▂▄▅",
+		},
+		FPS: time.Second / 6,
+	}))
+	if m.theme == "" {
+		m.theme = strings.ToLower(os.Getenv("MELODY_THEME"))
+		if _, ok := palettes[m.theme]; !ok {
+			prefs, err := loadPreferences()
+			if err != nil {
+				m.status = "Could not load preferences: " + err.Error()
+			}
+			m.theme = prefs.Theme
+		}
+	}
+	if _, ok := palettes[m.theme]; !ok {
+		m.theme = "terminal"
 	}
 	m.progress = progress.New(
-		progress.WithDefaultGradient(),
-		progress.WithColorProfile(profile),
-		progress.WithFillCharacters('█', '░'),
+		progress.WithFillCharacters('━', '─'),
 		progress.WithoutPercentage(),
 	)
 	m.progress.SetSpringOptions(12, 0.8)
@@ -245,7 +254,7 @@ func (m *playerModel) ensureComponents() {
 }
 
 func (m *playerModel) animationActive() bool {
-	return m.loading || m.searching || (m.playing && (!m.ready || !m.paused))
+	return m.loading || m.searching || (m.playing && !m.paused)
 }
 
 func (m *playerModel) startAnimation() tea.Cmd {
@@ -408,8 +417,9 @@ func (m *playerModel) handleSharedEvent(event sharedEvent) tea.Cmd {
 	case sharedRegistered:
 		m.deviceID = event.deviceID
 		m.needsReconcile = m.cancelTrack != nil
-		m.status = "Connected as " + m.deviceName + "."
+		m.status = ""
 	case sharedStateChanged:
+		m.status = ""
 		localTrack := ""
 		if m.playingIndex >= 0 && m.playingIndex < len(m.queue) {
 			localTrack = m.queue[m.playingIndex].ID
@@ -425,10 +435,10 @@ func (m *playerModel) handleSharedEvent(event sharedEvent) tea.Cmd {
 				if localTrack != m.shared.Track || (m.shared.Cycle() != m.currentCycle && math.Abs(localPosition-m.position) > 2) {
 					return m.startSharedTrack(m.shared.Track, m.position, 0, m.shared.Cycle(), false)
 				}
-				return tea.Batch(m.scheduleControl(false, 0), m.progress.SetPercent(m.progressTarget), m.requestCover())
+				return tea.Batch(m.scheduleControl(false, 0), m.progress.SetPercent(m.progressTarget))
 			}
 		}
-		return tea.Batch(m.progress.SetPercent(m.progressTarget), m.requestCover())
+		return m.progress.SetPercent(m.progressTarget)
 	case sharedPlayhead:
 		playhead := event.state
 		if playhead.Track == "" || playhead.Began.IsZero() || playhead.PositionAt.IsZero() ||
@@ -538,14 +548,16 @@ func (m *playerModel) startSharedTrack(trackID string, position float64, startAt
 }
 
 func (m *playerModel) openSearch() {
-	m.searchReturn = searchSnapshot{
-		query: m.query, filtered: append([]int(nil), m.filtered...),
-		filteredTracks: append([]libraryTrack(nil), m.filteredTracks...),
+	m.searchReturn = &searchSnapshot{
+		parent: m.searchReturn,
+		query:  m.query, filtered: m.filtered,
+		filteredTracks: m.filteredTracks,
 		detail:         m.detail, searchResults: m.searchResults,
 		albumIndex: m.albumIndex, trackIndex: m.trackIndex,
 		albumOffset: m.albumOffset, trackOffset: m.trackOffset,
 	}
 	m.query = ""
+	m.filtered, m.filteredTracks = nil, nil
 	m.detail = false
 	m.searching = true
 	m.updateFilter()
@@ -554,8 +566,8 @@ func (m *playerModel) openSearch() {
 func (m *playerModel) restoreSearch() {
 	saved := m.searchReturn
 	m.query = saved.query
-	m.filtered = append(m.filtered[:0], saved.filtered...)
-	m.filteredTracks = append(m.filteredTracks[:0], saved.filteredTracks...)
+	m.filtered, m.filteredTracks = saved.filtered, saved.filteredTracks
+	m.searchReturn = saved.parent
 	m.detail, m.searchResults = saved.detail, saved.searchResults
 	m.albumIndex, m.trackIndex = saved.albumIndex, saved.trackIndex
 	m.albumOffset, m.trackOffset = saved.albumOffset, saved.trackOffset
@@ -565,16 +577,20 @@ func (m *playerModel) restoreSearch() {
 func (m *playerModel) updateFilter() {
 	m.filtered = m.filtered[:0]
 	query := strings.ToLower(strings.TrimSpace(m.query))
-	m.filteredTracks = m.filteredTracks[:0]
-	for _, t := range m.library.Tracks {
-		if query == "" || strings.Contains(strings.ToLower(t.Title+" "+t.artist+" "+t.album), query) {
-			m.filteredTracks = append(m.filteredTracks, t)
+	if query == "" {
+		m.filteredTracks = m.library.Tracks
+	} else {
+		m.filteredTracks = nil
+		for _, t := range m.library.Tracks {
+			if strings.Contains(strings.ToLower(t.Title+" "+t.artist+" "+t.album), query) {
+				m.filteredTracks = append(m.filteredTracks, t)
+			}
 		}
 	}
 	m.searchResults = m.searching || query != ""
 	if m.searchResults {
 		for i, a := range m.library.Albums {
-			if strings.Contains(strings.ToLower(a.Album.Name+" "+a.Artist), query) {
+			if query == "" || strings.Contains(strings.ToLower(a.Album.Name+" "+a.Artist), query) {
 				m.filtered = append(m.filtered, i)
 			}
 		}
@@ -588,18 +604,55 @@ func (m *playerModel) updateFilter() {
 		}
 	}
 	m.albumIndex, m.albumOffset = 0, 0
+	if m.searching {
+		m.detail = false
+		m.focusResult()
+	}
+}
+
+func (m *playerModel) resultTrackIndex() int {
+	if m.albumIndex < 0 || m.albumIndex >= len(m.filtered) {
+		return -1
+	}
+	return -m.filtered[m.albumIndex] - 2
+}
+
+func (m *playerModel) focusResult() {
+	m.trackIndex, m.trackOffset = 0, 0
+	i := m.resultTrackIndex()
+	if i < 0 {
+		return
+	}
+	t := &m.filteredTracks[i]
+	if a := m.library.albumFor(t.Album); a != nil {
+		for j := range a.Tracks {
+			if a.Tracks[j].ID == t.ID {
+				m.trackIndex = j
+				break
+			}
+		}
+	}
 }
 
 func (m *playerModel) selectedAlbum() *LibraryAlbum {
-	if m.library == nil || len(m.filtered) == 0 || m.albumIndex >= len(m.filtered) || m.filtered[m.albumIndex] < 0 {
+	if m.library == nil || m.albumIndex < 0 || m.albumIndex >= len(m.filtered) {
 		return nil
 	}
-	return &m.library.Albums[m.filtered[m.albumIndex]]
+	if i := m.filtered[m.albumIndex]; i >= 0 {
+		return &m.library.Albums[i]
+	}
+	if i := m.resultTrackIndex(); i >= 0 {
+		return m.library.albumFor(m.filteredTracks[i].Album)
+	}
+	return nil
 }
 
 func (m *playerModel) selectedTracks() []libraryTrack {
 	if a := m.selectedAlbum(); a != nil {
 		return a.Tracks
+	}
+	if i := m.resultTrackIndex(); i >= 0 {
+		return m.filteredTracks[i : i+1]
 	}
 	if m.library != nil && len(m.filtered) > 0 {
 		return m.filteredTracks
@@ -618,15 +671,8 @@ func (m *playerModel) selectedTrack() *libraryTrack {
 		}
 		return nil
 	}
-	if m.albumIndex < 0 || m.albumIndex >= len(m.filtered) {
-		return nil
-	}
-	selected := m.filtered[m.albumIndex]
-	if selected < -1 {
-		index := -selected - 2
-		if index >= 0 && index < len(m.filteredTracks) {
-			return &m.filteredTracks[index]
-		}
+	if i := m.resultTrackIndex(); i >= 0 {
+		return &m.filteredTracks[i]
 	}
 	return nil
 }
@@ -646,27 +692,6 @@ func (m *playerModel) rateSelected(value string) tea.Cmd {
 	return func() tea.Msg {
 		rating, err := m.client.rateTrack(current, trackID, value)
 		return ratingSaved{trackID: trackID, rating: rating, err: err}
-	}
-}
-
-func (m *playerModel) requestCover() tea.Cmd {
-	const rows = 4 // The artwork sits beside the four-line playback card.
-	if !m.playing || m.playingIndex < 0 || m.playingIndex >= len(m.queue) {
-		m.cover, m.coverID, m.coverRows, m.coverErr = nil, "", 0, ""
-		return nil
-	}
-	id := m.queue[m.playingIndex].Album
-	if id == "" {
-		m.cover, m.coverID, m.coverRows, m.coverErr = nil, "", 0, ""
-		return nil
-	}
-	if m.coverID == id && m.coverRows == rows {
-		return nil
-	}
-	m.cover, m.coverID, m.coverRows, m.coverErr = nil, id, rows, ""
-	return func() tea.Msg {
-		lines, err := loadAlbumCover(m.client, id, rows)
-		return coverLoaded{id, rows, lines, err}
 	}
 }
 
@@ -713,7 +738,7 @@ func (m *playerModel) startTrack(index int) tea.Cmd {
 		defer m.workers.Done()
 		done <- playTrackControlled(ctx, m.client, id, position, startPaused, controls, events)
 	}()
-	return tea.Batch(m.waitPlayback(generation, events, done), m.progress.SetPercent(0), m.startAnimation(), m.requestCover())
+	return tea.Batch(m.waitPlayback(generation, events, done), m.progress.SetPercent(0), m.startAnimation())
 }
 
 // Keep only the latest pending request if keys arrive faster than the player.
@@ -732,27 +757,18 @@ func (m *playerModel) requestPause(paused bool) {
 	}
 }
 
-func (m *playerModel) changeTrackOnce(action string) tea.Cmd {
-	if m.shared.Track == "" {
-		return nil
+func (m *playerModel) clampPosition(target float64) float64 {
+	if m.playingIndex >= 0 && m.playingIndex < len(m.queue) && m.queue[m.playingIndex].Duration > 0 {
+		target = min(target, m.queue[m.playingIndex].Duration)
 	}
-	m.trackGeneration++
-	generation := m.trackGeneration
-	// Terminals report key auto-repeat as more key presses, with no release
-	// event. Waiting until they stop turns a held key into one track order.
-	return tea.Tick(200*time.Millisecond, func(time.Time) tea.Msg {
-		return trackSettled{generation: generation, action: action}
-	})
+	return max(target, 0)
 }
 
 func (m *playerModel) seekBy(delta float64) tea.Cmd {
 	if m.shared.Track == "" {
 		return nil
 	}
-	target := max(m.position+delta, 0)
-	if m.playingIndex >= 0 && m.playingIndex < len(m.queue) && m.queue[m.playingIndex].Duration > 0 {
-		target = min(target, m.queue[m.playingIndex].Duration)
-	}
+	target := m.clampPosition(m.position + delta)
 	if target == m.position {
 		return nil
 	}
@@ -864,23 +880,30 @@ func (m *playerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.animationRunning = cmd != nil
 		return m, tea.Batch(cmd, progressCmd)
 	case progress.FrameMsg:
-		updated, cmd := m.progress.Update(msg)
-		m.progress = updated.(progress.Model)
+		var cmd tea.Cmd
+		m.progress, cmd = m.progress.Update(msg)
 		return m, cmd
+	case tea.BlurMsg, tea.FocusMsg:
+		m.pendingClick = trackClick{}
 	case tea.WindowSizeMsg:
+		m.pendingClick = trackClick{}
 		m.width, m.height = msg.Width, msg.Height
-		return m, m.requestCover()
+		return m, m.syncArtwork()
 	case libraryLoaded:
 		m.loading = false
 		if msg.err != nil {
-			m.status = "Library failed: " + msg.err.Error()
+			m.libraryErr = "Library failed: " + msg.err.Error()
 			return m, nil
 		}
 		m.library = msg.library
+		m.libraryErr = ""
 		m.updateFilter()
+		if len(m.library.Albums) > 0 {
+			m.albumIndex = 1
+		}
 		m.syncSharedQueue()
 		m.syncProgressTarget()
-		return m, tea.Batch(m.progress.SetPercent(m.progressTarget), m.requestCover())
+		return m, tea.Batch(m.progress.SetPercent(m.progressTarget), m.syncArtwork())
 	case ratingsLoaded:
 		if msg.err != nil {
 			m.status = "Ratings unavailable: " + msg.err.Error()
@@ -903,23 +926,12 @@ func (m *playerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.ratings[msg.trackID] = msg.rating
 			m.status = "Track " + msg.rating.Value + "d."
 		}
-	case coverLoaded:
-		if msg.id == m.coverID && msg.rows == m.coverRows {
-			m.cover = msg.lines
-			if msg.err != nil {
-				m.coverErr = "Cover unavailable: " + msg.err.Error()
-			}
-		}
+	case artworkMsg:
+		return m, m.updateArtwork(msg)
 	case sharedStreamMsg:
-		return m, tea.Batch(m.handleSharedEvent(msg.event), m.waitShared())
+		return m, tea.Batch(m.handleSharedEvent(msg.event), m.waitShared(), m.syncArtwork(), m.startAnimation())
 	case sharedEvent:
-		return m, m.handleSharedEvent(msg)
-	case trackSettled:
-		if msg.generation == m.trackGeneration && m.shared.Track != "" {
-			m.status = "Skipping…"
-			return m, m.order(msg.action, map[string]any{})
-		}
-		return m, nil
+		return m, tea.Batch(m.handleSharedEvent(msg), m.syncArtwork(), m.startAnimation())
 	case seekSettled:
 		if msg.generation == m.seekGeneration && m.shared.Track == msg.track {
 			return m, m.order("seek", map[string]float64{"position": m.seekTarget})
@@ -954,7 +966,7 @@ func (m *playerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return nil
 			}
 		}
-		return m, tea.Batch(m.waitPlayback(m.generation, m.events, m.done), progressCmd, report)
+		return m, tea.Batch(m.waitPlayback(m.generation, m.events, m.done), progressCmd, report, m.startAnimation())
 	case trackFinished:
 		if !m.playing || msg.generation != m.generation {
 			return m, nil
@@ -984,196 +996,35 @@ func (m *playerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, func() tea.Msg {
 			return sharedOrder(m.client, "ended", map[string]any{"trackId": trackID, "cycle": cycle})
 		}
-	case tea.KeyMsg:
-		key := msg.String()
-		if key == "ctrl+c" {
-			return m, m.quit()
+	case tea.MouseMotionMsg:
+		m.pointAtCommand(msg.X, msg.Y)
+	case tea.MouseClickMsg:
+		if msg.Button == tea.MouseLeft {
+			return m, m.click(msg.X, msg.Y, time.Now())
 		}
-		if m.helpOpen {
-			switch key {
-			case "esc", "?":
-				m.helpOpen = false
-			case "q":
-				return m, m.quit()
-			}
-			return m, nil
+		m.pendingClick = trackClick{}
+	case tea.MouseWheelMsg:
+		m.pendingClick = trackClick{}
+		switch msg.Button {
+		case tea.MouseWheelUp:
+			return m, m.scroll(msg.X, msg.Y, -1)
+		case tea.MouseWheelDown:
+			return m, m.scroll(msg.X, msg.Y, 1)
 		}
+	case tea.KeyPressMsg:
+		m.pendingClick = trackClick{}
+		return m, m.keyPress(msg)
+	case tea.PasteMsg:
+		m.pendingClick = trackClick{}
 		if m.searching {
-			switch key {
-			case "esc":
-				m.restoreSearch()
-				return m, nil
-			case "enter":
-				if len(m.filtered) == 0 {
-					return m, nil
-				}
-				selected := m.filtered[m.albumIndex]
-				if selected < -1 {
-					tracks := append([]libraryTrack(nil), m.filteredTracks...)
-					index := -selected - 2
-					m.restoreSearch()
-					return m, m.playTracks(tracks, index)
-				}
-				m.searching = false
-				m.searchResults = true
-			case "right":
-				if len(m.filtered) == 0 {
-					return m, nil
-				}
-				selected := m.filtered[m.albumIndex]
-				if selected < -1 {
-					return m, m.playTracks(m.filteredTracks, -selected-2)
-				}
-				return m, m.playTracks(m.selectedTracks(), 0)
-			case "up":
-				if len(m.filtered) > 0 {
-					m.albumIndex = (m.albumIndex - 1 + len(m.filtered)) % len(m.filtered)
-				}
-			case "down":
-				if len(m.filtered) > 0 {
-					m.albumIndex = (m.albumIndex + 1) % len(m.filtered)
-				}
-			case "backspace", "ctrl+h":
-				runes := []rune(m.query)
-				if len(runes) > 0 {
-					m.query = string(runes[:len(runes)-1])
-					m.updateFilter()
-				}
-			case "ctrl+u":
-				m.query = ""
-				m.updateFilter()
-			case " ":
-				m.query += " "
-				m.updateFilter()
-			default:
-				if msg.Type == tea.KeyRunes {
-					m.query += string(msg.Runes)
-					m.updateFilter()
-				}
-			}
-			if key != "enter" {
-				return m, m.startAnimation()
-			}
-		}
-		switch key {
-		case "q":
-			return m, m.quit()
-		case " ":
-			if m.shared.Track != "" {
-				if m.shared.Playing {
-					return m, m.order("pause", map[string]any{})
-				}
-				return m, m.resumeShared()
-			}
-		case "r":
-			repeat := "none"
-			if m.repeat == repeatOff {
-				repeat = "all"
-			} else if m.repeat == repeatAll {
-				repeat = "one"
-			}
-			return m, m.order("repeat", map[string]string{"repeat": repeat})
-		case "f", "F":
-			return m, m.rateSelected("like")
-		case "d", "D":
-			return m, m.rateSelected("dislike")
-		case ",":
-			return m, m.seekBy(-5)
-		case ".":
-			return m, m.seekBy(5)
-		case "n":
-			return m, m.changeTrackOnce("next")
-		case "s":
-			if m.deviceID != "" && containsString(m.shared.Devices, m.deviceID) {
-				m.status = "Leaving shared playback…"
-				return m, m.order("leave", map[string]string{"deviceId": m.deviceID})
-			}
-			m.stopLocal()
-		case "?":
-			m.helpOpen = true
-		case "/":
-			if m.library != nil {
-				m.openSearch()
-			}
-		case "esc", "backspace", "left", "h":
-			if m.searchResults {
-				m.restoreSearch()
-				return m, nil
-			}
-			if m.detail {
-				m.detail = false
-			}
-		case "up", "k":
-			if m.detail {
-				if count := len(m.selectedTracks()); count > 0 {
-					m.trackIndex = (m.trackIndex - 1 + count) % count
-				}
-			} else if len(m.filtered) > 0 {
-				m.albumIndex = (m.albumIndex - 1 + len(m.filtered)) % len(m.filtered)
-			}
-		case "down", "j":
-			if m.detail {
-				if count := len(m.selectedTracks()); count > 0 {
-					m.trackIndex = (m.trackIndex + 1) % count
-				}
-			} else if len(m.filtered) > 0 {
-				m.albumIndex = (m.albumIndex + 1) % len(m.filtered)
-			}
-		case "pgup":
-			if m.detail {
-				m.trackIndex -= m.listHeight()
-				if m.trackIndex < 0 {
-					m.trackIndex = 0
-				}
-			} else {
-				m.albumIndex -= m.listHeight()
-				if m.albumIndex < 0 {
-					m.albumIndex = 0
-				}
-			}
-		case "pgdown":
-			if m.detail {
-				m.trackIndex += m.listHeight()
-				if m.trackIndex >= len(m.selectedTracks()) {
-					m.trackIndex = len(m.selectedTracks()) - 1
-				}
-				if m.trackIndex < 0 {
-					m.trackIndex = 0
-				}
-			} else {
-				m.albumIndex += m.listHeight()
-				if m.albumIndex >= len(m.filtered) {
-					m.albumIndex = len(m.filtered) - 1
-				}
-				if m.albumIndex < 0 {
-					m.albumIndex = 0
-				}
-			}
-		case "enter", "right", "l":
-			if m.detail {
-				return m, m.playTracks(m.selectedTracks(), m.trackIndex)
-			}
-			if len(m.filtered) > 0 && m.filtered[m.albumIndex] < -1 {
-				return m, m.playTracks(m.filteredTracks, -m.filtered[m.albumIndex]-2)
-			}
-			if len(m.filtered) > 0 {
-				m.detail = true
-				m.trackIndex, m.trackOffset = 0, 0
-				return m, nil
-			}
-		case "p":
-			return m, m.changeTrackOnce("previous")
+			m.query += cleanText(msg.Content)
+			m.updateFilter()
+			return m, m.syncArtwork()
+		} else if m.commands.open {
+			m.commands.appendText(cleanText(msg.Content))
 		}
 	}
 	return m, m.startAnimation()
-}
-
-func (m *playerModel) listHeight() int {
-	reserved := 8
-	if m.height >= 12 {
-		reserved += 2 // Main panel border.
-	}
-	return max(m.height-reserved, 1)
 }
 
 func formatPlaybackTime(seconds float64) string {
@@ -1222,8 +1073,4 @@ func scrollOffset(offset, selected, count, height int) int {
 func terminalColorEnabled() bool {
 	_, noColor := os.LookupEnv("NO_COLOR")
 	return !noColor && !strings.EqualFold(os.Getenv("TERM"), "dumb")
-}
-
-func (m *playerModel) View() string {
-	return renderPlayer(m)
 }

@@ -11,6 +11,7 @@ import (
 
 func TestLogoutRevokesTheSavedSessionBeforeRemovingIt(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("MELODY_THEME", "")
 	var called bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		called = true
@@ -24,6 +25,8 @@ func TestLogoutRevokesTheSavedSessionBeforeRemovingIt(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	player := &playerModel{}
+	player.action("theme:catppuccin")
 	var out bytes.Buffer
 	if err := run(t.Context(), []string{"auth", "logout"}, nil, &out); err != nil {
 		t.Fatal(err)
@@ -40,6 +43,11 @@ func TestLogoutRevokesTheSavedSessionBeforeRemovingIt(t *testing.T) {
 	}
 	if out.String() != "Signed out.\n" {
 		t.Fatalf("logout output = %q", out.String())
+	}
+	restarted := &playerModel{}
+	restarted.ensureComponents()
+	if restarted.theme != "catppuccin" {
+		t.Fatalf("logout lost the saved theme: %q", restarted.theme)
 	}
 }
 

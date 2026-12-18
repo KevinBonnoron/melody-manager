@@ -15,8 +15,25 @@ import (
 // Library retains the full track list as well as the albums used for browsing.
 // Tracks with no known album remain available in Tracks.
 type Library struct {
-	Albums []LibraryAlbum
-	Tracks []libraryTrack
+	Albums     []LibraryAlbum
+	Tracks     []libraryTrack
+	albumIndex map[string]int
+}
+
+func (l *Library) albumFor(id string) *LibraryAlbum {
+	if id == "" {
+		return nil
+	}
+	if l.albumIndex == nil {
+		l.albumIndex = make(map[string]int, len(l.Albums))
+		for i := range l.Albums {
+			l.albumIndex[l.Albums[i].Album.ID] = i
+		}
+	}
+	if i, ok := l.albumIndex[id]; ok {
+		return &l.Albums[i]
+	}
+	return nil
 }
 
 type LibraryAlbum struct {
@@ -57,16 +74,14 @@ func loadLibrary(c *client) (*Library, error) {
 		Albums: make([]LibraryAlbum, 0, len(albums)),
 		Tracks: make([]libraryTrack, 0, len(tracks)),
 	}
-	albumIndex := make(map[string]int, len(albums))
 	for _, a := range albums {
-		albumIndex[a.ID] = len(library.Albums)
 		library.Albums = append(library.Albums, LibraryAlbum{Album: a, Artist: namesFor(a.Artists)})
 	}
 	for _, t := range tracks {
 		item := libraryTrack{track: t, artist: namesFor(t.Artists)}
-		if index, ok := albumIndex[t.Album]; ok && t.Album != "" {
-			item.album = library.Albums[index].Album.Name
-			library.Albums[index].Tracks = append(library.Albums[index].Tracks, item)
+		if a := library.albumFor(t.Album); a != nil {
+			item.album = a.Album.Name
+			a.Tracks = append(a.Tracks, item)
 		}
 		library.Tracks = append(library.Tracks, item)
 	}
@@ -106,9 +121,8 @@ func loadLibrary(c *client) (*Library, error) {
 	return library, nil
 }
 
-func loadAlbumCover(c *client, albumID string, rows int) ([]string, error) {
-	how := detectRenderer()
-	if albumID == "" || rows <= 0 || how == rendererNone {
+func fetchAlbumCover(c *client, albumID string) ([]byte, error) {
+	if c == nil || albumID == "" {
 		return nil, nil
 	}
 	data, err := c.bytesAt("/api/albums/" + url.PathEscape(albumID) + "/cover")
@@ -119,5 +133,5 @@ func loadAlbumCover(c *client, albumID string, rows int) ([]string, error) {
 		}
 		return nil, fmt.Errorf("load album cover: %w", err)
 	}
-	return renderCover(data, rows, how)
+	return data, nil
 }

@@ -17,27 +17,33 @@ import (
 	_ "golang.org/x/image/webp"
 )
 
-// Covers use terminal text cells so they can be safely clipped and redrawn.
 type renderer int
 
 const (
 	rendererNone renderer = iota
 	rendererBlocks
 	rendererMono
+	rendererAuto
+	rendererKitty
 )
 
-// Kitty graphics escapes cannot safely pass through the TUI's text clipping.
-// Explicit kitty and blocks requests use text, respecting NO_COLOR and dumb terminals.
 func detectRenderer() renderer {
-	if strings.EqualFold(os.Getenv("MELODY_IMAGES"), "none") {
+	mode := os.Getenv("MELODY_IMAGES")
+	if strings.EqualFold(mode, "none") {
 		return rendererNone
 	}
 	_, noColor := os.LookupEnv("NO_COLOR")
 	if noColor || strings.EqualFold(os.Getenv("TERM"), "dumb") {
 		return rendererMono
 	}
-
-	return rendererBlocks
+	switch {
+	case strings.EqualFold(mode, "blocks"):
+		return rendererBlocks
+	case strings.EqualFold(mode, "kitty"):
+		return rendererKitty
+	default:
+		return rendererAuto
+	}
 }
 
 // renderCover turns image bytes into the lines that draw them, each line one
@@ -47,6 +53,14 @@ func renderCover(data []byte, rows int, how renderer) ([]string, error) {
 		return nil, nil
 	}
 
+	source, err := decodeCover(data, rows)
+	if err != nil {
+		return nil, err
+	}
+	return renderCoverImage(source, rows, how), nil
+}
+
+func decodeCover(data []byte, rows int) (image.Image, error) {
 	source, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		icon, svgErr := oksvg.ReadIconStream(bytes.NewReader(data))
@@ -63,14 +77,18 @@ func renderCover(data []byte, rows int, how renderer) ([]string, error) {
 		source = canvas
 	}
 
-	// A cell is about twice as tall as it is wide, so a square cover needs twice
-	// as many columns as rows to come out square.
+	return source, nil
+}
+
+func renderCoverImage(source image.Image, rows int, how renderer) []string {
+	if source == nil || rows <= 0 || how == rendererNone {
+		return nil
+	}
 	cols := rows * 2
 	if how == rendererMono {
-		return monochromeImage(source, cols, rows), nil
+		return monochromeImage(source, cols, rows)
 	}
-
-	return blockImage(source, cols, rows), nil
+	return blockImage(source, cols, rows)
 }
 
 // Use ASCII density rather than terminal colour or Unicode graphics so even a

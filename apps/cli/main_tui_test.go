@@ -10,11 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/charmbracelet/bubbles/spinner"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/spinner"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 )
 
 func TestSharedTrackChangeLeavesLibraryCursorInPlace(t *testing.T) {
@@ -202,11 +200,11 @@ func TestPlayerControlsAndProgress(t *testing.T) {
 		queue:  []libraryTrack{{track: track{ID: "a", Title: "Song", Duration: 120}}},
 		events: make(chan PlaybackEvent, 1), done: make(chan error, 1), generation: 2,
 	}
-	if view := m.View(); !strings.Contains(view, "LOADING") || !strings.Contains(view, "Song") || !strings.Contains(view, "0:00 / 2:00") {
+	if view := m.View().Content; !strings.Contains(view, "LOADING") || !strings.Contains(view, "Song") || !strings.Contains(view, "0:00 / 2:00") {
 		t.Fatalf("loading state must not invent a position: %q", view)
 	}
 	for _, playing := range []bool{false, true} {
-		_, cmd := m.Update(tea.KeyMsg{Type: tea.KeySpace})
+		_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeySpace})
 		if cmd == nil {
 			t.Fatal("space did not send a shared transport order")
 		}
@@ -220,21 +218,21 @@ func TestPlayerControlsAndProgress(t *testing.T) {
 		t.Fatal("stale event changed the current track")
 	}
 	m.Update(playbackUpdate{generation: 2, event: PlaybackEvent{Position: 30, Ready: true, Paused: true}})
-	view := m.View()
-	if !strings.Contains(view, "PAUSED") || !strings.Contains(view, "Song") || !strings.Contains(view, "0:30 / 2:00") || !strings.Contains(view, "░") {
+	view := m.View().Content
+	if !strings.Contains(view, "PAUSED") || !strings.Contains(view, "Song") || !strings.Contains(view, "0:30 / 2:00") {
 		t.Fatalf("missing state or progress in view: %q", view)
 	}
 	for _, tc := range []struct {
 		mode repeatMode
 		wire string
 	}{{repeatAll, "all"}, {repeatOne, "one"}, {repeatOff, "none"}} {
-		_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+		_, cmd := m.Update(tea.KeyPressMsg{Text: "r"})
 		m.Update(cmd())
 		if m.repeat != tc.mode || state.Repeat != tc.wire {
 			t.Fatalf("repeat = %v and server %q, want %v and %q", m.repeat, state.Repeat, tc.mode, tc.wire)
 		}
 		label := "Repeat " + m.repeat.String()
-		if view := m.View(); strings.Count(view, label) != 1 || strings.Contains(view, "r:"+m.repeat.String()) {
+		if view := m.View().Content; strings.Count(view, label) != 1 || strings.Contains(view, "r:"+m.repeat.String()) {
 			t.Fatalf("repeat mode %v must have one explicit label: %q", m.repeat, view)
 		}
 	}
@@ -252,32 +250,32 @@ func TestSelectionWrapsAtBothEnds(t *testing.T) {
 		filtered: []int{0, 1},
 	}
 
-	m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
 	if m.albumIndex != 1 {
 		t.Fatalf("up at the first album selected %d, want the last", m.albumIndex)
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	if m.albumIndex != 0 {
 		t.Fatalf("down at the last album selected %d, want the first", m.albumIndex)
 	}
 
 	m.detail = true
-	m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
 	if m.trackIndex != 1 {
 		t.Fatalf("up at the first track selected %d, want the last", m.trackIndex)
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	if m.trackIndex != 0 {
 		t.Fatalf("down at the last track selected %d, want the first", m.trackIndex)
 	}
 
 	m.detail = false
 	m.searching = true
-	m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
 	if m.albumIndex != 1 {
 		t.Fatalf("up at the first result selected %d, want the last", m.albumIndex)
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	if m.albumIndex != 0 {
 		t.Fatalf("down at the last result selected %d, want the first", m.albumIndex)
 	}
@@ -288,14 +286,14 @@ func TestHorizontalNavigationAliases(t *testing.T) {
 		library:  &Library{Albums: []LibraryAlbum{{Tracks: []libraryTrack{{}}}}},
 		filtered: []int{0},
 	}
-	for _, key := range []tea.KeyMsg{{Type: tea.KeyRight}, {Type: tea.KeyRunes, Runes: []rune("l")}} {
+	for _, key := range []tea.KeyPressMsg{{Code: tea.KeyRight}, {Text: "l"}} {
 		m.detail = false
 		m.Update(key)
 		if !m.detail {
 			t.Fatalf("%q did not open the selected album like l", key.String())
 		}
 	}
-	for _, key := range []tea.KeyMsg{{Type: tea.KeyLeft}, {Type: tea.KeyRunes, Runes: []rune("h")}} {
+	for _, key := range []tea.KeyPressMsg{{Code: tea.KeyLeft}, {Text: "h"}} {
 		m.detail = true
 		m.Update(key)
 		if m.detail {
@@ -366,10 +364,10 @@ func TestStopLeavesSharedPlaybackAndUnknownDuration(t *testing.T) {
 		position: 10, repeat: repeatOne, generation: 5,
 		cancelTrack: func() { canceled = true },
 	}
-	if !strings.Contains(m.View(), "0:10 / --:--") {
+	if !strings.Contains(m.View().Content, "0:10 / --:--") {
 		t.Fatal("unknown duration must not be invented")
 	}
-	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
+	_, cmd := m.Update(tea.KeyPressMsg{Text: "s"})
 	if cmd == nil {
 		t.Fatal("stop did not leave shared playback")
 	}
@@ -392,18 +390,18 @@ func TestSearchFromTrackViewKeepsPlayback(t *testing.T) {
 		filtered: []int{0}, detail: true, playing: true,
 		queue: tracks, cancelTrack: func() { t.Error("search canceled playback") },
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	m.Update(tea.KeyPressMsg{Text: "/"})
 	if m.detail || !m.searching || !m.playing {
 		t.Fatal("search must open globally without stopping playback")
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Blue")})
+	m.Update(tea.KeyPressMsg{Text: "Blue"})
 	if len(m.filtered) != 2 || len(m.filteredTracks) != 1 {
 		t.Fatalf("search must find tracks and albums: %+v", m.filtered)
 	}
 	if m.albumIndex != 0 || m.filtered[0] < 0 {
 		t.Fatal("matching albums must appear before tracks")
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if m.searching || !m.detail || m.selectedAlbum() == nil || !m.playing {
 		t.Fatal("enter must open the selected result without stopping playback")
 	}
@@ -415,22 +413,22 @@ func TestValidatedSearchDoesNotReplaceHome(t *testing.T) {
 		library:  &Library{Tracks: tracks, Albums: []LibraryAlbum{{Album: album{ID: "album", Name: "Blue Album"}, Tracks: tracks}}},
 		filtered: []int{-1, 0}, width: 100, height: 30,
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Blue")})
-	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m.Update(tea.KeyPressMsg{Text: "/"})
+	m.Update(tea.KeyPressMsg{Text: "Blue"})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if !m.detail || m.selectedAlbum() == nil {
 		t.Fatal("validating an album must open it")
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	if m.detail || m.searchResults || m.query != "" || len(m.filtered) != 2 || m.filtered[0] != -1 {
 		t.Fatal("escape must restore the untouched home screen")
 	}
-	if view := m.View(); strings.Contains(view, "Search results") {
-		t.Fatal("search results must remain inside the modal")
+	if view := m.View().Content; strings.Contains(view, "Search results") {
+		t.Fatal("leaving search did not restore the library heading")
 	}
 }
 
-func TestSearchModalRestoresPreviousScreen(t *testing.T) {
+func TestSearchRestoresPreviousScreen(t *testing.T) {
 	tracks := []libraryTrack{{track: track{ID: "a", Title: "Blue Song", Duration: 30}}}
 	m := &playerModel{
 		library:  &Library{Tracks: tracks, Albums: []LibraryAlbum{{Album: album{ID: "album", Name: "Blue Album"}, Tracks: tracks}}},
@@ -438,23 +436,23 @@ func TestSearchModalRestoresPreviousScreen(t *testing.T) {
 		playing: true, ready: true, paused: true, queue: tracks,
 		query: "previous",
 	}
-	before := m.View()
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	before := m.View().Content
+	m.Update(tea.KeyPressMsg{Text: "/"})
 	if !m.searching || m.query != "" {
-		t.Fatal("opening search must show a fresh modal")
+		t.Fatal("opening search must clear the query")
 	}
-	modal := m.View()
-	if strings.Count(before, "\n") != strings.Count(modal, "\n") {
-		t.Fatal("opening the modal changed the terminal layout")
+	results := m.View().Content
+	if strings.Count(before, "\n") != strings.Count(results, "\n") {
+		t.Fatal("opening search changed the terminal layout")
 	}
-	for _, line := range strings.Split(modal, "\n") {
+	for _, line := range strings.Split(results, "\n") {
 		if ansi.StringWidth(line) > m.width {
-			t.Fatalf("modal line exceeds terminal width: %q", line)
+			t.Fatalf("search line exceeds terminal width: %q", line)
 		}
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("nobody")})
-	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if after := m.View(); after != before {
+	m.Update(tea.KeyPressMsg{Text: "nobody"})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if after := m.View().Content; after != before {
 		t.Fatalf("escape did not restore the previous screen\nbefore: %q\nafter: %q", before, after)
 	}
 }
@@ -466,7 +464,7 @@ func TestSearchTreatsUppercaseRatingLettersAsText(t *testing.T) {
 		searching: true, ratingPending: make(map[string]bool),
 	}
 	for _, letter := range []rune{'F', 'D'} {
-		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{letter}})
+		m.Update(tea.KeyPressMsg{Text: string(letter)})
 	}
 	if m.query != "FD" {
 		t.Fatalf("search query = %q, want FD", m.query)
@@ -497,16 +495,16 @@ func TestSearchShowsAndPlaysTracksDirectly(t *testing.T) {
 		library: &Library{Tracks: tracks, Albums: []LibraryAlbum{{Album: album{Name: "Blue Album"}}}},
 		width:   100, height: 20,
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Blue")})
-	view := m.View()
+	m.Update(tea.KeyPressMsg{Text: "/"})
+	m.Update(tea.KeyPressMsg{Text: "Blue"})
+	view := m.View().Content
 	for _, text := range []string{"TRACK", "Blue Song", "Singer", "Blue Album", "ALBUM"} {
 		if !strings.Contains(view, text) {
 			t.Fatalf("search results missing %q: %q", text, view)
 		}
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyDown})
-	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if cmd == nil {
 		t.Fatal("enter did not start shared playback")
 	}
@@ -516,7 +514,7 @@ func TestSearchShowsAndPlaysTracksDirectly(t *testing.T) {
 	}
 }
 
-func TestRightPlaysSearchResultWithoutClosingModal(t *testing.T) {
+func TestRightPlaysSearchResultWithoutClosingSearch(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/player/play" {
 			http.NotFound(w, r)
@@ -534,10 +532,10 @@ func TestRightPlaysSearchResultWithoutClosingModal(t *testing.T) {
 		library: &Library{Tracks: tracks, Albums: []LibraryAlbum{{Album: album{Name: "Blue Album"}}}},
 		width:   100, height: 20,
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Blue")})
-	m.Update(tea.KeyMsg{Type: tea.KeyDown})
-	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	m.Update(tea.KeyPressMsg{Text: "/"})
+	m.Update(tea.KeyPressMsg{Text: "Blue"})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyRight})
 	m.Update(cmd())
 	if !m.searching || m.query != "Blue" || !m.playing {
 		t.Fatalf("right must play without closing search: searching=%v query=%q playing=%v", m.searching, m.query, m.playing)
@@ -560,13 +558,13 @@ func TestConfirmedSearchKeepsResultHeading(t *testing.T) {
 
 func TestIdlePlayerDoesNotShowPauseIndicator(t *testing.T) {
 	m := &playerModel{width: 100, height: 20, paused: true}
-	if view := ansi.Strip(m.View()); strings.Contains(view, "II") {
+	if view := ansi.Strip(m.View().Content); strings.Contains(view, "II") {
 		t.Fatalf("idle player shows pause indicator: %q", view)
 	}
 	m.playing = true
 	m.queue = []libraryTrack{{track: track{ID: "song", Title: "Song"}}}
 	m.playingIndex = 0
-	if view := ansi.Strip(m.View()); !strings.Contains(view, "II") {
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "II") {
 		t.Fatalf("paused track does not show pause indicator: %q", view)
 	}
 }
@@ -586,16 +584,13 @@ func TestPlayerColorsAndWidth(t *testing.T) {
 	t.Setenv("TERM", "xterm")
 	t.Setenv("NO_COLOR", "")
 	m := &playerModel{width: 30, height: 14}
-	if view := m.View(); strings.Contains(view, "\x1b[38;") || strings.Contains(view, "\x1b[48;") {
+	if view := m.View().Content; strings.Contains(view, "\x1b[38;") || strings.Contains(view, "\x1b[48;") {
 		t.Fatalf("NO_COLOR must suppress colors: %q", view)
 	}
 	if err := os.Unsetenv("NO_COLOR"); err != nil {
 		t.Fatal(err)
 	}
-	previousProfile := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	t.Cleanup(func() { lipgloss.SetColorProfile(previousProfile) })
-	view := m.View()
+	view := m.View().Content
 	if !strings.Contains(view, "\x1b[") {
 		t.Fatal("expected ANSI colors on a capable terminal")
 	}
@@ -605,7 +600,7 @@ func TestPlayerColorsAndWidth(t *testing.T) {
 		}
 	}
 	t.Setenv("TERM", "dumb")
-	if view := m.View(); strings.Contains(view, "\x1b[38;") || strings.Contains(view, "\x1b[48;") {
+	if view := m.View().Content; strings.Contains(view, "\x1b[38;") || strings.Contains(view, "\x1b[48;") {
 		t.Fatalf("TERM=dumb must suppress colors: %q", view)
 	}
 }
@@ -635,9 +630,8 @@ func TestVisibleItemsMarksOnlyCurrentAlbum(t *testing.T) {
 		filtered: []int{0, 1}, playing: true,
 		queue: []libraryTrack{{track: track{ID: "song", Album: "two"}}},
 	}
-	items := m.visibleItems()
-	if items[0].playing || !items[1].playing {
-		t.Fatalf("current album highlighting = %v, %v; want false, true", items[0].playing, items[1].playing)
+	if m.libraryItem(0).playing || !m.libraryItem(1).playing {
+		t.Fatal("only the second album should be playing")
 	}
 }
 

@@ -9,7 +9,7 @@ import (
 	"reflect"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 func TestPlayTracksSelectsOnlyCLIAndStartsSelectedTrackFirst(t *testing.T) {
@@ -199,7 +199,7 @@ func TestSeekKeyRepeatSendsOnlyFinalPosition(t *testing.T) {
 		queue:  []libraryTrack{{track: track{ID: "track", Duration: 120}}}, position: 30,
 	}
 	for range 2 {
-		_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(".")})
+		_, cmd := m.Update(tea.KeyPressMsg{Text: "."})
 		if cmd == nil {
 			t.Fatal("forward seek produced no command")
 		}
@@ -215,39 +215,6 @@ func TestSeekKeyRepeatSendsOnlyFinalPosition(t *testing.T) {
 	m.Update(cmd())
 	if !reflect.DeepEqual(positions, []float64{40}) {
 		t.Fatalf("seek positions = %v, want only the final position", positions)
-	}
-}
-
-func TestTrackKeyRepeatProducesOneOrder(t *testing.T) {
-	for _, tc := range []struct{ key, action string }{{"n", "next"}, {"p", "previous"}} {
-		t.Run(tc.action, func(t *testing.T) {
-			orders := 0
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/api/player/"+tc.action {
-					http.NotFound(w, r)
-					return
-				}
-				orders++
-				_ = json.NewEncoder(w).Encode(sharedState{Track: tc.action, Playing: true})
-			}))
-			defer server.Close()
-
-			m := &playerModel{
-				client: newClient(&Session{Server: server.URL}),
-				shared: sharedState{Track: "track", Playing: true},
-			}
-			m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(tc.key)})
-			m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(tc.key)})
-			_, stale := m.Update(trackSettled{generation: m.trackGeneration - 1, action: tc.action})
-			if stale != nil {
-				t.Fatal("an obsolete track-key repeat sent an order")
-			}
-			_, cmd := m.Update(trackSettled{generation: m.trackGeneration, action: tc.action})
-			m.Update(cmd())
-			if orders != 1 {
-				t.Fatalf("held %s produced %d orders, want 1", tc.key, orders)
-			}
-		})
 	}
 }
 

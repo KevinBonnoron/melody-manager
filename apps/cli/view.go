@@ -2,522 +2,237 @@ package main
 
 import (
 	"fmt"
-	"math"
+	"image"
 	"strings"
 
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
-type uiPalette struct {
-	enabled                       bool
-	accent, purple, green, yellow lipgloss.Color
-	text, muted, border, onAccent lipgloss.Color
+type layout struct {
+	margin, width, top, body, bottom int
+	albums, tracks, summary, stride  int
 }
 
-func newUIPalette() uiPalette {
-	return uiPalette{
-		enabled: terminalColorEnabled(),
-		accent:  lipgloss.Color("#89B4FA"), purple: lipgloss.Color("#CBA6F7"),
-		green: lipgloss.Color("#A6E3A1"), yellow: lipgloss.Color("#F9E2AF"),
-		text: lipgloss.Color("#CDD6F4"), muted: lipgloss.Color("#A6ADC8"),
-		border: lipgloss.Color("#585B70"), onAccent: lipgloss.Color("#11111B"),
+func (m *playerModel) layout() layout {
+	l := layout{width: m.width, top: 2, bottom: 5, stride: 1}
+	if m.width >= 40 {
+		l.margin = 1
 	}
-}
-
-func (p uiPalette) foreground(color lipgloss.Color) lipgloss.Style {
-	style := lipgloss.NewStyle()
-	if p.enabled {
-		style = style.Foreground(color)
+	if m.width >= 90 {
+		l.margin = 2
 	}
-	return style
-}
-
-func (p uiPalette) badge(text string, background lipgloss.Color) string {
-	style := lipgloss.NewStyle().Bold(true).Padding(0, 1)
-	if p.enabled {
-		style = style.Foreground(p.onAccent).Background(background)
-	}
-	return style.Render(text)
-}
-
-func (p uiPalette) panel(body string, width int) string {
-	if width < 8 {
-		return body
-	}
-	style := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Width(width - 2)
-	if p.enabled {
-		style = style.BorderForeground(p.border)
-	}
-	return style.Render(body)
-}
-
-func fitLine(text string, width int) string {
-	if width <= 0 {
-		return ""
-	}
-	return lipgloss.NewStyle().Width(width).MaxWidth(width).Render(ansi.Truncate(text, width, "…"))
-}
-
-func leftRight(left, right string, width int) string {
-	if width <= 0 {
-		return ""
-	}
-	rightWidth := ansi.StringWidth(right)
-	leftWidth := width - rightWidth - 1
-	if leftWidth < 1 {
-		return fitLine(left, width)
-	}
-	return fitLine(left, leftWidth) + " " + fitLine(right, rightWidth)
-}
-
-type playerItem struct {
-	kind, title, meta string
-	rating            string
-	playing           bool
-}
-
-func (m *playerModel) visibleItems() []playerItem {
-	if m.library == nil {
-		return nil
-	}
-	if m.detail {
-		tracks := m.selectedTracks()
-		items := make([]playerItem, 0, len(tracks))
-		for i, track := range tracks {
-			items = append(items, playerItem{
-				kind: fmt.Sprintf("%02d", i+1), title: cleanText(track.Title), meta: cleanText(track.artist),
-				rating: m.ratings[track.ID].Value, playing: m.isCurrentTrack(track.ID),
-			})
-		}
-		return items
-	}
-	items := make([]playerItem, 0, len(m.filtered))
-	for _, index := range m.filtered {
-		switch {
-		case index == -1:
-			items = append(items, playerItem{kind: "QUEUE", title: "All tracks", meta: fmt.Sprintf("%d tracks", len(m.filteredTracks))})
-		case index < -1:
-			track := m.filteredTracks[-index-2]
-			meta := cleanText(track.artist)
-			if track.album != "" {
-				meta += " · " + cleanText(track.album)
+	l.width -= 2 * l.margin
+	if m.height >= 23 {
+		l.top++
+	} else if m.height < 12 {
+		l.top, l.bottom = 1, 3
+		if m.height < 6 {
+			l.top, l.bottom = 0, min(1, max(m.height-1, 0))
+			if m.searching && m.height >= 2 {
+				l.top, l.bottom = 1, min(1, m.height-2)
 			}
-			items = append(items, playerItem{kind: "TRACK", title: cleanText(track.Title), meta: meta, rating: m.ratings[track.ID].Value, playing: m.isCurrentTrack(track.ID)})
-		default:
-			album := m.library.Albums[index]
-			items = append(items, playerItem{kind: "ALBUM", title: cleanText(album.Album.Name), meta: cleanText(album.Artist), playing: m.isCurrentAlbum(album.Album.ID)})
 		}
 	}
-	return items
+	l.body = max(1, m.height-l.top-l.bottom)
+	if m.width >= 76 && m.height >= 14 {
+		l.albums = min(44, l.width/3)
+		l.tracks = l.width - l.albums - 5
+	} else if m.detail {
+		l.tracks = l.width
+	} else {
+		l.albums = l.width
+	}
+	if l.body >= 14 {
+		l.stride = 2
+	}
+	if l.body > 1 {
+		l.summary = 1
+	}
+	if l.tracks >= 36 && l.body >= 12 && m.selectedAlbum() != nil {
+		l.summary = min(9, max(5, l.body/3)) + 1
+	}
+	return l
 }
 
-func (m *playerModel) isCurrentTrack(id string) bool {
-	return m.playing && m.playingIndex >= 0 && m.playingIndex < len(m.queue) && m.queue[m.playingIndex].ID == id
+func (m *playerModel) previewRows() int { return max(m.layout().summary-1, 0) }
+
+func (m *playerModel) playbackRows() int {
+	if m.playing && m.height >= 12 && m.width >= 54 {
+		return 3
+	}
+	return 0
 }
 
-func (m *playerModel) isCurrentAlbum(id string) bool {
-	return id != "" && m.playing && m.playingIndex >= 0 && m.playingIndex < len(m.queue) && m.queue[m.playingIndex].Album == id
+func (l layout) albumRows() int {
+	return max(1, l.body-1) / l.stride
 }
 
-func renderPlayerItem(item playerItem, selected bool, width int, palette uiPalette) string {
-	if width <= 0 {
-		return ""
+func (m *playerModel) listHeight() int {
+	l := m.layout()
+	if m.detail {
+		return max(1, l.body-l.summary)
 	}
-	prefix := "  "
-	if selected {
-		prefix = palette.foreground(palette.accent).Bold(true).Render("› ")
-	}
-	badgeColor := palette.accent
-	if item.kind == "TRACK" || item.playing {
-		badgeColor = palette.purple
-	}
-	if item.playing {
-		badgeColor = palette.green
-	}
-	badge := lipgloss.NewStyle().Width(7).Render(palette.badge(item.kind, badgeColor))
-	titleStyle := palette.foreground(palette.text)
-	if item.playing {
-		titleStyle = palette.foreground(palette.green).Bold(true)
-	}
-	rating := "  "
-	if item.rating == "like" {
-		rating = palette.foreground(palette.green).Render("♥ ")
-	} else if item.rating == "dislike" {
-		rating = palette.foreground(palette.yellow).Render("× ")
-	}
-	contentWidth := max(width-12, 1) // Selection, badge, rating and their spacing.
-	titleWidth := max(contentWidth/2, 1)
-	metaWidth := contentWidth - titleWidth
-	title := lipgloss.NewStyle().Width(titleWidth).MaxWidth(titleWidth).Render(
-		titleStyle.Render(ansi.Truncate(item.title, titleWidth, "…")),
-	)
-	meta := ""
-	if item.meta != "" && metaWidth > 0 {
-		meta = palette.foreground(palette.muted).Render(ansi.Truncate("  "+item.meta, metaWidth, "…"))
-	}
-	row := prefix + badge + " " + rating + title + meta
-	style := lipgloss.NewStyle().Width(width).MaxWidth(width)
-	if selected {
-		style = style.Bold(true)
-	}
-	return style.Render(ansi.Truncate(row, width, "…"))
+	return l.albumRows()
 }
 
-func (m *playerModel) headerView(width int, palette uiPalette) []string {
-	logoText := "♪ MELODY MANAGER"
-	if !palette.enabled {
-		logoText = "MELODY MANAGER"
+func (m *playerModel) headerView(width int, p uiPalette) []string {
+	brand := p.highlight("♫ melody")
+	if m.searching {
+		prefix := p.highlight("/ ")
+		if width >= 46 {
+			prefix = brand + p.mutedText("   /   Search   ") + p.highlight("› ")
+		}
+		if width <= 2 {
+			prefix = ""
+		}
+		return []string{prefix + m.searchView(width-ansi.StringWidth(prefix), p), p.rule(width), ""}
 	}
-	logo := palette.badge(logoText, palette.purple)
-	header := leftRight(logo, palette.foreground(palette.muted).Render("? HELP"), width)
-
-	var title, subtitle string
+	section := "Library"
+	if m.searchResults {
+		section = "Search results"
+	}
+	if width >= 32 {
+		brand += p.mutedText("   /   ") + p.foreground(p.text).Bold(true).Render(section)
+	}
+	right := ""
 	switch {
-	case m.searching || m.searchResults:
-		title = "Search results"
-		subtitle = fmt.Sprintf("%d albums and tracks", len(m.filtered))
-	case m.detail:
-		title = "All tracks"
-		if album := m.selectedAlbum(); album != nil {
-			title = cleanText(album.Album.Name)
-			subtitle = cleanText(album.Artist)
-			if album.Album.Year > 0 {
-				subtitle += fmt.Sprintf(" · %d", album.Album.Year)
-			}
-		}
-	default:
-		title = "Your library"
-		if m.library != nil {
-			subtitle = fmt.Sprintf("%d albums · %d tracks", len(m.library.Albums), len(m.library.Tracks))
-		}
+	case m.searchResults:
+		right = p.mutedText(fmt.Sprintf("%d albums and tracks", len(m.filtered)))
+	case m.deviceID != "":
+		right = p.foreground(p.green).Render("●") + p.mutedText(" Connected")
+	case m.loading:
+		right = p.mutedText("Connecting…")
 	}
-	return []string{header, leftRight(palette.foreground(palette.text).Bold(true).Render(title), palette.foreground(palette.muted).Render(subtitle), width)}
+	if width >= 68 && !m.searchResults {
+		search, commands := "/", ":"
+		if width >= 88 {
+			search, commands = "/ · ctrl+k", ": · ctrl+p"
+		}
+		find := p.highlight(search) + p.mutedText(" Search")
+		menu := p.highlight(commands) + p.mutedText(" Commands")
+		right = find + "    " + menu + "     " + right
+		x := width - ansi.StringWidth(right)
+		m.mouse.button(x, 0, ansi.StringWidth(find), "/")
+		m.mouse.button(x+ansi.StringWidth(find)+4, 0, ansi.StringWidth(menu), ":")
+	}
+	return []string{leftRight(brand, right, width), p.rule(width), ""}
 }
 
-func (m *playerModel) libraryView(height, width int, palette uiPalette) string {
-	items := m.visibleItems()
-	selected, offset := m.albumIndex, m.albumOffset
-	if m.detail {
-		selected, offset = m.trackIndex, m.trackOffset
-	}
-	if len(items) == 0 {
-		selected = -1
-	}
-	offset = scrollOffset(offset, selected, len(items), height)
-	if m.detail {
-		m.trackOffset = offset
-	} else {
-		m.albumOffset = offset
-	}
-
-	listWidth := width
-	lines := make([]string, height)
-	for row := range height {
-		index := offset + row
-		item := ""
-		switch {
-		case m.loading && row == 0:
-			item = m.spinner.View() + " Loading your library…"
-		case index >= 0 && index < len(items):
-			item = renderPlayerItem(items[index], index == selected, listWidth, palette)
-		case len(items) == 0 && row == 0:
-			item = palette.foreground(palette.muted).Render("No matching albums or tracks.")
-		}
-		lines[row] = fitLine(item, listWidth)
-	}
-	return strings.Join(lines, "\n")
-}
-
-func (m *playerModel) playbackDuration() float64 {
-	if !m.playing || m.playingIndex < 0 || m.playingIndex >= len(m.queue) {
-		return 0
-	}
-	duration := m.queue[m.playingIndex].Duration
-	if math.IsNaN(duration) || math.IsInf(duration, 0) || duration < 0 {
-		return 0
-	}
-	return duration
-}
-
-func (m *playerModel) playerView(width int, palette uiPalette) string {
-	artworkWidth := 0
-	if len(m.cover) > 0 && width >= 24 {
-		artworkWidth = m.coverRows*2 + 2
-	}
-	contentWidth := max(width-artworkWidth, 1)
-	state, stateColor := "READY", palette.accent
-	title := "Choose something to play"
-	meta := "Browse your library or press / to search"
-	if m.status != "" {
-		state, title = "INFO", cleanText(m.status)
-		meta = "Playback is shared with your other devices"
-	} else if m.coverErr != "" {
-		state, title = "INFO", cleanText(m.coverErr)
-	}
-	if m.playing && m.playingIndex >= 0 && m.playingIndex < len(m.queue) {
-		track := m.queue[m.playingIndex]
-		state, stateColor = "PLAYING", palette.green
-		if m.paused {
-			state, stateColor = "PAUSED", palette.yellow
-		} else if !m.ready {
-			state, stateColor = "LOADING", palette.yellow
-		}
-		title = cleanText(track.Title)
-		meta = cleanText(track.artist)
-		if track.album != "" {
-			meta += " · " + cleanText(track.album)
-		}
-	}
-	stateBadge := palette.badge(state, stateColor)
-	repeat := palette.foreground(palette.muted).Render("Repeat " + m.repeat.String())
-	if m.repeat != repeatOff {
-		repeat = palette.foreground(palette.muted).Render("Repeat ") +
-			palette.foreground(palette.accent).Render(m.repeat.String())
-	}
-	firstLine := leftRight(stateBadge+" "+palette.foreground(palette.text).Bold(true).Render(title), repeat, contentWidth)
-
-	indicator := "◇"
-	if m.playing && m.paused {
-		indicator = "II"
-	} else if m.playing && !m.ready {
-		indicator = m.spinner.View()
-	} else if m.playing {
-		indicator = "▶"
-	}
-	secondLine := palette.foreground(palette.muted).Render(indicator + " " + meta)
-	queueText := ""
-	if m.playing && len(m.queue) > 0 {
-		queueText = fmt.Sprintf("TRACK %d OF %d", m.playingIndex+1, len(m.queue))
-	}
-	queueLine := palette.foreground(palette.muted).Render(queueText)
-
-	positionKnown := m.ready || (m.playing && m.sharedReady)
-	position := m.position
-	if !positionKnown || math.IsNaN(position) || math.IsInf(position, 0) || position < 0 {
-		position = 0
-	}
-	duration := m.playbackDuration()
-	positionText, durationText := "0:00", "--:--"
-	if positionKnown {
-		positionText = formatPlaybackTime(position)
-	}
-	if duration > 0 {
-		durationText = formatPlaybackTime(duration)
-	}
-	timing := positionText + " / " + durationText
-	m.progress.Width = max(contentWidth-ansi.StringWidth(timing)-1, 3)
-	progressLine := leftRight(m.progress.View(), palette.foreground(palette.muted).Render(timing), contentWidth)
-	contentLines := []string{firstLine, secondLine, queueLine, progressLine}
-	if artworkWidth == 0 {
-		return strings.Join(contentLines, "\n")
-	}
-	for i, line := range contentLines {
-		artwork := strings.Repeat(" ", m.coverRows*2)
-		if i < len(m.cover) {
-			artwork = m.cover[i]
-		}
-		contentLines[i] = artwork + "  " + fitLine(line, contentWidth)
-	}
-	return strings.Join(contentLines, "\n")
-}
-
-func (m *playerModel) searchView(width int, palette uiPalette) string {
-	cursor := "█"
-	if m.animationFrame/5%2 == 1 {
-		cursor = " "
-	}
-	prefix := palette.badge("SEARCH", palette.accent) + " "
-	if ansi.StringWidth(prefix) >= width {
-		prefix = ""
-	}
-	hint := palette.foreground(palette.muted).Render(fmt.Sprintf("%d results  ·  Enter validate  ·  → play  ·  Esc done", len(m.filtered)))
-	inputWidth := width
-	if ansi.StringWidth(hint)+ansi.StringWidth(prefix)+9 <= width {
-		inputWidth = width - ansi.StringWidth(hint) - 1
-	} else {
-		hint = ""
-	}
-	queryWidth := max(inputWidth-ansi.StringWidth(prefix), 1)
-	query := cleanText(m.query) + cursor
-	if overflow := ansi.StringWidth(query) - queryWidth; overflow > 0 {
-		query = ansi.TruncateLeft(query, overflow+1, "…")
-	}
-	input := prefix + palette.foreground(palette.text).Render(query)
-	if hint == "" {
-		return fitLine(input, width)
-	}
-	return leftRight(input, hint, width)
-}
-
-func renderPlayerBase(m *playerModel) string {
+func (m *playerModel) View() tea.View {
+	v := tea.View{AltScreen: true, ReportFocus: true, MouseMode: tea.MouseModeCellMotion}
+	m.mouse = mouseTargets{buttons: m.mouse.buttons[:0]}
 	if m.width <= 0 || m.height <= 0 {
-		return ""
+		return v
 	}
 	m.ensureComponents()
-	palette := newUIPalette()
-	m.spinner.Style = palette.foreground(palette.accent)
-	lines := m.headerView(m.width, palette)
-
-	libraryHeight := m.listHeight()
-	libraryWidth := m.width
-	borderedLibrary := m.height >= 12 && m.width >= 8
-	if borderedLibrary {
-		libraryWidth -= 2
-	}
-	library := m.libraryView(libraryHeight, libraryWidth, palette)
-	if borderedLibrary {
-		library = palette.panel(library, m.width)
-	}
-	lines = append(lines, strings.Split(library, "\n")...)
-
-	playerWidth := m.width
-	if m.width >= 8 {
-		playerWidth -= 2
-	}
-	player := palette.panel(m.playerView(playerWidth, palette), m.width)
-	lines = append(lines, strings.Split(player, "\n")...)
-
-	if len(lines) > m.height {
-		lines = lines[:m.height]
-	}
-	for len(lines) < m.height {
-		lines = append(lines, "")
-	}
-	for i := range lines {
-		lines[i] = ansi.Truncate(lines[i], m.width, "")
-	}
-	return strings.Join(lines, "\n")
-}
-
-func (m *playerModel) searchModal(width, height int, palette uiPalette) string {
-	modalWidth := min(120, width-4)
-	if modalWidth < 20 {
-		modalWidth = width
-	}
-	modalHeight := min(24, max(height-4, 5))
-	contentWidth := modalWidth - 2
-	contentHeight := modalHeight - 2
-	if contentWidth < 1 || contentHeight < 4 {
-		return ""
-	}
-	resultHeight := contentHeight - 3
-	content := make([]string, 0, contentHeight)
-	title := palette.foreground(palette.text).Bold(true).Render("Find in your library")
-	content = append(content, leftRight(title, palette.foreground(palette.muted).Render("ESC CLOSE"), contentWidth))
-
-	items := m.visibleItems()
-	selected := m.albumIndex
-	if len(items) == 0 {
-		selected = -1
-	}
-	m.albumOffset = scrollOffset(m.albumOffset, selected, len(items), resultHeight)
-	for row := range resultHeight {
-		index := m.albumOffset + row
-		line := ""
-		if index >= 0 && index < len(items) {
-			line = renderPlayerItem(items[index], index == selected, contentWidth, palette)
-		} else if len(items) == 0 && row == 0 {
-			line = palette.foreground(palette.muted).Render("No matching albums or tracks.")
+	theme := m.theme
+	var commands []paletteCommand
+	preview := false
+	if m.commands.open {
+		v.MouseMode = tea.MouseModeAllMotion
+		commands = m.filteredCommands()
+		m.commands.selected = max(0, min(m.commands.selected, len(commands)-1))
+		if len(commands) > 0 {
+			if name, ok := strings.CutPrefix(commands[m.commands.selected].key, "theme:"); ok {
+				theme, preview = name, true
+			}
 		}
-		content = append(content, fitLine(line, contentWidth))
 	}
-	content = append(content, fitLine("", contentWidth), m.searchView(contentWidth, palette))
-	return palette.panel(strings.Join(content, "\n"), modalWidth)
-}
-
-func helpRow(key, description string, width int, palette uiPalette) string {
-	keyColumn := lipgloss.NewStyle().Width(12).Render(palette.foreground(palette.accent).Bold(true).Render(key))
-	return fitLine(keyColumn+palette.foreground(palette.text).Render(description), width)
-}
-
-func (m *playerModel) helpModal(width int, palette uiPalette) string {
-	modalWidth := min(76, width-4)
-	if modalWidth < 24 {
-		modalWidth = width
+	p := paletteFor(theme)
+	l := m.layout()
+	m.mouse.margin = l.margin
+	lines := make([]string, m.height)
+	if l.top > 0 {
+		copy(lines[:l.top], m.headerView(l.width, p))
 	}
-	contentWidth := modalWidth - 2
-	if contentWidth < 1 {
-		return ""
-	}
-	title := palette.foreground(palette.text).Bold(true).Render("Keyboard shortcuts")
-	lines := []string{
-		leftRight(title, palette.foreground(palette.muted).Render("ESC CLOSE"), contentWidth),
-		"",
-		palette.foreground(palette.purple).Bold(true).Render("NAVIGATION"),
-		helpRow("↑ ↓ / j k", "Move the selection", contentWidth, palette),
-		helpRow("← → / h l", "Go back or open the selection", contentWidth, palette),
-		helpRow("Enter", "Open an album or play a track", contentWidth, palette),
-		helpRow("/", "Search the library", contentWidth, palette),
-		helpRow("Esc", "Go back or close a panel", contentWidth, palette),
-		"",
-		palette.foreground(palette.purple).Bold(true).Render("TRACK RATING"),
-		helpRow("f", "Toggle like on the selected track", contentWidth, palette),
-		helpRow("d", "Toggle dislike on the selected track", contentWidth, palette),
-		"",
-		palette.foreground(palette.purple).Bold(true).Render("PLAYBACK"),
-		helpRow("Space", "Pause or resume", contentWidth, palette),
-		helpRow(", / .", "Seek backward / forward 5 seconds", contentWidth, palette),
-		helpRow("n / p", "Next / previous track once when released", contentWidth, palette),
-		helpRow("s", "Leave shared playback", contentWidth, palette),
-		helpRow("r", "Repeat: off → all → one", contentWidth, palette),
-		helpRow("?", "Toggle these shortcuts", contentWidth, palette),
-		helpRow("q", "Quit Melody", contentWidth, palette),
-	}
-	return palette.panel(strings.Join(lines, "\n"), modalWidth)
-}
-
-func overlayModal(base, modal string, width, height int) string {
-	if modal == "" {
-		return base
-	}
-	lines := strings.Split(base, "\n")
-	modalLines := strings.Split(modal, "\n")
-	modalWidth := lipgloss.Width(modal)
-	x := max((width-modalWidth)/2, 0)
-	y := max((height-len(modalLines))/2, 0)
-	for row, line := range modalLines {
-		target := y + row
-		if target >= len(lines) {
-			break
+	body := lines[l.top : l.top+l.body]
+	previewX, playbackX := -1, -1
+	switch {
+	case m.searching && len(m.filtered) == 0:
+		body[0] = p.mutedText("No matching albums or tracks.")
+	case m.loading:
+		body[0] = p.highlight(m.spinner.View()) + " Loading library…"
+	case m.libraryErr != "":
+		body[0] = p.foreground(p.yellow).Render(cleanText(m.libraryErr))
+	case m.library == nil || len(m.library.Tracks)+len(m.library.Albums) == 0:
+		body[0] = p.mutedText("No music in your library.")
+	default:
+		if l.albums > 0 {
+			m.albumList(body, l, p)
 		}
-		left := ansi.Cut(lines[target], 0, x)
-		right := ansi.Cut(lines[target], x+modalWidth, width)
-		lines[target] = left + line + right
+		if l.tracks > 0 {
+			tracks := body
+			previewX = l.margin
+			if l.albums > 0 {
+				tracks = make([]string, len(body))
+				previewX += l.albums + 5
+			}
+			m.trackList(tracks, l, p)
+			if l.albums > 0 {
+				divider := p.foreground(p.border).Render("  │  ")
+				for i := range body {
+					body[i] = fitLine(body[i], l.albums) + divider + tracks[i]
+				}
+			}
+		}
 	}
-	return strings.Join(lines, "\n")
-}
-
-func renderPlayer(m *playerModel) string {
-	if m.width <= 0 || m.height <= 0 {
-		return ""
+	footer := lines[len(lines)-l.bottom:]
+	if l.bottom >= 3 {
+		player := strings.Split(m.playerView(l.width, p), "\n")
+		if l.bottom == 5 {
+			footer[0] = p.rule(l.width)
+			copy(footer[1:], player)
+			if m.playbackRows() != 0 {
+				playbackX = l.margin
+			}
+		} else {
+			footer[0], footer[1] = player[0], player[2]
+		}
 	}
-	if m.helpOpen {
-		palette := newUIPalette()
-		return overlayModal(renderPlayerBase(m), m.helpModal(m.width, palette), m.width, m.height)
+	if len(footer) > 0 {
+		footer[len(footer)-1] = m.hints(l.width, p)
 	}
-	if !m.searching {
-		return renderPlayerBase(m)
+	pad := strings.Repeat(" ", l.margin)
+	overlay := m.commands.open || m.helpOpen
+	for i, line := range lines {
+		if overlay && !preview {
+			line = p.foreground(p.border).Faint(true).Render(ansi.Strip(line))
+		}
+		lines[i] = pad + fitLine(line, l.width) + pad
 	}
-
-	saved := m.searchReturn
-	query, filtered, filteredTracks := m.query, m.filtered, m.filteredTracks
-	detail, searchResults := m.detail, m.searchResults
-	albumIndex, trackIndex := m.albumIndex, m.trackIndex
-	albumOffset, trackOffset := m.albumOffset, m.trackOffset
-	m.searching = false
-	m.query = saved.query
-	m.filtered = saved.filtered
-	m.filteredTracks = saved.filteredTracks
-	m.detail, m.searchResults = saved.detail, saved.searchResults
-	m.albumIndex, m.trackIndex = saved.albumIndex, saved.trackIndex
-	m.albumOffset, m.trackOffset = saved.albumOffset, saved.trackOffset
-	base := renderPlayerBase(m)
-	m.searching = true
-	m.query, m.filtered, m.filteredTracks = query, filtered, filteredTracks
-	m.detail, m.searchResults = detail, searchResults
-	m.albumIndex, m.trackIndex = albumIndex, trackIndex
-	m.albumOffset, m.trackOffset = albumOffset, trackOffset
-	palette := newUIPalette()
-	return overlayModal(base, m.searchModal(m.width, m.height, palette), m.width, m.height)
+	var modal string
+	switch {
+	case m.commands.open:
+		modal = m.commandModal(m.width, m.height, p, commands)
+	case m.helpOpen:
+		modal = m.helpModal(m.width, m.height, p)
+	default:
+		m.art.place(&v, previewX, l.top, playbackX, m.height-l.bottom+1)
+	}
+	if modal != "" {
+		rows := strings.Split(modal, "\n")
+		width := ansi.StringWidth(rows[0])
+		x := max(0, (m.width-width)/2)
+		y := max(0, (m.height-len(rows))/2)
+		m.mouse.panel = image.Rect(x, y, x+width, y+len(rows))
+		content := m.mouse.panel
+		if width >= 8 {
+			content = content.Inset(1)
+		}
+		if content.Dx() >= 9 {
+			m.mouse.close = image.Rect(content.Max.X-9, content.Min.Y, content.Max.X, content.Min.Y+1)
+		}
+		if len(commands) > 0 {
+			content.Min.Y += 2
+			m.mouse.rows = content
+		}
+		for i, row := range rows[:min(m.height, len(rows))] {
+			base := lines[y+i]
+			end := x + ansi.StringWidth(row)
+			lines[y+i] = fitLine(ansi.Cut(base, 0, x), x) + row + ansi.Cut(base, end, m.width)
+		}
+	}
+	v.Content = strings.Join(lines, "\n")
+	return v
 }
