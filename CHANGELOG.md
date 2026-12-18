@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.3.0](https://github.com/KevinBonnoron/melody-manager/compare/v0.2.0...v0.3.0) (2026-12-18)
+
+
+### Features
+
+* **api:** exchange one-time CLI pairing codes for independent sessions ([40046d4](https://github.com/KevinBonnoron/melody-manager/commit/40046d46f4e4ac26da89fbe3c7711f5f55f0a335))
+* **client:** approve terminal sign-ins from the browser ([578a913](https://github.com/KevinBonnoron/melody-manager/commit/578a913f198810860d722052e7463b1a6048d480))
+* **cli:** group sign-in, status and logout under melody auth ([4f72ffd](https://github.com/KevinBonnoron/melody-manager/commit/4f72ffd19e3985f2f9b0595da03fae6ffc7ea791))
+* **cli:** preview seeking while holding track keys on supported terminals ([d3031e9](https://github.com/KevinBonnoron/melody-manager/commit/d3031e9a025fb8a2ea070eb1975647bbc82e72fb))
+* **cli:** redesign the terminal player with Bubble Tea v2 ([1babe25](https://github.com/KevinBonnoron/melody-manager/commit/1babe25bd2a04796bd7690b7595fc96b31a04b6b))
+* keep the language on the account ([3eb4fea](https://github.com/KevinBonnoron/melody-manager/commit/3eb4fea306b0fd416abe36f5f39113c2d85639d1)), closes [#81](https://github.com/KevinBonnoron/melody-manager/issues/81)
+* keep the theme and accent on the account, not in the browser ([9c23197](https://github.com/KevinBonnoron/melody-manager/commit/9c23197e77a12f715cc97c7d068a802a8cf5c4d2)), closes [#81](https://github.com/KevinBonnoron/melody-manager/issues/81)
+
+
+### Bug Fixes
+
+* **client:** finish signing out before the revoked stream moves the page ([c4e1e7f](https://github.com/KevinBonnoron/melody-manager/commit/c4e1e7f932346979af4d63b13430fd79d78eceb1))
+* **client:** make switching the search scope cheap ([e4e93a1](https://github.com/KevinBonnoron/melody-manager/commit/e4e93a136b78819c343941c2442861946b9bbbbb))
+* **client:** no focus rectangle when clicking a chart ([1b7658a](https://github.com/KevinBonnoron/melody-manager/commit/1b7658a2fab9f4e4a8eb33f42e010c4dca927e05)), closes [#179](https://github.com/KevinBonnoron/melody-manager/issues/179)
+* **client:** one provider palette for badges, chips and filters ([2d37aea](https://github.com/KevinBonnoron/melody-manager/commit/2d37aeacee33dbbdd5c47fd511a5b7c4f097e15f)), closes [#186](https://github.com/KevinBonnoron/melody-manager/issues/186)
+* **client:** reserve the preview slot on search results that cannot be previewed ([fc75057](https://github.com/KevinBonnoron/melody-manager/commit/fc75057364663e859a305a443bd06c6c09df4b73)), closes [#185](https://github.com/KevinBonnoron/melody-manager/issues/185)
+* **client:** show on a playlist card that the playlist is playing ([ddf6e3b](https://github.com/KevinBonnoron/melody-manager/commit/ddf6e3be2acefb7543361b70a85621d499bd3a26)), closes [#178](https://github.com/KevinBonnoron/melody-manager/issues/178)
+* **server:** draw the continuation from tracks that are not ignored ([53f0758](https://github.com/KevinBonnoron/melody-manager/commit/53f07587a4f797cf9a4d337be0c47b7e413be17b)), closes [#204](https://github.com/KevinBonnoron/melody-manager/issues/204)
+* **server:** keep yt-dlp and source streams off private addresses ([68ec059](https://github.com/KevinBonnoron/melody-manager/commit/68ec059fb62ceee3e905de500feefe5eb9cb3a00)), closes [#92](https://github.com/KevinBonnoron/melody-manager/issues/92)
+* **server:** leave ignored tracks out of a list handed over to play ([ebf7763](https://github.com/KevinBonnoron/melody-manager/commit/ebf7763c05071a86e384febed966401e5898c7d2)), closes [#204](https://github.com/KevinBonnoron/melody-manager/issues/204)
+* **server:** leave ignored tracks out of the continuation in one clause ([55e8bed](https://github.com/KevinBonnoron/melody-manager/commit/55e8bed2d468fd6e2f806f68561d57ef502bfd8d)), closes [#204](https://github.com/KevinBonnoron/melody-manager/issues/204)
+* **server:** run yt-dlp in a network namespace when the system allows it ([7b0e9a4](https://github.com/KevinBonnoron/melody-manager/commit/7b0e9a4ed29c46f48754a89aa0997c4296fbc8a0)), closes [#92](https://github.com/KevinBonnoron/melody-manager/issues/92)
+* **server:** skip a track as soon as it is ignored ([8295869](https://github.com/KevinBonnoron/melody-manager/commit/82958696c7df7cd4f886cb6fd4701f4e9551cd77)), closes [#204](https://github.com/KevinBonnoron/melody-manager/issues/204)
+
 ## [0.2.0](https://github.com/KevinBonnoron/melody-manager/compare/v0.1.0...v0.2.0) (2026-12-11)
 
 
