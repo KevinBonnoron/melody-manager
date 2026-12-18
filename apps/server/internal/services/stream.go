@@ -36,12 +36,19 @@ func StreamTrack(ctx context.Context, app core.App, reg *providers.Registry, aud
 	if err != nil {
 		return e.NotFoundError("track not found", err)
 	}
+	norm := streamNormalization(app, track, e.Request.URL.Query().Get("normalize"))
+	if norm != nil && transcode == "" {
+		transcode = "mp3"
+	}
+	if _, measured := TrackLoudness(track); !measured && norm == nil {
+		QueueLoudness(trackID, userID)
+	}
 	for retried := false; ; retried = true {
 		input := localFile(app, track, localRoots(app))
 		if input == "" {
 			break
 		}
-		err := serveInput(ctx, e, audio, track.GetString("origin"), input, transcode, nil)
+		err := serveInput(ctx, e, audio, track.GetString("origin"), input, transcode, nil, norm)
 		// A folder edit can move the file after it was chosen; the track says where it is now.
 		if errors.Is(err, fs.ErrNotExist) && !retried {
 			if fresh, findErr := app.FindRecordById("tracks", trackID); findErr == nil {
@@ -73,7 +80,7 @@ func StreamTrack(ctx context.Context, app core.App, reg *providers.Registry, aud
 	}
 
 	err = onceMore(ctx, sr, sourceURL, cfg, func(st *providers.Stream) error {
-		return fromSource(ctx, e, audio, sourceURL, st, transcode, segment)
+		return fromSource(ctx, e, audio, sourceURL, st, transcode, segment, norm)
 	})
 	if err != nil {
 		return streamError(e, source, err)
@@ -112,10 +119,10 @@ func onceMore(ctx context.Context, sr providers.StreamResolver, sourceURL string
 // cut or a transcode needs the audio itself, downloaded when the source offers
 // a download and read over the network when it does not; anything else is the
 // address, proxied.
-func fromSource(ctx context.Context, e *core.RequestEvent, audio *cache.Cache, sourceURL string, st *providers.Stream, transcode string, segment *[2]float64) error {
+func fromSource(ctx context.Context, e *core.RequestEvent, audio *cache.Cache, sourceURL string, st *providers.Stream, transcode string, segment *[2]float64, norm *normalization) error {
 	switch {
 	case st.Kind == "file":
-		return serveInput(ctx, e, audio, sourceURL, st.Path, transcode, segment)
+		return serveInput(ctx, e, audio, sourceURL, st.Path, transcode, segment, norm)
 	case segment != nil || transcode != "":
 		input := st.URL
 		if st.Download != nil {
@@ -125,19 +132,27 @@ func fromSource(ctx context.Context, e *core.RequestEvent, audio *cache.Cache, s
 			}
 			input = path
 		}
-		return serveInput(ctx, e, audio, sourceURL, input, transcode, segment)
+		return serveInput(ctx, e, audio, sourceURL, input, transcode, segment, norm)
 	default:
 		return proxyURL(e, st.URL)
 	}
 }
 
 // serveInput serves one piece of audio, cut or converted first if it has to be.
-func serveInput(ctx context.Context, e *core.RequestEvent, audio *cache.Cache, sourceURL, input, transcode string, segment *[2]float64) error {
+func serveInput(ctx context.Context, e *core.RequestEvent, audio *cache.Cache, sourceURL, input, transcode string, segment *[2]float64, norm *normalization) error {
+	if segment != nil && norm != nil {
+		path, cleanup, err := segmentFile(ctx, audio, sourceURL, input, segment[0], segment[1])
+		if err != nil {
+			return fmt.Errorf("cutting the track out of the source: %w", err)
+		}
+		defer cleanup()
+		return serveTranscode(ctx, e, audio, segmentKey(sourceURL, segment[0], segment[1]), path, transcode, norm)
+	}
 	if segment != nil {
 		return serveSegment(ctx, e, audio, sourceURL, input, segment[0], segment[1])
 	}
-	if transcode != "" && !sameFormat(input, transcode) {
-		return serveTranscode(ctx, e, audio, sourceURL, input, transcode)
+	if norm != nil || (transcode != "" && !sameFormat(input, transcode)) {
+		return serveTranscode(ctx, e, audio, sourceURL, input, transcode, norm)
 	}
 
 	f, err := os.Open(input)
@@ -606,8 +621,8 @@ func serveSegment(ctx context.Context, e *core.RequestEvent, audio *cache.Cache,
 	return nil
 }
 
-func serveTranscode(ctx context.Context, e *core.RequestEvent, audio *cache.Cache, sourceURL, input, format string) error {
-	path, cleanup, err := transcodeFile(ctx, audio, sourceURL, input, format)
+func serveTranscode(ctx context.Context, e *core.RequestEvent, audio *cache.Cache, sourceURL, input, format string, norm *normalization) error {
+	path, cleanup, err := transcodeFile(ctx, audio, sourceURL, input, format, norm)
 	if err != nil {
 		return fmt.Errorf("converting the track: %w", err)
 	}
@@ -631,7 +646,9 @@ func serveTranscode(ctx context.Context, e *core.RequestEvent, audio *cache.Cach
 
 var saveTranscode = ffmpeg.SaveTranscode
 
-func transcodeFile(ctx context.Context, audio *cache.Cache, sourceURL, input, format string) (string, func(), error) {
+var saveTranscodeGain = ffmpeg.SaveTranscodeGain
+
+func transcodeFile(ctx context.Context, audio *cache.Cache, sourceURL, input, format string, norm *normalization) (string, func(), error) {
 	produce := func(ctx context.Context, key string) (string, error) {
 		src := input
 		if isRemote(input) {
@@ -648,7 +665,14 @@ func transcodeFile(ctx context.Context, audio *cache.Cache, sourceURL, input, fo
 		}
 		path := tmp.Name()
 		_ = tmp.Close()
-		if err := saveTranscode(ctx, src, format, path); err != nil {
+		save := saveTranscode
+		if norm != nil {
+			gain := norm.gain(ctx, src)
+			save = func(ctx context.Context, src, format, path string) error {
+				return saveTranscodeGain(ctx, src, format, path, gain)
+			}
+		}
+		if err := save(ctx, src, format, path); err != nil {
 			_ = os.Remove(path)
 			return "", err
 		}
@@ -658,7 +682,7 @@ func transcodeFile(ctx context.Context, audio *cache.Cache, sourceURL, input, fo
 		}
 		// The decoder opens the path on its own, so only a version unchanged since it finished vouches for the key.
 		if key != "" {
-			if current, err := transcodeKey(sourceURL, input, format); err != nil || current != key {
+			if current, err := transcodeKey(sourceURL, input, format); err != nil || current+norm.key() != key {
 				_ = os.Remove(path)
 				if err == nil {
 					err = errInputChanged
@@ -681,6 +705,7 @@ func transcodeFile(ctx context.Context, audio *cache.Cache, sourceURL, input, fo
 		if err != nil {
 			return "", func() {}, err
 		}
+		key += norm.key()
 		path, err := audio.Fetch(work, key, func(ctx context.Context) (string, error) { return produce(ctx, key) })
 		if errors.Is(err, errInputChanged) {
 			continue

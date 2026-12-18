@@ -54,6 +54,11 @@ func Extension(format string) string {
 
 // SaveTranscode writes the whole of input to outPath in the given format.
 func SaveTranscode(ctx context.Context, input, format, outPath string) error {
+	return SaveTranscodeGain(ctx, input, format, outPath, 0)
+}
+
+// SaveTranscodeGain is SaveTranscode with the level changed by gain dB on the way.
+func SaveTranscodeGain(ctx context.Context, input, format, outPath string, gain float64) error {
 	f, ok := formats[format]
 	if !ok {
 		format, f = "mp3", formats["mp3"]
@@ -61,6 +66,7 @@ func SaveTranscode(ctx context.Context, input, format, outPath string) error {
 
 	args := append([]string{"-y", "-i", input}, pictureArgs(format, f)...)
 	args = append(args, f.Args...)
+	args = append(args, gainArgs(gain)...)
 	args = append(args, outPath)
 	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
 	var stderr bytes.Buffer
