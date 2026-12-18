@@ -15,7 +15,14 @@ type Session struct {
 	Token  string `json:"token"`
 }
 
-const sessionFile = "session.json"
+const (
+	sessionFile     = "session.json"
+	preferencesFile = "preferences.json"
+)
+
+type preferences struct {
+	Theme string `json:"theme"`
+}
 
 func configPath(name string) (string, error) {
 	dir := os.Getenv("XDG_CONFIG_HOME")
@@ -28,6 +35,25 @@ func configPath(name string) (string, error) {
 	}
 
 	return filepath.Join(dir, "melody-manager", name), nil
+}
+
+func loadPreferences() (preferences, error) {
+	path, err := configPath(preferencesFile)
+	if err != nil {
+		return preferences{}, err
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return preferences{}, nil
+	}
+	if err != nil {
+		return preferences{}, err
+	}
+	var prefs preferences
+	if err := json.Unmarshal(data, &prefs); err != nil {
+		return preferences{}, err
+	}
+	return prefs, nil
 }
 
 func loadSession() (*Session, error) {
