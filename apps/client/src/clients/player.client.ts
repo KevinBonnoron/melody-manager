@@ -10,7 +10,7 @@ export const playerClient = universalClient(
       state: () => http.get<PlayerState>('/player'),
       time: () => http.get<{ now: string }>('/time'),
 
-      play: (tracks: Track['id'][]) => http.post<PlayerState>('/player/play', { tracks }),
+      play: (tracks: Track['id'][], shuffle = false) => http.post<PlayerState>('/player/play', { tracks, shuffle }),
       resume: () => http.post<PlayerState>('/player/resume', {}),
       pause: () => http.post<PlayerState>('/player/pause', {}),
       next: () => http.post<PlayerState>('/player/next', {}),

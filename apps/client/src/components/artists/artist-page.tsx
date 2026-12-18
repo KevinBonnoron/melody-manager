@@ -16,6 +16,7 @@ import { AlbumCard } from '../albums/album-card';
 import { LibraryButton } from '../atoms/library-button';
 import { SelectionScope } from '../editor/selection';
 import { PageHeader } from '../layout/page-header-block';
+import { ShufflePlayButton } from '../tracks/shuffle-play-button';
 import { Button } from '../ui/button';
 import { ArtistActionsMenu } from './artist-actions-menu';
 
@@ -87,6 +88,7 @@ export function ArtistPage({ artistId }: Props) {
                   <Play className="h-4 w-4 sm:mr-2" fill="currentColor" />
                   <span className="hidden sm:inline">{t('ArtistPage.playAll')}</span>
                 </Button>
+                <ShufflePlayButton tracks={tracks} />
                 <LibraryButton value={ratingOf(artist.id)?.value} ready={ratingsReady} onLike={() => toggleLike(artist.id)} onUndislike={() => toggleDislike(artist.id)} />
               </>
             }

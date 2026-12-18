@@ -11,6 +11,7 @@ import { LibraryButton } from '../atoms/library-button';
 import { ProviderChip } from '../atoms/provider-chip';
 import { PageHeader } from '../layout/page-header-block';
 import { PlayButton } from '../tracks/play-button';
+import { ShufflePlayButton } from '../tracks/shuffle-play-button';
 import { TrackTable } from '../tracks/track-table';
 import { Badge } from '../ui/badge';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '../ui/dropdown-menu';
@@ -93,6 +94,7 @@ export function AlbumPage({ album, tracks, artists }: Props) {
         actions={
           <>
             <PlayButton tracks={tracks} label={t('AlbumPage.playAlbum')} />
+            <ShufflePlayButton tracks={tracks} />
             <LibraryButton value={ratingOf(album.id)?.value} ready={ratingsReady} onLike={() => toggleLike(album.id)} onUndislike={() => toggleDislike(album.id)} />
           </>
         }

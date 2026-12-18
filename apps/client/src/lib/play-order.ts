@@ -51,3 +51,8 @@ export function startedFrom(list: readonly string[], tracks: readonly Track[]): 
   }
   return false;
 }
+
+/** playable is what can be heard of the tracks, in the order they were given. */
+export function playable(tracks: readonly Track[]): Track[] {
+  return tracks.filter((track) => track.availability !== 'none');
+}

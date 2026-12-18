@@ -1,5 +1,5 @@
 import type { PlayerState, Track } from '@/shared';
-import { queueOf, startedFrom } from './play-order';
+import { playable, queueOf, startedFrom } from './play-order';
 import { describe, expect, it } from 'bun:test';
 
 const library = (...ids: string[]) => new Map(ids.map((id) => [id, { id, title: id } as Track]));
@@ -63,5 +63,16 @@ describe('startedFrom', () => {
 
   it('matches a track listed twice against the one the player keeps', () => {
     expect(startedFrom(['a', 'b'], tracks('a', 'b', 'a'))).toBe(true);
+  });
+});
+
+describe('playable', () => {
+  it('leaves out what cannot be played and keeps the order', () => {
+    expect(playable(tracks('a', 'x1', 'b', 'x2', 'c')).map((t) => t.id)).toEqual(['a', 'b', 'c']);
+  });
+
+  it('is empty when no track can be played', () => {
+    expect(playable(tracks('x1', 'x2'))).toEqual([]);
+    expect(playable([])).toEqual([]);
   });
 });
