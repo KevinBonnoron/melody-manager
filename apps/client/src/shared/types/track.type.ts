@@ -41,6 +41,8 @@ export interface Track extends PocketBaseRecord {
   source: string;
   availability: TrackAvailability;
   genres: Genre['id'][];
+  loudness?: number;
+  loudnessPeak?: number;
   created: string;
   updated: string;
 }

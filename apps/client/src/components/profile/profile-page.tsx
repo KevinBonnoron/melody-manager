@@ -13,9 +13,10 @@ import { useAuthUser } from '@/hooks/use-auth-user';
 import { config } from '@/lib/config';
 import { pb } from '@/lib/pocketbase';
 import { AppearanceSettings } from './appearance-settings';
+import { PlaybackSettings } from './playback-settings';
 import { SessionSecurity } from './session-security';
 
-type Section = 'account' | 'security' | 'appearance';
+type Section = 'account' | 'security' | 'appearance' | 'playback';
 
 export function ProfilePage() {
   const { t } = useTranslation();
@@ -137,6 +138,7 @@ export function ProfilePage() {
           { id: 'account', label: t('ProfilePage.sections.account') },
           { id: 'security', label: t('ProfilePage.sections.security') },
           { id: 'appearance', label: t('ProfilePage.sections.appearance') },
+          { id: 'playback', label: t('ProfilePage.sections.playback') },
         ]}
         active={section}
         onChange={setSection}
@@ -183,6 +185,7 @@ export function ProfilePage() {
       )}
 
       {section === 'appearance' && <AppearanceSettings />}
+      {section === 'playback' && <PlaybackSettings />}
     </div>
   );
 }

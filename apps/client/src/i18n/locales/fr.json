@@ -886,7 +886,8 @@
     "sections": {
       "account": "Compte",
       "security": "Sécurité",
-      "appearance": "Apparence"
+      "appearance": "Apparence",
+      "playback": "Lecture"
     }
   },
   "PasswordField": {
@@ -1131,6 +1132,18 @@
     },
     "languageSaveError": "Impossible d'enregistrer la langue sur votre compte. Elle n'est gardée que sur cet appareil.",
     "saveError": "Impossible d'enregistrer l'apparence sur votre compte. Elle n'est gardée que sur cet appareil."
+  },
+  "Playback": {
+    "normalize": "Normaliser le volume",
+    "normalizeAbout": "Lit chaque morceau au même volume perçu, pour qu'un master très fort ne surgisse plus après un morceau calme. S'applique dans le navigateur, sur les enceintes et dans le lecteur en terminal.",
+    "target": "Niveau cible",
+    "targets": {
+      "quiet": "Calme",
+      "normal": "Normal",
+      "loud": "Fort"
+    },
+    "targetAbout": "Le volume est mesuré par le serveur : en arrière-plan pour les morceaux stockés sur le disque, à la première écoute pour les autres. Un morceau pas encore mesuré est lu à son propre volume.",
+    "saveError": "Impossible d'enregistrer vos réglages de lecture."
   },
   "DevicesPage": {
     "title": "Appareils",
