@@ -38,7 +38,8 @@ func registerPlayer(se *core.ServeEvent, g *router.RouterGroup[*core.RequestEven
 
 	g.POST("/player/play", order(func(e *core.RequestEvent, owner string) (player.State, error) {
 		var body struct {
-			Tracks []string `json:"tracks"`
+			Tracks  []string `json:"tracks"`
+			Shuffle bool     `json:"shuffle"`
 		}
 		if err := e.BindBody(&body); err != nil || len(body.Tracks) == 0 {
 			return player.State{}, errBadBody
@@ -62,6 +63,9 @@ func registerPlayer(se *core.ServeEvent, g *router.RouterGroup[*core.RequestEven
 		}
 		if len(wanted) == 0 {
 			return service.State(owner)
+		}
+		if body.Shuffle {
+			return service.StartShuffled(e.Request.Context(), owner, wanted)
 		}
 		return service.Start(e.Request.Context(), owner, wanted)
 	}))
