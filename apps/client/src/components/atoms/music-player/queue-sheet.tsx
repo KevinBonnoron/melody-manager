@@ -1,10 +1,16 @@
-import { ListMusic, Loader2, Music2, Pause, Trash2 } from 'lucide-react';
+import { type Announcements, closestCenter, DndContext, type DragEndEvent, KeyboardSensor, type Modifier, PointerSensor, useSensor, useSensors } from '@dnd-kit/core';
+import { SortableContext, sortableKeyboardCoordinates, verticalListSortingStrategy } from '@dnd-kit/sortable';
+import { ListMusic, ListPlus, Music2, Trash2 } from 'lucide-react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { CreatePlaylistDialog } from '@/components/playlists/create-playlist-dialog';
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { useMusicPlayer } from '@/contexts/music-player-context';
 import { artistNames, useAlbumsById, useArtistsById } from '@/hooks/use-library-index';
 import { getAlbumCoverUrl } from '@/lib/cover-url';
+import { moveOf } from '@/lib/queue-order';
+import { QueueRow } from './queue-row';
 
 interface QueueSheetProps {
   open: boolean;
@@ -12,15 +18,36 @@ interface QueueSheetProps {
   elevated?: boolean;
 }
 
+const vertical: Modifier = ({ transform }) => ({ ...transform, x: 0 });
+
 export function QueueSheet({ open, onOpenChange, elevated }: QueueSheetProps) {
   const { t } = useTranslation();
-  const { queue, currentTrack, isLoading, isPlaying, removeFromQueue, clearQueue, skipTo } = useMusicPlayer();
+  const { queue, currentTrack, isLoading, isPlaying, removeFromQueue, clearQueue, skipTo, moveInQueue } = useMusicPlayer();
   const albumsById = useAlbumsById();
   const artistsById = useArtistsById();
-  const formatDuration = (seconds: number) => {
-    const mins = Math.floor(seconds / 60);
-    const secs = Math.floor(seconds % 60);
-    return `${mins}:${secs.toString().padStart(2, '0')}`;
+  const [saveOpen, setSaveOpen] = useState(false);
+  const [list, setList] = useState<HTMLDivElement | null>(null);
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }));
+  const ids = queue.map((track) => track.id);
+  const currentIndex = ids.indexOf(currentTrack?.id ?? '');
+  const titleOf = (id: string | number) => queue.find((track) => track.id === id)?.title ?? '';
+  const positionOf = (id: string | number) => ids.indexOf(String(id)) + 1;
+
+  const announcements: Announcements = {
+    onDragStart: ({ active }) => t('QueueSheet.dragStart', { title: titleOf(active.id), position: positionOf(active.id), count: ids.length }),
+    onDragOver: ({ active, over }) => (over ? t('QueueSheet.dragOver', { title: titleOf(active.id), position: positionOf(over.id), count: ids.length }) : undefined),
+    onDragEnd: ({ active, over }) => (over ? t('QueueSheet.dragEnd', { title: titleOf(active.id), position: positionOf(over.id), count: ids.length }) : t('QueueSheet.dragCancel', { title: titleOf(active.id) })),
+    onDragCancel: ({ active }) => t('QueueSheet.dragCancel', { title: titleOf(active.id) }),
+  };
+
+  const onDragEnd = ({ active, over }: DragEndEvent) => {
+    if (!over) {
+      return;
+    }
+    const move = moveOf(ids, ids.indexOf(String(active.id)), ids.indexOf(String(over.id)));
+    if (move) {
+      moveInQueue(move.trackId, move.before);
+    }
   };
 
   return (
@@ -31,18 +58,24 @@ export function QueueSheet({ open, onOpenChange, elevated }: QueueSheetProps) {
             <ListMusic className="h-5 w-5" />
             {t('QueueSheet.title')}
           </SheetTitle>
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <SheetDescription>{t('QueueSheet.tracksCount', { count: queue.length })}</SheetDescription>
             {queue.length > 0 && (
-              <Button variant="ghost" size="sm" onClick={clearQueue} className="h-7 text-xs text-muted-foreground hover:text-destructive">
-                <Trash2 className="h-3.5 w-3.5 mr-1.5" />
-                {t('QueueSheet.clearAll')}
-              </Button>
+              <div className="flex items-center gap-1">
+                <Button variant="ghost" size="sm" onClick={() => setSaveOpen(true)} className="h-7 text-xs text-muted-foreground hover:text-foreground">
+                  <ListPlus className="h-3.5 w-3.5 mr-1.5" />
+                  {t('QueueSheet.saveAsPlaylist')}
+                </Button>
+                <Button variant="ghost" size="sm" onClick={clearQueue} className="h-7 text-xs text-muted-foreground hover:text-destructive">
+                  <Trash2 className="h-3.5 w-3.5 mr-1.5" />
+                  {t('QueueSheet.clearAll')}
+                </Button>
+              </div>
             )}
           </div>
         </SheetHeader>
 
-        <div className="flex-1 overflow-y-auto">
+        <div ref={setList} className="flex-1 overflow-y-auto">
           {queue.length === 0 ? (
             <div className="flex flex-col items-center justify-center h-full text-muted-foreground px-6">
               <Music2 className="h-16 w-16 mb-4 opacity-50" />
@@ -50,54 +83,35 @@ export function QueueSheet({ open, onOpenChange, elevated }: QueueSheetProps) {
               <p className="text-sm text-center mt-2">{t('QueueSheet.emptyDescription')}</p>
             </div>
           ) : (
-            <div className="py-1 px-1">
-              {queue.map((track, index) => {
-                const isCurrentTrack = currentTrack?.id === track.id;
-                const currentIndex = queue.findIndex((t) => t.id === currentTrack?.id);
-                const isListened = currentIndex > -1 && index < currentIndex;
-                const album = albumsById.get(track.album);
-                const albumCoverUrl = album ? getAlbumCoverUrl(album) : undefined;
-                const artistName = artistNames(track.artists, artistsById) || 'Unknown Artist';
-                return (
-                  // biome-ignore lint/a11y/useKeyWithClickEvents: contains nested interactive elements (remove button), cannot use <button>
-                  // biome-ignore lint/a11y/noStaticElementInteractions: same reason
-                  <div key={`${track.id}`} className={`group flex w-full items-center gap-3 px-3 py-2.5 rounded-lg cursor-pointer transition-colors text-left ${isCurrentTrack ? 'bg-primary/10' : 'hover:bg-muted/50'} ${isListened ? 'opacity-40' : ''}`} onClick={() => skipTo(track)}>
-                    <span className="w-5 text-xs text-muted-foreground text-right tabular-nums flex-shrink-0 flex items-center justify-end">
-                      {isCurrentTrack && isLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" /> : isCurrentTrack && isPlaying ? <Pause className="h-3.5 w-3.5 text-primary" fill="currentColor" /> : index + 1}
-                    </span>
-
-                    <div className="relative flex-shrink-0">
-                      {albumCoverUrl ? (
-                        <img src={albumCoverUrl} alt={album?.name || 'Album'} className="h-10 w-10 rounded-md object-cover" />
-                      ) : (
-                        <div className="h-10 w-10 rounded-md bg-muted flex items-center justify-center">
-                          <Music2 className="h-5 w-5 text-muted-foreground" />
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="flex-1 min-w-0">
-                      <p className={`text-sm font-medium truncate ${isCurrentTrack ? 'text-primary' : 'text-foreground'}`}>{track.title}</p>
-                      <p className="text-xs text-muted-foreground truncate">{artistName}</p>
-                    </div>
-
-                    <span className="text-xs text-muted-foreground tabular-nums flex-shrink-0">{formatDuration(track.duration || 0)}</span>
-                    <button
-                      type="button"
-                      className="flex-shrink-0 p-1 rounded-full opacity-0 group-hover:opacity-100 transition-all text-muted-foreground/40 hover:text-muted-foreground"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        removeFromQueue(track.id);
-                      }}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
+            <DndContext sensors={sensors} collisionDetection={closestCenter} modifiers={[vertical]} onDragEnd={onDragEnd} accessibility={{ container: list ?? undefined, announcements, screenReaderInstructions: { draggable: t('QueueSheet.dragInstructions') } }}>
+              <SortableContext items={ids} strategy={verticalListSortingStrategy}>
+                <div className="py-1 px-1">
+                  {queue.map((track, index) => {
+                    const album = albumsById.get(track.album);
+                    return (
+                      <QueueRow
+                        key={track.id}
+                        track={track}
+                        position={index + 1}
+                        album={album}
+                        coverUrl={album ? getAlbumCoverUrl(album) : undefined}
+                        artistName={artistNames(track.artists, artistsById) || 'Unknown Artist'}
+                        current={index === currentIndex}
+                        listened={currentIndex > -1 && index < currentIndex}
+                        loading={isLoading}
+                        playing={isPlaying}
+                        onSkip={skipTo}
+                        onRemove={removeFromQueue}
+                      />
+                    );
+                  })}
+                </div>
+              </SortableContext>
+            </DndContext>
           )}
         </div>
+
+        <CreatePlaylistDialog open={saveOpen} onOpenChange={setSaveOpen} trackIds={ids} title={t('QueueSheet.saveTitle')} description={t('QueueSheet.saveDescription', { count: ids.length })} />
       </SheetContent>
     </Sheet>
   );

@@ -13,9 +13,11 @@ interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   trackIds?: string[];
+  title?: string;
+  description?: string;
 }
 
-export function CreatePlaylistDialog({ open, onOpenChange, trackIds }: Props) {
+export function CreatePlaylistDialog({ open, onOpenChange, trackIds, title, description: summary }: Props) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [name, setName] = useState('');
@@ -49,8 +51,8 @@ export function CreatePlaylistDialog({ open, onOpenChange, trackIds }: Props) {
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>{t('CreatePlaylist.title')}</DialogTitle>
-          <DialogDescription>{t('CreatePlaylist.description')}</DialogDescription>
+          <DialogTitle>{title ?? t('CreatePlaylist.title')}</DialogTitle>
+          <DialogDescription>{summary ?? t('CreatePlaylist.description')}</DialogDescription>
         </DialogHeader>
         <form
           className="mt-2 space-y-4"

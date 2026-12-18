@@ -1,6 +1,7 @@
 import { universalClient, withMethods } from 'universal-client';
 import { withHttpDelegate } from '@/lib/client';
 import { config } from '@/lib/config';
+import type { QueuePlacement } from '@/lib/queue-order';
 import type { PlayerState, RepeatMode, Track } from '@/shared';
 
 export const playerClient = universalClient(
@@ -19,7 +20,8 @@ export const playerClient = universalClient(
       ended: (trackId: Track['id'], cycle: number) => http.post<PlayerState>('/player/ended', { trackId, cycle }),
       seek: (position: number) => http.post<PlayerState>('/player/seek', { position }),
       position: (trackId: Track['id'], position: number, cycle: number) => http.post<{ success: boolean }>('/player/position', { trackId, position, cycle }),
-      add: (trackId: Track['id']) => http.post<PlayerState>('/player/add', { trackId }),
+      add: (trackIds: Track['id'][], at: QueuePlacement) => http.post<PlayerState>('/player/add', { tracks: trackIds, at }),
+      move: (trackId: Track['id'], before: Track['id'] | null) => http.post<PlayerState>('/player/move', { trackId, before: before ?? '' }),
       remove: (trackId: Track['id']) => http.post<PlayerState>('/player/remove', { trackId }),
       clear: () => http.post<PlayerState>('/player/clear', {}),
 
