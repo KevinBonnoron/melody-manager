@@ -250,7 +250,7 @@ func TestTranscodeCacheUsesTheCapturedFileVersion(t *testing.T) {
 	callers.Add(1)
 	go func() {
 		defer callers.Done()
-		path, _, err := transcodeFile(context.Background(), audio, "source", input, "mp3")
+		path, _, err := transcodeFile(context.Background(), audio, "source", input, "mp3", nil)
 		first <- transcodeResult{path: path, err: err}
 	}()
 	select {
@@ -279,7 +279,7 @@ func TestTranscodeCacheUsesTheCapturedFileVersion(t *testing.T) {
 	callers.Add(1)
 	go func() {
 		defer callers.Done()
-		path, _, err := transcodeFile(context.Background(), audio, "source", input, "mp3")
+		path, _, err := transcodeFile(context.Background(), audio, "source", input, "mp3", nil)
 		second <- transcodeResult{path: path, err: err}
 	}()
 
@@ -321,7 +321,7 @@ func TestTranscodeCacheUsesTheCapturedFileVersion(t *testing.T) {
 		t.Fatalf("original transcode contains %q, %v at %q, want the replacement's %q", data, err, original.path, newer.path)
 	}
 
-	unchanged, _, err := transcodeFile(context.Background(), audio, "source", input, "mp3")
+	unchanged, _, err := transcodeFile(context.Background(), audio, "source", input, "mp3", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -506,7 +506,7 @@ func TestTranscodeDoesNotCacheTheOutputOfAFileReplacedBeforeTheDecoderOpensIt(t 
 		return os.WriteFile(out, data, 0o644)
 	}
 
-	path, _, err := transcodeFile(context.Background(), audio, "source", input, "mp3")
+	path, _, err := transcodeFile(context.Background(), audio, "source", input, "mp3", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
