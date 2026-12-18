@@ -14,17 +14,15 @@ This page takes you from nothing to listening.
 
 ## Run it
 
-The installer asks four questions and writes the two files the answers belong
-in, and starts nothing by itself:
+Open a terminal in your install folder, run this command and choose `server`:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/KevinBonnoron/melody-manager/main/install.sh &&
-  bash install.sh
+curl -fsSL https://raw.githubusercontent.com/KevinBonnoron/melody-manager/main/install.sh | bash
 ```
 
-Where your music is, whether you want to play to speakers on your network, which
-port, and the address those speakers reach the server at. It takes the same
-answers as flags (`./install.sh --help`) for anyone scripting it.
+It asks about your music folder, speaker discovery, port and server address.
+It writes `docker-compose.yml` and `config/config.json` but doesn't start the
+server. To skip the prompts, see [scripted installs](#scripted-installs).
 
 The rest of this page is what it writes, for anyone who would rather do it by
 hand. Make a folder for the install and put this in `docker-compose.yml`:
@@ -65,6 +63,20 @@ Open <http://localhost:8090>.
 | `/app/cache` | Audio fetched from remote sources, kept so it is fetched once. Safe to delete. |
 | `/config` | `config.json`, the operator settings. Readable and editable with the server down. |
 | `/music` | Your own files. Read-only is enough. |
+
+### Scripted installs
+
+In a Bash script or CI job, enable `pipefail` in the shell running `curl`.
+Otherwise, a failed download can leave Bash with empty input and a successful
+exit code. This example sets up a local server without speaker discovery:
+
+```bash
+set -euo pipefail
+curl -fsSL https://raw.githubusercontent.com/KevinBonnoron/melody-manager/main/install.sh |
+  bash -s -- --server --music "$HOME/Music" --discovery no --public-url http://localhost:8090
+```
+
+Use `bash -s -- --help` after the pipe to list all options.
 
 ## Create your account
 

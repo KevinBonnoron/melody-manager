@@ -48,19 +48,17 @@ NoCopyrightSounds.</sub>
 
 ## Install
 
-You need Docker for the server. The installer first asks which component to
-install. For the server, it asks four questions and writes the two files the
-answers belong in. It starts nothing by itself, so read it first if you like:
+Run the [installer](install.sh) in your terminal and choose `server`, `cli` or
+`desktop`. Only the server needs Docker.
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/KevinBonnoron/melody-manager/main/install.sh &&
-  bash install.sh
+curl -fsSL https://raw.githubusercontent.com/KevinBonnoron/melody-manager/main/install.sh | bash
 ```
 
-It asks where your music is, whether you want to play to speakers on your
-network, which port to use, and the address those speakers will reach the server
-at. That last one is the only setting people get wrong, and it is the reason a
-speaker can be found and still play nothing.
+For `server`, run the command in the folder where you want `docker-compose.yml`
+and `config/config.json`. The installer asks about your music folder, speaker
+discovery, port and server address. Use an address your speakers can reach,
+not `localhost`. The installer writes the files but doesn't start the server.
 
 Or write it yourself. Put this in `docker-compose.yml` and mount the directory
 your music is in:
@@ -97,20 +95,21 @@ and sign-ups are closed after it unless you open them again from the settings.
 Melody Manager runs on `linux/amd64` and `linux/arm64`, so a Raspberry Pi 4 or
 newer will do.
 
-The same installer can install a released client instead of the server: the
-terminal player on Linux and macOS (`amd64` and `arm64`), or the desktop client
-on Linux (`amd64` and `arm64`). Each release also includes Windows terminal
-binaries (`amd64` and `arm64`), a Windows desktop archive (`amd64`), and macOS
-desktop archives (`amd64` and `arm64`):
+### Install a client
 
-```bash
-bash install.sh --cli       # installs ~/.local/bin/melody
-bash install.sh --desktop   # installs the app and its application-menu entry
-```
+- `cli` installs `~/.local/bin/melody` on Linux and macOS (`amd64` and `arm64`).
+  It needs `mpv` or `ffplay`.
+- `desktop` installs the app and its application-menu entry on Linux (`amd64`
+  and `arm64`). It needs GTK 4 and WebKitGTK 6.0.
 
-Both default to the latest GitHub release. Use `--release vX.Y.Z` to choose a
-release and `--prefix PATH` to change `~/.local`. The terminal needs `mpv` or
-`ffplay`; the Linux desktop requires system GTK 4 and WebKitGTK 6.0 runtime libraries.
+Both use the latest GitHub release. To skip the menu, replace `| bash` in the
+install command with `| bash -s -- --cli` or `| bash -s -- --desktop`.
+Add `--release vX.Y.Z` to choose a release or `--prefix PATH` to change
+`~/.local`. For automation, see [scripted installs](apps/website/guide/getting-started.md#scripted-installs).
+
+Each release also includes Windows terminal binaries (`amd64` and `arm64`),
+a Windows desktop archive (`amd64`), and macOS desktop archives (`amd64` and
+`arm64`).
 
 On Windows, install the terminal player from PowerShell. Use
 `melody-cli-windows-arm64.exe` instead on an ARM64 machine:
