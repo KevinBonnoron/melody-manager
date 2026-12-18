@@ -13,6 +13,7 @@ import { artistNames } from '@/hooks/use-library-index';
 import { useLoudnessNormalization } from '@/hooks/use-loudness-normalization';
 import { usePlayerQueue, usePlayerRead, usePlayerState } from '@/hooks/use-player-state';
 import { usePlayheadTime } from '@/hooks/use-playhead';
+import { useUpNext } from '@/hooks/use-up-next';
 import i18n from '@/i18n';
 import { reached, runOf } from '@/lib/clock';
 import { config } from '@/lib/config';
@@ -26,6 +27,7 @@ import { moved, type QueuePlacement } from '@/lib/queue-order';
 import { serverNow, whenMeasured } from '@/lib/server-clock';
 import { startsIn } from '@/lib/start-at';
 import { getStreamToken } from '@/lib/stream-token';
+import { upcomingTrack } from '@/lib/up-next';
 import { rememberVolume, storedVolume } from '@/lib/volume';
 import type { Album, Artist, Device, PlayerState, RepeatMode, Track, TrackPlay } from '@/shared';
 import { nativeAudioService } from '../services';
@@ -193,6 +195,9 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
   const waitingRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stuckRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadHereRef = useRef<(trackId: string, at: number, startAt: number, cycle: number, current: () => boolean, tries?: number) => Promise<void>>(async () => undefined);
+  // Moves the element's listeners onto the one taking over when the next track
+  // was loaded beside it.
+  const rewireRef = useRef<(next: HTMLAudioElement) => void>(() => undefined);
   // Starting and stopping on an agreed moment both wait, first for the clock to
   // be measured and then for the moment itself. An order that arrives meanwhile
   // replaces the one waiting, which must then do nothing rather than let the
@@ -538,10 +543,51 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const reportEnd = useCallback(() => {
+    const ended = loadedRef.current;
+    if (!ended) {
+      return;
+    }
+
+    playerClient
+      .ended(ended, cycleRef.current)
+      .then(apply)
+      .catch((error) => console.error('the end of a track was not reported', error));
+  }, []);
+
+  const upNext = useUpNext({
+    media,
+    onCue: reportEnd,
+    upcoming: playsHere ? upcomingTrack(state) : null,
+    current: state.track,
+    format: audioFormat,
+    alone: playsHere && state.devices.length === 1,
+    volume: localVolume,
+    trackDuration: currentTrack?.duration ?? 0,
+  });
+
+  const handOver = useCallback(
+    (next: HTMLAudioElement) => {
+      const previous = audioRef.current;
+      rewireRef.current(next);
+      audioRef.current = next;
+      setAudioElement(next);
+      if (previous && previous !== next) {
+        upNext.release(previous);
+      }
+      if (next.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+        setIsLoading(false);
+        setHolding(loadedRef.current);
+      }
+      return next;
+    },
+    [upNext],
+  );
+
   const loadHere = useCallback(
     async (trackId: string, at: number, startAt: number, cycle: number, current: () => boolean, tries = 0) => {
-      const audio = audioRef.current;
-      if (!audio) {
+      const held = audioRef.current;
+      if (!held) {
         return;
       }
 
@@ -588,7 +634,11 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
       pendingLoadRef.current = 0;
       cycleRef.current = cycle;
       setHolding(null);
-      audio.src = `${config.server.url}/tracks/${trackId}/stream?${params.toString()}`;
+      const prepared = upNext.take(trackId, at);
+      const audio = prepared ? handOver(prepared) : held;
+      if (!prepared) {
+        audio.src = `${config.server.url}/tracks/${trackId}/stream?${params.toString()}`;
+      }
       holdLevel(trackId);
 
       // An element can sit on a source forever without ever saying anything is
@@ -637,7 +687,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 
       startHere(audio, at, startAt, () => current() && request === loadRequestRef.current);
     },
-    [audioFormat, startHere, holdLevel],
+    [audioFormat, startHere, upNext, handOver, holdLevel],
   );
 
   useEffect(() => {
@@ -738,7 +788,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: the audio element must only be created once
   useEffect(() => {
-    const audio = new Audio();
+    let audio = new Audio();
     // Web Audio hears a stream from another origin only when it was fetched with CORS.
     audio.crossOrigin = 'anonymous';
     audio.volume = localVolume;
@@ -783,17 +833,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
       }
     };
 
-    const onEnded = () => {
-      const ended = loadedRef.current;
-      if (!ended) {
-        return;
-      }
-
-      playerClient
-        .ended(ended, cycleRef.current)
-        .then(apply)
-        .catch((error) => console.error('the end of a track was not reported', error));
-    };
+    const onEnded = () => reportEnd();
 
     // The element speaks for the playhead only once it is loaded and sitting
     // where it was told to. Before that it reads zero, and a bar following it
@@ -838,24 +878,34 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
       lastTimeRef.current = audio.currentTime;
     };
 
-    audio.addEventListener('timeupdate', onTimeUpdate);
-    audio.addEventListener('ended', onEnded);
-    audio.addEventListener('canplay', stopLoading);
-    audio.addEventListener('playing', stopLoading);
-    audio.addEventListener('waiting', startLoading);
-    audio.addEventListener('error', onError);
-    audio.addEventListener('stalled', startLoading);
-    audio.addEventListener('seeking', onSeeking);
+    const listeners: [string, () => void][] = [
+      ['timeupdate', onTimeUpdate],
+      ['ended', onEnded],
+      ['canplay', stopLoading],
+      ['playing', stopLoading],
+      ['waiting', startLoading],
+      ['error', onError],
+      ['stalled', startLoading],
+      ['seeking', onSeeking],
+    ];
+    const listen = (element: HTMLAudioElement, on: boolean) => {
+      for (const [type, listener] of listeners) {
+        if (on) {
+          element.addEventListener(type, listener);
+        } else {
+          element.removeEventListener(type, listener);
+        }
+      }
+    };
+    listen(audio, true);
+    rewireRef.current = (next) => {
+      listen(audio, false);
+      audio = next;
+      listen(audio, true);
+    };
 
     return () => {
-      audio.removeEventListener('timeupdate', onTimeUpdate);
-      audio.removeEventListener('ended', onEnded);
-      audio.removeEventListener('canplay', stopLoading);
-      audio.removeEventListener('playing', stopLoading);
-      audio.removeEventListener('waiting', startLoading);
-      audio.removeEventListener('error', onError);
-      audio.removeEventListener('stalled', startLoading);
-      audio.removeEventListener('seeking', onSeeking);
+      listen(audio, false);
       if (waitingRef.current) {
         clearTimeout(waitingRef.current);
         waitingRef.current = null;
