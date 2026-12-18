@@ -605,7 +605,26 @@
     "tracksCount_other": "{{count}} titres",
     "clearAll": "Tout effacer",
     "emptyTitle": "Aucun titre dans la queue",
-    "emptyDescription": "Lancez un album ou un titre pour commencer"
+    "emptyDescription": "Lancez un album ou un titre pour commencer",
+    "saveAsPlaylist": "Enregistrer en playlist",
+    "saveTitle": "Enregistrer la queue en playlist",
+    "saveDescription_one": "Une nouvelle playlist avec le titre de la queue.",
+    "saveDescription_other": "Une nouvelle playlist avec les {{count}} titres de la queue, dans leur ordre de lecture.",
+    "reorder": "Déplacer {{title}}",
+    "remove": "Retirer {{title}} de la queue",
+    "dragInstructions": "Pour déplacer un titre, appuyez sur espace ou entrée, choisissez sa place avec les flèches haut et bas, puis appuyez de nouveau sur espace ou entrée pour le déposer, ou sur échap pour annuler.",
+    "dragStart": "{{title}} saisi, position {{position}} sur {{count}}.",
+    "dragOver": "{{title}} déplacé en position {{position}} sur {{count}}.",
+    "dragEnd": "{{title}} déposé en position {{position}} sur {{count}}.",
+    "dragCancel": "Déplacement annulé, {{title}} est revenu à sa place."
+  },
+  "QueueActions": {
+    "playNext": "Lire ensuite",
+    "addToQueue": "Ajouter à la queue",
+    "playingNext_one": "Sera lu ensuite",
+    "playingNext_other": "{{count}} titres seront lus ensuite",
+    "queued_one": "Ajouté à la queue",
+    "queued_other": "{{count}} titres ajoutés à la queue"
   },
   "ProviderCard": {
     "local": {

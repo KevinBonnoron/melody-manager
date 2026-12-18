@@ -600,3 +600,135 @@ func TestEndedPlaysWhatThePlayheadSitsOnRatherThanSkippingIt(t *testing.T) {
 		t.Fatalf("state = %+v", s)
 	}
 }
+
+func TestAddNextOfSeveralTracksKeepsTheOrderTheyWereGiven(t *testing.T) {
+	s := listed("a", "b", "c").AddNext("x", "y")
+	if !reflect.DeepEqual(playOrder(s), []string{"a", "x", "y", "b", "c"}) {
+		t.Fatalf("order = %v", playOrder(s))
+	}
+	if s.Current() != "a" {
+		t.Fatalf("current = %q", s.Current())
+	}
+}
+
+func TestAddNextOfSeveralTracksOnAnEmptyListKeepsTheirOrder(t *testing.T) {
+	s := State{}.AddNext("a", "b")
+	if !reflect.DeepEqual(playOrder(s), []string{"a", "b"}) || s.Track != "a" {
+		t.Fatalf("state = %+v", s)
+	}
+	if s.Playing {
+		t.Fatal("adding tracks started playing them")
+	}
+}
+
+func TestEnqueuePutsTracksAtTheEndInTheOrderGiven(t *testing.T) {
+	s := listed("a", "b").Enqueue("x", "y")
+	if !reflect.DeepEqual(playOrder(s), []string{"a", "b", "x", "y"}) {
+		t.Fatalf("order = %v", playOrder(s))
+	}
+	if s.Current() != "a" {
+		t.Fatalf("current = %q", s.Current())
+	}
+}
+
+func TestEnqueueOfATrackAlreadyThereMovesItToTheEnd(t *testing.T) {
+	s := listed("a", "b", "c").Enqueue("b")
+	if !reflect.DeepEqual(playOrder(s), []string{"a", "c", "b"}) || len(s.List) != 3 {
+		t.Fatalf("state = %+v", s)
+	}
+}
+
+func TestEnqueueOfTheTrackBeingPlayedLeavesItWhereItIs(t *testing.T) {
+	s := State{List: []string{"a", "b", "c"}, Index: 1}.Sound().Enqueue("b")
+	if !reflect.DeepEqual(playOrder(s), []string{"a", "b", "c"}) || s.Current() != "b" {
+		t.Fatalf("state = %+v", s)
+	}
+}
+
+func TestEnqueueOfATrackBehindThePlayheadKeepsThePlayheadOnItsTrack(t *testing.T) {
+	s := State{List: []string{"a", "b", "c"}, Index: 2}.Sound().Enqueue("a")
+	if !reflect.DeepEqual(playOrder(s), []string{"b", "c", "a"}) {
+		t.Fatalf("order = %v", playOrder(s))
+	}
+	if s.Current() != "c" || s.Index != 1 {
+		t.Fatalf("state = %+v", s)
+	}
+}
+
+func TestEnqueueOnAnEmptyListNamesTheFirstTrackWithoutPlayingIt(t *testing.T) {
+	s := State{}.Enqueue("a", "b")
+	if s.Track != "a" || s.Playing {
+		t.Fatalf("state = %+v", s)
+	}
+}
+
+func TestEnqueueUnderShuffleLandsAtTheEndOfThePlayOrder(t *testing.T) {
+	s := listed("a", "b", "c").SetShuffle(true, reverse).Enqueue("z")
+	order := playOrder(s)
+	if order[len(order)-1] != "z" || s.Current() != "a" {
+		t.Fatalf("order = %v, current = %q", order, s.Current())
+	}
+}
+
+func TestMovePutsATrackBeforeAnother(t *testing.T) {
+	s := listed("a", "b", "c", "d").Move("d", "b")
+	if !reflect.DeepEqual(playOrder(s), []string{"a", "d", "b", "c"}) {
+		t.Fatalf("order = %v", playOrder(s))
+	}
+}
+
+func TestMoveWithNothingAfterPutsTheTrackAtTheEnd(t *testing.T) {
+	s := listed("a", "b", "c", "d").Move("b", "")
+	if !reflect.DeepEqual(playOrder(s), []string{"a", "c", "d", "b"}) {
+		t.Fatalf("order = %v", playOrder(s))
+	}
+}
+
+func TestMoveKeepsThePlayheadOnTheTrackBeingPlayed(t *testing.T) {
+	s := State{List: []string{"a", "b", "c", "d"}, Index: 1}.Sound().Move("d", "a")
+	if !reflect.DeepEqual(playOrder(s), []string{"d", "a", "b", "c"}) {
+		t.Fatalf("order = %v", playOrder(s))
+	}
+	if s.Current() != "b" || s.Track != "b" || s.Index != 2 {
+		t.Fatalf("state = %+v", s)
+	}
+}
+
+func TestMovingTheTrackBeingPlayedTakesThePlayheadWithIt(t *testing.T) {
+	s := listed("a", "b", "c").Move("a", "")
+	if !reflect.DeepEqual(playOrder(s), []string{"b", "c", "a"}) {
+		t.Fatalf("order = %v", playOrder(s))
+	}
+	if s.Current() != "a" || s.Index != 2 {
+		t.Fatalf("state = %+v", s)
+	}
+}
+
+func TestMoveAgainstATrackThatIsNotThereChangesNothing(t *testing.T) {
+	for _, move := range [][2]string{{"z", "a"}, {"a", "z"}, {"", "a"}, {"b", "b"}} {
+		s := listed("a", "b", "c").Move(move[0], move[1])
+		if !reflect.DeepEqual(playOrder(s), []string{"a", "b", "c"}) {
+			t.Fatalf("move %v: order = %v", move, playOrder(s))
+		}
+	}
+}
+
+func TestAMoveSurvivesShufflingOnAndOff(t *testing.T) {
+	s := listed("a", "b", "c").Move("c", "a").SetShuffle(true, reverse).SetShuffle(false, reverse)
+	if !reflect.DeepEqual(playOrder(s), []string{"c", "a", "b"}) {
+		t.Fatalf("order = %v", playOrder(s))
+	}
+	if s.Current() != "a" {
+		t.Fatalf("current = %q", s.Current())
+	}
+}
+
+func TestMoveUnderShuffleRearrangesOnlyThePlayOrder(t *testing.T) {
+	s := listed("a", "b", "c", "d").SetShuffle(true, reverse).Move("b", "d")
+	if !reflect.DeepEqual(playOrder(s), []string{"a", "b", "d", "c"}) {
+		t.Fatalf("order = %v", playOrder(s))
+	}
+	if !reflect.DeepEqual(s.List, []string{"a", "b", "c", "d"}) {
+		t.Fatalf("list = %v", s.List)
+	}
+}

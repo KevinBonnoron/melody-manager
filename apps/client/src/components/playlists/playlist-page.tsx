@@ -62,7 +62,7 @@ export function PlaylistPage({ playlist, tracks }: Props) {
             {playlist.type !== 'smart' && <LibraryButton value={ratingOf(playlist.id)?.value} ready={ratingsReady} onLike={() => toggleLike(playlist.id)} onUndislike={() => toggleDislike(playlist.id)} />}
           </>
         }
-        menu={<PlaylistActionsMenu playlist={playlist} name={displayName} />}
+        menu={<PlaylistActionsMenu playlist={playlist} name={displayName} tracks={tracks} />}
       />
 
       {tracks.length === 0 ? (

@@ -15,6 +15,7 @@ import { useTrackRatings } from '@/hooks/use-ratings';
 import { afterMenuCloses, cn } from '@/lib/utils';
 import type { Track } from '@/shared';
 import { inspector } from '../../editor/inspector-store';
+import { QueueMenuItems } from '../../tracks/queue-menu-items';
 import { Button } from '../../ui/button';
 import { ShareTrackDialog } from './share-track-dialog';
 
@@ -85,6 +86,8 @@ export function TrackActionsCell({ track }: Props) {
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()} {...menuFocus.contentProps}>
+            <QueueMenuItems tracks={[track]} />
+            <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={() => toggleDislike(track.id)}>
               <HeartOff className={cn('h-4 w-4 mr-2', disliked && 'text-destructive')} />
               {disliked ? t('TrackActionsMenu.undislike') : t('TrackActionsMenu.dislike')}

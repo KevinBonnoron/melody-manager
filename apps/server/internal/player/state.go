@@ -239,10 +239,27 @@ func (s State) Extend(tracks []string, most int) State {
 	return s.Sound()
 }
 
-// AddNext puts a track straight after the one playing rather than at the end,
-// which is what asking for it next means. A track already in the list moves
-// there instead of appearing twice.
-func (s State) AddNext(trackID string) State {
+// AddNext puts tracks straight after the one playing rather than at the end,
+// in the order given, which is what asking for them next means. A track
+// already in the list moves there instead of appearing twice.
+func (s State) AddNext(trackIDs ...string) State {
+	s = s.Sound()
+	ids := only(trackIDs)
+	if len(ids) == 0 {
+		return s
+	}
+	// With nothing to come after, the first of them would become the one
+	// playing and the rest would land in front of each other.
+	if s.here() < 0 {
+		return s.Enqueue(ids...)
+	}
+	for i := len(ids) - 1; i >= 0; i-- {
+		s = s.addNext(ids[i])
+	}
+	return s
+}
+
+func (s State) addNext(trackID string) State {
 	s = s.Sound()
 	if trackID == "" {
 		return s
@@ -285,6 +302,108 @@ func (s State) AddNext(trackID string) State {
 	next = append(next, order[slot:]...)
 	s.Order = next
 	return s.playhead(playing).Sound()
+}
+
+// Enqueue puts tracks after everything already in the list, in the order
+// given. A track already there moves to the end rather than appearing twice;
+// the one the playhead sits on stays where it is.
+func (s State) Enqueue(trackIDs ...string) State {
+	s = s.Sound()
+	playing := s.here()
+	listed := make(map[string]int, len(s.List))
+	for i, id := range s.List {
+		listed[id] = i
+	}
+
+	moved := map[int]bool{}
+	var tail []int
+	for _, id := range only(trackIDs) {
+		at, ok := listed[id]
+		switch {
+		case !ok:
+			s.List = append(s.List, id)
+			at = len(s.List) - 1
+		case at == playing:
+			continue
+		}
+		moved[at] = true
+		tail = append(tail, at)
+	}
+	if len(tail) == 0 {
+		return s
+	}
+
+	order := make([]int, 0, len(s.List))
+	for _, at := range s.Order {
+		if !moved[at] {
+			order = append(order, at)
+		}
+	}
+	s.Order = append(order, tail...)
+	return s.playhead(playing).Sound()
+}
+
+// Move puts a track just before another one, or at the end of the list when
+// before is empty, which is what dragging it in the queue means. Tracks are
+// named rather than counted, so that a move made against a list another
+// device has changed since lands next to the same neighbour or not at all.
+// The playhead stays on the track it was on, wherever that ends up.
+func (s State) Move(trackID, before string) State {
+	s = s.Sound()
+	if trackID == "" || trackID == before {
+		return s
+	}
+	from, to := -1, -1
+	for i, id := range s.List {
+		switch id {
+		case trackID:
+			from = i
+		case before:
+			to = i
+		}
+	}
+	if from < 0 || (before != "" && to < 0) {
+		return s
+	}
+
+	playing := s.here()
+	order := make([]int, 0, len(s.Order))
+	for _, at := range s.Order {
+		if at != from {
+			order = append(order, at)
+		}
+	}
+	slot := len(order)
+	for i, at := range order {
+		if at == to {
+			slot = i
+			break
+		}
+	}
+
+	next := make([]int, 0, len(s.Order))
+	next = append(next, order[:slot]...)
+	next = append(next, from)
+	next = append(next, order[slot:]...)
+	s.Order = next
+	return s.playhead(playing).Sound().kept()
+}
+
+// kept writes the play order into the list while shuffle is off, so that a
+// list rearranged by hand is the one that comes back when shuffle is turned
+// on and off again, rather than the order it was first handed over in.
+func (s State) kept() State {
+	if s.Shuffle {
+		return s
+	}
+	list := make([]string, 0, len(s.Order))
+	order := make([]int, 0, len(s.Order))
+	for slot, at := range s.Order {
+		list = append(list, s.List[at])
+		order = append(order, slot)
+	}
+	s.List, s.Order = list, order
+	return s
 }
 
 // here is the place in the list the playhead sits on, which is what identifies
