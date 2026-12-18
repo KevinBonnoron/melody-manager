@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/KevinBonnoron/melody-manager/compare/v0.3.0...v0.4.0) (2026-12-18)
+
+
+### Features
+
+* install Melody Manager from the project website ([67b1319](https://github.com/KevinBonnoron/melody-manager/commit/67b13194f0681e35d7e1dda81fbe6ba3d65db8f6))
+
 ## [0.3.0](https://github.com/KevinBonnoron/melody-manager/compare/v0.2.0...v0.3.0) (2026-12-18)
 
 
