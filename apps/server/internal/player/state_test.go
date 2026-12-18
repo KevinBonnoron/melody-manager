@@ -377,6 +377,54 @@ func TestEndedOtherwiseMovesOn(t *testing.T) {
 	}
 }
 
+func TestUpcomingIsWhatFollowsTheTrackPlaying(t *testing.T) {
+	s := State{List: []string{"a", "b", "c"}, Index: 1, Playing: true}.Sound()
+	if got := s.Upcoming(); got != "c" {
+		t.Fatalf("upcoming = %q", got)
+	}
+}
+
+func TestUpcomingFollowsTheShuffledOrder(t *testing.T) {
+	s := State{List: []string{"a", "b", "c"}, Playing: true}.Sound().SetShuffle(true, reverse)
+	if got := s.Upcoming(); got != "c" {
+		t.Fatalf("upcoming = %q", got)
+	}
+}
+
+func TestUpcomingWrapsWhenTheListRepeats(t *testing.T) {
+	s := State{List: []string{"a", "b"}, Index: 1, Playing: true, Repeat: RepeatAll}.Sound()
+	if got := s.Upcoming(); got != "a" {
+		t.Fatalf("upcoming = %q", got)
+	}
+}
+
+func TestNothingIsUpcomingAtTheEndOfTheList(t *testing.T) {
+	s := State{List: []string{"a", "b"}, Index: 1, Playing: true}.Sound()
+	if got := s.Upcoming(); got != "" {
+		t.Fatalf("upcoming = %q", got)
+	}
+}
+
+func TestNothingIsUpcomingWhileATrackRepeats(t *testing.T) {
+	s := State{List: []string{"a", "b"}, Playing: true, Repeat: RepeatOne}.Sound()
+	if got := s.Upcoming(); got != "" {
+		t.Fatalf("upcoming = %q", got)
+	}
+}
+
+func TestNothingIsUpcomingWhilePaused(t *testing.T) {
+	if got := listed("a", "b").Upcoming(); got != "" {
+		t.Fatalf("upcoming = %q", got)
+	}
+}
+
+func TestUpcomingIsTheHeadOfAListReplacedUnderTheTrackPlaying(t *testing.T) {
+	s := State{Track: "x", List: []string{"a", "b"}, Playing: true}.Sound()
+	if got := s.Upcoming(); got != "a" {
+		t.Fatalf("upcoming = %q", got)
+	}
+}
+
 func TestShuffleOnPutsTheTrackBeingPlayedAtTheHead(t *testing.T) {
 	s := listed("a", "b", "c").SetShuffle(true, reverse)
 	if s.Current() != "a" || s.Index != 0 {
