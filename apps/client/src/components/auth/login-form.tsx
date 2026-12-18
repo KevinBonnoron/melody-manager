@@ -7,7 +7,7 @@ import { useRegistrationAllowed } from '@/hooks/use-registration-allowed';
 import { useAppForm } from '@/lib/forms';
 import { Button } from '../ui/button';
 
-export function LoginForm() {
+export function LoginForm({ cli = false }: { cli?: boolean }) {
   const registrationAllowed = useRegistrationAllowed();
   const { t } = useTranslation();
   const { signIn } = useAuth();
@@ -26,7 +26,7 @@ export function LoginForm() {
         }
 
         toast.success(t('LoginForm.success'));
-        window.location.replace('/');
+        window.location.replace(cli ? '/login?cli=1' : '/');
       } catch (error) {
         toast.error(t(isUnreachable(error) ? 'LoginForm.unreachable' : 'LoginForm.error'));
       }

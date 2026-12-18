@@ -158,37 +158,77 @@ That is enough to listen. Everything else can wait until you want it.
 
 ## Listening from a terminal
 
-The terminal player needs Go 1.25 or newer, [Task](https://taskfile.dev/), and
+The terminal player needs Go 1.26 or newer, [Task](https://taskfile.dev/), and
 either `mpv` or `ffplay` installed on the listening machine. From the repository:
 
 ```bash
+task cli -- auth login https://your-server
+task cli -- auth status
 task cli
 ```
 
-On first launch, enter your Melody Manager server URL, account email and password.
+With the installed binary, use `melody auth login [server]`, then `melody`.
+Login prompts for the server URL if omitted. In a terminal, choose how to sign
+in, or specify the method directly:
+
+- `melody auth login --method browser` opens the approval page on this computer.
+- `melody auth login --method code` prints the address instead, useful over SSH.
+- `melody auth login --method password` prompts for email and password in the
+  terminal. This is also the default when input is piped.
+
+For browser and code login, sign in on the web if needed, enter the one-time
+code shown by your terminal and approve access. The code expires after five
+minutes. Only approve a code from your own terminal. The terminal gets a
+separate session; signing it out does not sign out your browser.
+
 The session is saved under `$XDG_CONFIG_HOME/melody-manager/session.json` (or
 `~/.config/melody-manager/session.json`) with permissions restricted to your user.
-Use `task cli -- login https://your-server` to change accounts or servers and
-`task cli -- logout` to remove the saved session.
+The player verifies the session before opening. If you're not signed in, it
+exits with an error instead of prompting. `melody auth status` checks the session
+and shows the account and server. Use `melody auth logout` to revoke the session
+and remove the local copy, or `melody --help` for usage.
+
+Wide terminals preview the selected album beside the library. Narrow terminals
+show one pane at a time. Press Tab to switch between albums and tracks.
+Press `:` or Ctrl+P to find a command by typing part of its name. Search for `theme` and
+hover over a theme or use the arrow keys to preview it. Click or press Enter
+to save it for future launches, or Esc to keep the previous theme. The choice
+lives in `preferences.json` beside `session.json` and survives sign-out.
+Search for `melody` to preview the web app’s violet, fuchsia, rose, orange,
+amber, lime, emerald, cyan and sky accents. Set `MELODY_THEME` to `melody-`
+followed by the colour name (for example `melody-violet`), `terminal`
+(default), `catppuccin`, `tokyo-night` or `gruvbox` to override the saved
+theme at startup.
+
+Click an album to open it. Click a track to select it, then press Enter or
+double-click the track to play it. This also applies to search results.
+Scroll with the wheel over either list. Click the playback indicator to pause
+or resume, the progress bar to seek, or a shortcut label to use it.
+Click outside a panel to dismiss it.
 
 Browse albums and tracks with the arrow keys or `h`/`j`/`k`/`l`; Enter opens an album or
 plays a track; selecting the current track pauses or resumes it instead of
-restarting it. Use `/` to open a fresh search modal by album, artist or track
-without disturbing the current screen. Right plays the selected search result
-without closing the modal; Enter validates it and closes the search.
-Matching albums appear before tracks; arrow keys navigate while typing, Enter
-opens or plays the selection, and Esc restores the previous screen. On a selected
-track, `f` toggles like and `d` toggles dislike; use `F` and `D` while typing in
-the search modal so lowercase letters remain part of the query. The current
+restarting it. Use `/` or Ctrl+K to search by album, artist or track.
+Matching albums appear before tracks. On wider terminals the second pane shows
+the selected album, with the matching track highlighted. Tab switches between
+results and tracks, including on narrow terminals. Enter opens an album or plays
+a track. Right plays the selection without closing search. Esc restores the
+previous screen. On a selected
+track, `f` toggles like and `d` toggles dislike. In search, letters always
+go into the query. The current
 rating is shown next to the title. Album tracks follow disc and track numbers or chapter start times,
 as in the web player.
-The playback card shows the current album cover as coloured cells; set
-`MELODY_IMAGES=none` to disable it. Press `?` at any time to open the complete
+Covers use native terminal graphics when supported, otherwise coloured cells.
+Set `MELODY_IMAGES` to `kitty` to force the Kitty protocol, `blocks` to use
+text cells, or `none` to hide covers. `NO_COLOR` selects monochrome text.
+Press `?` while browsing to open the complete
 keyboard shortcuts panel, and Esc to close it. During playback, Space pauses or
 resumes, `,` and `.` seek five seconds backward or forward (hold to repeat),
-`n`/`p` skip once to the next/previous track when released, `s` stops, `r`
-cycles repeat off/all/one and `q` quits immediately, without Enter; `s` makes
-this terminal leave shared playback.
+and `n`/`p` skip to the next/previous track. On terminals that report key
+releases, hold `n`/`p` to fast-forward/rewind and release to commit the preview.
+Otherwise each press skips a track, including auto-repeat; hold `.` or `,`
+to seek instead. Press `s` to leave shared playback, `r` to cycle repeat
+off/all/one or `q` to quit immediately, without Enter.
 The terminal appears in the web player's device selector. Starting or resuming
 from the terminal selects only that terminal, as starting in a browser does;
 other devices can be added afterward from the web selector. Playback, the queue

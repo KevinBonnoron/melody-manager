@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 func TestLibraryAlbumOrderAndUnassignedTracks(t *testing.T) {
@@ -97,10 +97,10 @@ func TestSVGAlbumCoverRenders(t *testing.T) {
 
 func TestSearchAcceptsSpaces(t *testing.T) {
 	m := &playerModel{library: &Library{Tracks: []libraryTrack{{track: track{ID: "song", Title: "Thank You Summer"}}}}, searching: true}
-	for _, key := range []tea.KeyMsg{
-		{Type: tea.KeyRunes, Runes: []rune("Thank")},
-		{Type: tea.KeySpace},
-		{Type: tea.KeyRunes, Runes: []rune("You")},
+	for _, key := range []tea.KeyPressMsg{
+		{Text: "Thank"},
+		{Code: tea.KeySpace, Text: " "},
+		{Text: "You"},
 	} {
 		m.Update(key)
 	}
@@ -115,12 +115,12 @@ func TestSearchArrowsNavigateAndEnterOpensSelection(t *testing.T) {
 		{Album: album{ID: "b", Name: "Summer Two"}},
 	}}
 	m := &playerModel{library: lib, searching: true}
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Summer")})
-	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m.Update(tea.KeyPressMsg{Text: "Summer"})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	if !m.searching || m.selectedAlbum() == nil || m.selectedAlbum().Album.ID != "b" {
 		t.Fatalf("arrow did not navigate search results: index=%d searching=%v", m.albumIndex, m.searching)
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if m.searching || !m.detail || m.selectedAlbum().Album.ID != "b" {
 		t.Fatalf("enter did not open the selected album: %+v", m)
 	}

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -12,10 +13,18 @@ import (
 type Session struct {
 	Server string `json:"server"`
 	Token  string `json:"token"`
-	Name   string `json:"name,omitempty"`
 }
 
-func configPath() (string, error) {
+const (
+	sessionFile     = "session.json"
+	preferencesFile = "preferences.json"
+)
+
+type preferences struct {
+	Theme string `json:"theme"`
+}
+
+func configPath(name string) (string, error) {
 	dir := os.Getenv("XDG_CONFIG_HOME")
 	if dir == "" {
 		home, err := os.UserHomeDir()
@@ -25,11 +34,30 @@ func configPath() (string, error) {
 		dir = filepath.Join(home, ".config")
 	}
 
-	return filepath.Join(dir, "melody-manager", "session.json"), nil
+	return filepath.Join(dir, "melody-manager", name), nil
+}
+
+func loadPreferences() (preferences, error) {
+	path, err := configPath(preferencesFile)
+	if err != nil {
+		return preferences{}, err
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return preferences{}, nil
+	}
+	if err != nil {
+		return preferences{}, err
+	}
+	var prefs preferences
+	if err := json.Unmarshal(data, &prefs); err != nil {
+		return preferences{}, err
+	}
+	return prefs, nil
 }
 
 func loadSession() (*Session, error) {
-	path, err := configPath()
+	path, err := configPath(sessionFile)
 	if err != nil {
 		return nil, err
 	}
@@ -44,7 +72,7 @@ func loadSession() (*Session, error) {
 
 	var session Session
 	if err := json.Unmarshal(data, &session); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("invalid session file: %w", errNotLoggedIn)
 	}
 	if session.Token == "" || session.Server == "" {
 		return nil, errNotLoggedIn
@@ -53,10 +81,12 @@ func loadSession() (*Session, error) {
 	return &session, nil
 }
 
-// saveSession writes the file only the user can read: it holds a bearer token
-// that is as good as their password until it expires.
 func saveSession(session *Session) error {
-	path, err := configPath()
+	return saveConfig(sessionFile, session)
+}
+
+func saveConfig(name string, value any) error {
+	path, err := configPath(name)
 	if err != nil {
 		return err
 	}
@@ -64,12 +94,12 @@ func saveSession(session *Session) error {
 		return err
 	}
 
-	data, err := json.MarshalIndent(session, "", "  ")
+	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return err
 	}
 
-	file, err := os.CreateTemp(filepath.Dir(path), ".session-*")
+	file, err := os.CreateTemp(filepath.Dir(path), "."+name+"-*")
 	if err != nil {
 		return err
 	}
@@ -88,4 +118,4 @@ func saveSession(session *Session) error {
 	return os.Rename(file.Name(), path)
 }
 
-var errNotLoggedIn = errors.New("not signed in: run `melody login`")
+var errNotLoggedIn = errors.New("not signed in: run `melody auth login`")

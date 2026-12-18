@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 func TestSearchAcceptsLowercaseRatingLetters(t *testing.T) {
@@ -17,7 +17,7 @@ func TestSearchAcceptsLowercaseRatingLetters(t *testing.T) {
 		library: &Library{Tracks: []libraryTrack{{track: track{ID: "track", Title: "Song"}}}},
 	}
 	for _, key := range []string{"d", "f"} {
-		_, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)})
+		_, _ = m.Update(tea.KeyPressMsg{Text: key})
 	}
 	if m.query != "df" {
 		t.Fatalf("query = %q, want df", m.query)
@@ -69,22 +69,22 @@ func TestRatingShortcutsToggleSelectedTrack(t *testing.T) {
 
 	press := func(key string) {
 		t.Helper()
-		_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)})
+		_, cmd := m.Update(tea.KeyPressMsg{Text: key})
 		if cmd == nil {
 			t.Fatalf("rating key %q produced no request", key)
 		}
-		if _, again := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)}); again != nil {
+		if _, again := m.Update(tea.KeyPressMsg{Text: key}); again != nil {
 			t.Fatal("a second request started while the same track was pending")
 		}
 		m.Update(cmd())
 	}
 
 	press("f")
-	if m.ratings["track"].Value != "like" || !strings.Contains(m.View(), "♥") {
+	if m.ratings["track"].Value != "like" || !strings.Contains(m.View().Content, "♥") {
 		t.Fatalf("like is not stored and visible: %+v", m.ratings)
 	}
 	press("d")
-	if m.ratings["track"].Value != "dislike" || !strings.Contains(m.View(), "×") {
+	if m.ratings["track"].Value != "dislike" || !strings.Contains(m.View().Content, "×") {
 		t.Fatalf("dislike did not replace like: %+v", m.ratings)
 	}
 	press("d")
