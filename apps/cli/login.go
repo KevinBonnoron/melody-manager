@@ -2,7 +2,10 @@ package main
 
 import (
 	"bufio"
+	"cmp"
+	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,21 +17,97 @@ import (
 	"golang.org/x/term"
 )
 
-// login authenticates before replacing any existing session.
-func login(in *bufio.Reader, out io.Writer, args []string) error {
-	if len(args) > 1 {
-		return errors.New("usage: melody login [server URL]")
-	}
+const loginUsage = "melody auth login [--method browser|code|password] [server]"
 
-	var server string
-	var err error
-	if len(args) == 0 {
+const authUsage = `  ` + loginUsage + `
+  melody auth status          Check the session and show the account and server
+  melody auth logout          Revoke the session and sign out
+
+Login methods:
+  browser    Open the approval page in your browser
+  code       Show a code to approve on another device
+  password   Enter email and password in this terminal
+`
+
+func runAuth(ctx context.Context, args []string, input io.Reader, out io.Writer) error {
+	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
+		_, err := fmt.Fprint(out, "Usage:\n", authUsage)
+		return err
+	}
+	if args[0] == "login" {
+		return login(ctx, input, out, args[1:])
+	}
+	if args[0] != "logout" && args[0] != "status" {
+		return fmt.Errorf("unknown auth command %q; run melody auth --help", args[0])
+	}
+	if len(args) == 2 && (args[1] == "--help" || args[1] == "-h") {
+		_, err := fmt.Fprintln(out, "Usage: melody auth", args[0])
+		return err
+	}
+	if len(args) != 1 {
+		return fmt.Errorf("usage: melody auth %s", args[0])
+	}
+	if args[0] == "logout" {
+		return logout(out)
+	}
+	c, account, err := authenticatedClient(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(out, "Signed in as %s on %s\n", cleanText(account), cleanText(c.server))
+	return err
+}
+
+func authenticatedClient(ctx context.Context) (*client, string, error) {
+	session, err := loadSession()
+	if err != nil {
+		return nil, "", err
+	}
+	c := newClient(session)
+	if c.userID == "" {
+		return nil, "", errNotLoggedIn
+	}
+	var user struct {
+		ID    string `json:"id"`
+		Name  string `json:"name"`
+		Email string `json:"email"`
+	}
+	path := "/api/collections/users/records/" + url.PathEscape(c.userID) + "?fields=id,name,email"
+	if err := c.sendContext(ctx, http.MethodGet, path, nil, &user); err != nil {
+		var failure *apiError
+		if errors.As(err, &failure) && (failure.Status == http.StatusUnauthorized || failure.Status == http.StatusForbidden || failure.Status == http.StatusNotFound) {
+			return nil, "", errNotLoggedIn
+		}
+		return nil, "", fmt.Errorf("checking session: %w", err)
+	}
+	if user.ID != c.userID {
+		return nil, "", errNotLoggedIn
+	}
+	return c, cmp.Or(user.Email, user.Name, user.ID), nil
+}
+
+func login(ctx context.Context, input io.Reader, out io.Writer, args []string) error {
+	flags := flag.NewFlagSet("login", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	var method string
+	flags.StringVar(&method, "method", "", "browser, code or password")
+	if len(args) > 1 && !strings.HasPrefix(args[0], "-") {
+		args = append(args[1:], args[0])
+	}
+	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
+		_, err := fmt.Fprint(out, "Usage:\n", authUsage)
+		return err
+	} else if err != nil || flags.NArg() > 1 || (method != "" && method != "browser" && method != "code" && method != "password") {
+		return errors.New("usage: " + loginUsage)
+	}
+	in := bufio.NewReader(input)
+	server := strings.TrimSpace(flags.Arg(0))
+	if flags.NArg() == 0 {
+		var err error
 		server, err = promptLine(in, out, "Server URL: ")
 		if err != nil {
 			return err
 		}
-	} else {
-		server = strings.TrimSpace(args[0])
 	}
 
 	u, err := url.Parse(server)
@@ -41,51 +120,91 @@ func login(in *bufio.Reader, out io.Writer, args []string) error {
 			return errors.New("invalid server URL port")
 		}
 	}
-	server = strings.TrimRight(server, "/")
+	c := newClient(&Session{Server: server})
+	terminal, _ := input.(*os.File)
+	if terminal != nil && !term.IsTerminal(int(terminal.Fd())) {
+		terminal = nil
+	}
+	if method == "" {
+		if terminal == nil {
+			method = "password"
+		} else {
+			method, err = chooseLoginMethod(in, out)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	var token string
+	switch method {
+	case "browser", "code":
+		token, err = c.pair(ctx, out, method == "browser")
+	case "password":
+		token, err = c.passwordLogin(ctx, in, out, terminal)
+	}
+	if err != nil {
+		return fmt.Errorf("login failed: %w", err)
+	}
+	if token == "" {
+		return errors.New("login failed: server returned an empty token")
+	}
+	if err := saveSession(&Session{Server: c.server, Token: token}); err != nil {
+		return fmt.Errorf("saving session: %w", err)
+	}
+	_, err = fmt.Fprintln(out, "Signed in.")
+	return err
+}
 
+func chooseLoginMethod(in *bufio.Reader, out io.Writer) (string, error) {
+	fmt.Fprintln(out, "Sign in to Melody Manager\n\n  1  Open this computer's browser\n  2  Use a code on another device\n  3  Enter email and password here")
+	for {
+		choice, err := promptLine(in, out, "\nChoose a method [1]: ")
+		if err != nil {
+			return "", err
+		}
+		switch strings.ToLower(choice) {
+		case "", "1", "browser":
+			return "browser", nil
+		case "2", "code":
+			return "code", nil
+		case "3", "password":
+			return "password", nil
+		}
+		fmt.Fprintln(out, "Enter 1, 2 or 3.")
+	}
+}
+
+func (c *client) passwordLogin(ctx context.Context, in *bufio.Reader, out io.Writer, terminal *os.File) (string, error) {
 	email, err := promptLine(in, out, "Email: ")
 	if err != nil {
-		return err
+		return "", err
 	}
 	if _, err := fmt.Fprint(out, "Password: "); err != nil {
-		return err
+		return "", err
 	}
 	var password string
-	if term.IsTerminal(int(os.Stdin.Fd())) {
-		secret, readErr := term.ReadPassword(int(os.Stdin.Fd()))
+	if terminal != nil {
+		secret, readErr := term.ReadPassword(int(terminal.Fd()))
 		fmt.Fprintln(out)
 		if readErr != nil {
-			return readErr
+			return "", readErr
 		}
 		password = string(secret)
 	} else {
 		password, err = readLine(in)
 		if err != nil {
-			return err
+			return "", err
 		}
 	}
 
 	var response struct {
-		Token  string `json:"token"`
-		Record struct {
-			Name string `json:"name"`
-		} `json:"record"`
+		Token string `json:"token"`
 	}
-	c := newClient(&Session{Server: server})
-	if err := c.send(http.MethodPost, "/api/collections/users/auth-with-password", map[string]string{
+	err = c.sendContext(ctx, http.MethodPost, "/api/collections/users/auth-with-password", map[string]string{
 		"identity": email,
 		"password": password,
-	}, &response); err != nil {
-		return fmt.Errorf("login failed: %w", err)
-	}
-	if response.Token == "" {
-		return errors.New("login failed: server returned an empty token")
-	}
-	if err := saveSession(&Session{Server: server, Token: response.Token, Name: response.Record.Name}); err != nil {
-		return fmt.Errorf("saving session: %w", err)
-	}
-	fmt.Fprintln(out, "Signed in.")
-	return nil
+	}, &response)
+	return response.Token, err
 }
 
 func promptLine(in *bufio.Reader, out io.Writer, prompt string) (string, error) {
@@ -105,7 +224,7 @@ func readLine(in *bufio.Reader) (string, error) {
 }
 
 func logout(out io.Writer) error {
-	path, err := configPath()
+	path, err := configPath(sessionFile)
 	if err != nil {
 		return err
 	}

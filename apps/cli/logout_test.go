@@ -25,13 +25,13 @@ func TestLogoutRevokesTheSavedSessionBeforeRemovingIt(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := logout(&out); err != nil {
+	if err := run(t.Context(), []string{"auth", "logout"}, nil, &out); err != nil {
 		t.Fatal(err)
 	}
 	if !called {
 		t.Fatal("logout did not revoke the server session")
 	}
-	path, err := configPath()
+	path, err := configPath(sessionFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,10 +54,10 @@ func TestLogoutKeepsSessionWhenRevocationFails(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := logout(&out); err == nil {
+	if err := run(t.Context(), []string{"auth", "logout"}, nil, &out); err == nil {
 		t.Fatal("logout succeeded despite failed revocation")
 	}
-	path, err := configPath()
+	path, err := configPath(sessionFile)
 	if err != nil {
 		t.Fatal(err)
 	}
