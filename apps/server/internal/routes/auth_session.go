@@ -65,6 +65,19 @@ func signAuthSession(record *core.Record, token, sid string) (string, types.Date
 	return signed, at, err
 }
 
+func newAuthSession(app core.App, user *core.Record, e *core.RequestEvent) (*core.Record, error) {
+	collection, err := app.FindCollectionByNameOrId(userSessionsCollection)
+	if err != nil {
+		return nil, err
+	}
+	session := core.NewRecord(collection)
+	session.Id = security.RandomStringWithAlphabet(15, "abcdefghijklmnopqrstuvwxyz0123456789")
+	session.Set("user", user.Id)
+	session.Set("ipAddress", netaddr.Canonical(e.RealIP()))
+	session.Set("userAgent", e.Request.UserAgent())
+	return session, nil
+}
+
 // RegisterAuthSessions creates one registry entry per sign-in and keeps its id
 // when PocketBase refreshes the JWT. The transaction also covers MFA: a challenge
 // is not a signed-in session and its entry is rolled back with the response error.
@@ -88,15 +101,11 @@ func RegisterAuthSessions(app core.App) {
 					return apis.NewUnauthorizedError("the session is no longer active", err)
 				}
 			} else {
-				collection, err := txApp.FindCollectionByNameOrId(userSessionsCollection)
+				var err error
+				session, err = newAuthSession(txApp, e.Record, e.RequestEvent)
 				if err != nil {
 					return err
 				}
-				session = core.NewRecord(collection)
-				session.Id = security.RandomStringWithAlphabet(15, "abcdefghijklmnopqrstuvwxyz0123456789")
-				session.Set("user", e.Record.Id)
-				session.Set("ipAddress", netaddr.Canonical(e.RealIP()))
-				session.Set("userAgent", e.Request.UserAgent())
 			}
 
 			token, expires, err := signAuthSession(e.Record, e.Token, session.Id)

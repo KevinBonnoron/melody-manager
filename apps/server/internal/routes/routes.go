@@ -68,6 +68,7 @@ func isAppShellOrigin(origin string) bool {
 func Register(se *core.ServeEvent, deps *app.Deps) {
 	bindAuthSessionMiddleware(se)
 	se.Router.Bind(appShellCORS())
+	registerCLIPairing(se)
 
 	se.Router.GET("/api/tracks/{id}/stream", func(e *core.RequestEvent) error {
 		trackID := e.Request.PathValue("id")
