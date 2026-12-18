@@ -159,18 +159,35 @@ That is enough to listen. Everything else can wait until you want it.
 
 ## Listening from a terminal
 
-The terminal player needs Go 1.25 or newer, [Task](https://taskfile.dev/), and
+The terminal player needs Go 1.26 or newer, [Task](https://taskfile.dev/), and
 either `mpv` or `ffplay` installed on the listening machine. From the repository:
 
 ```bash
+task cli -- auth login https://your-server
+task cli -- auth status
 task cli
 ```
 
-On first launch, enter your Melody Manager server URL, account email and password.
+With the installed binary, use `melody auth login [server]`, then `melody`.
+Login prompts for the server URL if omitted. In a terminal, choose how to sign
+in, or specify the method directly:
+
+- `melody auth login --method browser` opens the approval page on this computer.
+- `melody auth login --method code` prints the address instead, useful over SSH.
+- `melody auth login --method password` prompts for email and password in the
+  terminal. This is also the default when input is piped.
+
+For browser and code login, sign in on the web if needed, enter the one-time
+code shown by your terminal and approve access. The code expires after five
+minutes. Only approve a code from your own terminal. The terminal gets a
+separate session; signing it out does not sign out your browser.
+
 The session is saved under `$XDG_CONFIG_HOME/melody-manager/session.json` (or
 `~/.config/melody-manager/session.json`) with permissions restricted to your user.
-Use `task cli -- login https://your-server` to change accounts or servers and
-`task cli -- logout` to remove the saved session.
+The player verifies the session before opening. If you're not signed in, it
+exits with an error instead of prompting. `melody auth status` checks the session
+and shows the account and server. Use `melody auth logout` to revoke the session
+and remove the local copy, or `melody --help` for usage.
 
 Browse albums and tracks with the arrow keys or `h`/`j`/`k`/`l`; Enter opens an album or
 plays a track; selecting the current track pauses or resumes it instead of

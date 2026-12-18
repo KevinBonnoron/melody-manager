@@ -55,7 +55,7 @@ tasks:
       - bun run dev
 
   cli:
-    desc: 'Run the terminal player (task cli -- login <server> or logout)'
+    desc: 'Run the terminal player (task cli -- auth login <server>, auth status or auth logout)'
     dir: apps/cli
     interactive: true
     cmds:

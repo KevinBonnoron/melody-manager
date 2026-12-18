@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -26,10 +25,9 @@ import (
 const usage = `Melody Manager terminal player
 
 Usage:
-  melody                 Browse and play your library
-  melody login [server]  Configure the server and sign in
-  melody logout          Remove the saved session
-  melody help            Show this help
+  melody                      Browse and play your library (requires sign-in)
+  melody --help               Show this help
+` + authUsage + `
 
 Browse albums with the arrow keys or h/j/k/l, and press Enter to open one.
 Use / to open a fresh search modal; Enter opens an album or plays a track.
@@ -52,36 +50,22 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, input io.Reader, out io.Writer) error {
-	in := bufio.NewReader(input)
-	if len(args) > 0 {
-		switch args[0] {
-		case "help", "--help", "-h":
-			fmt.Fprint(out, usage)
-			return nil
-		case "login":
-			return login(in, out, args[1:])
-		case "logout":
-			if len(args) != 1 {
-				return errors.New("usage: melody logout")
-			}
-			return logout(out)
-		default:
-			return fmt.Errorf("unknown command %q; run melody help", args[0])
-		}
-	}
-
-	session, err := loadSession()
-	if errors.Is(err, errNotLoggedIn) {
-		fmt.Fprintln(out, "Configure your server to start listening.")
-		if err := login(in, out, nil); err != nil {
+	if len(args) == 0 {
+		c, _, err := authenticatedClient(ctx)
+		if err != nil {
 			return err
 		}
-		session, err = loadSession()
+		return browse(ctx, c, input, out)
 	}
-	if err != nil {
+	switch args[0] {
+	case "--help", "-h":
+		_, err := fmt.Fprint(out, usage)
 		return err
+	case "auth":
+		return runAuth(ctx, args[1:], input, out)
+	default:
+		return fmt.Errorf("unknown command %q; run melody --help", args[0])
 	}
-	return browse(ctx, newClient(session), input, out)
 }
 
 type libraryTrack struct {
