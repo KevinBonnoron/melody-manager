@@ -4,6 +4,7 @@ import { LibraryButton } from '@/components/atoms/library-button';
 import { ProviderChip } from '@/components/atoms/provider-chip';
 import { PageHeader } from '@/components/layout/page-header-block';
 import { PlayButton } from '@/components/tracks/play-button';
+import { ShufflePlayButton } from '@/components/tracks/shuffle-play-button';
 import { TrackTable } from '@/components/tracks/track-table';
 import { usePlaylistRatings } from '@/hooks/use-ratings';
 import { getPlaylistCoverUrl } from '@/lib/cover-url';
@@ -59,6 +60,7 @@ export function PlaylistPage({ playlist, tracks }: Props) {
         actions={
           <>
             <PlayButton tracks={tracks} label={t('PlaylistPage.play')} />
+            <ShufflePlayButton tracks={tracks} />
             {playlist.type !== 'smart' && <LibraryButton value={ratingOf(playlist.id)?.value} ready={ratingsReady} onLike={() => toggleLike(playlist.id)} onUndislike={() => toggleDislike(playlist.id)} />}
           </>
         }

@@ -571,6 +571,7 @@
     "unmute": "Unmute",
     "shuffleOn": "Enable shuffle",
     "shuffleOff": "Disable shuffle",
+    "shufflePlay": "Shuffle play",
     "repeatOff": "Enable repeat",
     "repeatAll": "Repeat playlist",
     "repeatOne": "Repeat track",
