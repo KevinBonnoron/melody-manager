@@ -44,6 +44,12 @@ func (m *playerModel) playerView(width int, p uiPalette) string {
 	} else if m.waiting() {
 		state, color = "LOADING", p.yellow
 	}
+	if m.trackKey.scanning {
+		state, color = "FORWARD", p.accent
+		if m.trackKey.key == "p" {
+			state = "REWIND"
+		}
+	}
 	label := m.indicator()
 	if width >= 46 {
 		label = fitLine(label, 3) + "  " + state
@@ -63,6 +69,9 @@ func (m *playerModel) playerView(width int, p uiPalette) string {
 	if !m.ready && !m.sharedReady {
 		position = 0
 	}
+	if m.trackKey.scanning {
+		position = m.trackKey.target
+	}
 	duration := "--:--"
 	if t.Duration > 0 && !math.IsInf(t.Duration, 0) {
 		duration = formatPlaybackTime(t.Duration)
@@ -75,7 +84,11 @@ func (m *playerModel) playerView(width int, p uiPalette) string {
 		if p.accent == nil {
 			m.progress.FullColor, m.progress.EmptyColor = lipgloss.NoColor{}, lipgloss.NoColor{}
 		}
-		progress = m.progress.View()
+		if m.trackKey.scanning && t.Duration > 0 {
+			progress = m.progress.ViewAs(position / t.Duration)
+		} else {
+			progress = m.progress.View()
+		}
 	} else {
 		progress, time = time, ""
 	}

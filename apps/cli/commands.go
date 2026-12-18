@@ -315,6 +315,9 @@ func (m *playerModel) helpModal(width, height int, p uiPalette) string {
 	m.commands.helpOffset = max(0, min(m.commands.helpOffset, max(0, len(shortcuts)-rows)))
 	for i := m.commands.helpOffset; i < len(shortcuts) && i < m.commands.helpOffset+rows; i++ {
 		item := shortcuts[i]
+		if item.key == "n / p" && m.keyReleases {
+			item.description += "; hold to seek"
+		}
 		keyWidth := min(13, max(1, innerW/3))
 		key := fitLine(p.foreground(p.accent).Render(item.key), keyWidth)
 		lines = append(lines, fitLine(key+" "+p.foreground(p.text).Render(item.description), innerW))

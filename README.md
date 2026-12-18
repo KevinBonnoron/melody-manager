@@ -225,9 +225,11 @@ text cells, or `none` to hide covers. `NO_COLOR` selects monochrome text.
 Press `?` while browsing to open the complete
 keyboard shortcuts panel, and Esc to close it. During playback, Space pauses or
 resumes, `,` and `.` seek five seconds backward or forward (hold to repeat),
-`n`/`p` skip to the next/previous track, `s` stops, `r`
-cycles repeat off/all/one and `q` quits immediately, without Enter; `s` makes
-this terminal leave shared playback.
+and `n`/`p` skip to the next/previous track. On terminals that report key
+releases, hold `n`/`p` to fast-forward/rewind and release to commit the preview.
+Otherwise each press skips a track, including auto-repeat; hold `.` or `,`
+to seek instead. Press `s` to leave shared playback, `r` to cycle repeat
+off/all/one or `q` to quit immediately, without Enter.
 The terminal appears in the web player's device selector. Starting or resuming
 from the terminal selects only that terminal, as starting in a browser does;
 other devices can be added afterward from the web selector. Playback, the queue
