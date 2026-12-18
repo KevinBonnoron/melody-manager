@@ -35,8 +35,9 @@ On a selected track, f toggles like and d toggles dislike.
 Click a track to select it, double-click to play. Click the progress bar to seek.
 Press ? for the complete keyboard shortcut panel.
 During playback Space pauses or resumes, ,/. seek 5 seconds,
-n/p select next/previous, r cycles repeat,
-s leaves shared playback, and q quits without pressing Enter.
+n/p select next/previous, r cycles repeat, s leaves shared playback.
+Hold ,/. to seek, or hold n/p if your terminal reports key releases.
+Press q to quit without pressing Enter.
 Playback is shared with the web player; this terminal appears as a device.
 `
 
@@ -176,6 +177,9 @@ type playerModel struct {
 	desiredPaused            bool
 	position                 float64
 	seekTarget               float64
+	keyReleases              bool
+	trackKey                 trackKey
+	trackGeneration          uint64
 	seekGeneration           uint64
 	repeat                   repeatMode
 	generation               uint64
@@ -372,6 +376,7 @@ func (m *playerModel) applySharedState(state sharedState) {
 	m.desiredPaused = m.paused
 	if previousTrack != state.Track {
 		m.ready = false
+		m.trackKey = trackKey{}
 	}
 	m.position = max(m.sharedPosition(), 0)
 	if m.deviceID != "" && m.cancelTrack != nil && !containsString(state.Devices, m.deviceID) {
@@ -398,6 +403,7 @@ func containsString(values []string, wanted string) bool {
 }
 
 func (m *playerModel) stopLocal() {
+	m.trackKey = trackKey{}
 	m.generation++
 	if m.cancelTrack != nil {
 		m.cancelTrack()
@@ -883,8 +889,11 @@ func (m *playerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		m.progress, cmd = m.progress.Update(msg)
 		return m, cmd
+	case tea.KeyboardEnhancementsMsg:
+		m.keyReleases = msg.SupportsEventTypes() && msg.SupportsAllKeysAsEscapeCodes()
 	case tea.BlurMsg, tea.FocusMsg:
 		m.pendingClick = trackClick{}
+		m.trackKey = trackKey{}
 	case tea.WindowSizeMsg:
 		m.pendingClick = trackClick{}
 		m.width, m.height = msg.Width, msg.Height
@@ -932,6 +941,12 @@ func (m *playerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.handleSharedEvent(msg.event), m.waitShared(), m.syncArtwork(), m.startAnimation())
 	case sharedEvent:
 		return m, tea.Batch(m.handleSharedEvent(msg), m.syncArtwork(), m.startAnimation())
+	case trackKeyTick:
+		if m.trackKey.key == "" || msg.generation != m.trackGeneration {
+			return m, nil
+		}
+		m.scanTrack()
+		return m, m.trackTimer(scanStep)
 	case seekSettled:
 		if msg.generation == m.seekGeneration && m.shared.Track == msg.track {
 			return m, m.order("seek", map[string]float64{"position": m.seekTarget})
@@ -971,6 +986,7 @@ func (m *playerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !m.playing || msg.generation != m.generation {
 			return m, nil
 		}
+		m.trackKey = trackKey{}
 		if m.cancelTrack != nil {
 			m.cancelTrack()
 			m.cancelTrack = nil
@@ -999,6 +1015,7 @@ func (m *playerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseMotionMsg:
 		m.pointAtCommand(msg.X, msg.Y)
 	case tea.MouseClickMsg:
+		m.trackKey = trackKey{}
 		if msg.Button == tea.MouseLeft {
 			return m, m.click(msg.X, msg.Y, time.Now())
 		}
@@ -1011,10 +1028,16 @@ func (m *playerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case tea.MouseWheelDown:
 			return m, m.scroll(msg.X, msg.Y, 1)
 		}
+	case tea.KeyReleaseMsg:
+		if m.trackKey.key != "" && msg.String() == m.trackKey.key {
+			return m, m.releaseTrackKey()
+		}
+		return m, nil
 	case tea.KeyPressMsg:
 		m.pendingClick = trackClick{}
 		return m, m.keyPress(msg)
 	case tea.PasteMsg:
+		m.trackKey = trackKey{}
 		m.pendingClick = trackClick{}
 		if m.searching {
 			m.query += cleanText(msg.Content)

@@ -121,6 +121,9 @@ func (m *playerModel) headerView(width int, p uiPalette) []string {
 
 func (m *playerModel) View() tea.View {
 	v := tea.View{AltScreen: true, ReportFocus: true, MouseMode: tea.MouseModeCellMotion}
+	v.KeyboardEnhancements = tea.KeyboardEnhancements{
+		ReportEventTypes: true, ReportAllKeysAsEscapeCodes: true, ReportAssociatedText: true,
+	}
 	m.mouse = mouseTargets{buttons: m.mouse.buttons[:0]}
 	if m.width <= 0 || m.height <= 0 {
 		return v
