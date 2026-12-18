@@ -21,6 +21,7 @@ import { correctionFor, hasPlayingSpeaker } from '@/lib/drift';
 import { apply, refresh, snapshot } from '@/lib/player-state';
 import type { Playhead } from '@/lib/playhead';
 import { playheadOf } from '@/lib/playhead';
+import { moved, type QueuePlacement } from '@/lib/queue-order';
 import { serverNow, whenMeasured } from '@/lib/server-clock';
 import { startsIn } from '@/lib/start-at';
 import { getStreamToken } from '@/lib/stream-token';
@@ -59,7 +60,8 @@ interface MusicPlayerContextValue {
   toggleRepeat: () => void;
   toggleShuffle: () => void;
 
-  addToQueue: (tracks: Track[]) => void;
+  addToQueue: (tracks: Track[], at?: QueuePlacement) => void;
+  moveInQueue: (trackId: string, before: string | null) => void;
   removeFromQueue: (trackId: string) => void;
   clearQueue: () => void;
 
@@ -1053,18 +1055,29 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
     void send(() => playerClient.repeat(next), 'MusicPlayer.deviceError');
   }, [send]);
   const toggleShuffle = useCallback(() => void send(() => playerClient.shuffle(!stateRef.current.shuffle), 'MusicPlayer.deviceError'), [send]);
-  // One after another, and only the last answer applied: the server takes them
-  // in order, but answers arriving out of order would leave the list on screen
-  // showing whichever came back last.
   const addToQueue = useCallback(
-    (tracks: Track[]) => {
-      void send(async () => {
-        let last = stateRef.current;
-        for (const track of tracks) {
-          last = await playerClient.add(track.id);
-        }
-        return last;
-      }, 'MusicPlayer.deviceError');
+    (tracks: Track[], at: QueuePlacement = 'end') => {
+      if (tracks.length === 0) {
+        return;
+      }
+      const ids = tracks.map((track) => track.id);
+      void send(() => playerClient.add(ids, at), 'MusicPlayer.deviceError');
+    },
+    [send],
+  );
+  // Shown at once, or the row dropped would spring back until the answer
+  // lands. A move the server refused is undone by reading the record again.
+  const moveInQueue = useCallback(
+    (trackId: string, before: string | null) => {
+      apply(moved(snapshot(), trackId, before));
+      void send(
+        () =>
+          playerClient.move(trackId, before).catch((error) => {
+            void refresh();
+            throw error;
+          }),
+        'MusicPlayer.deviceError',
+      );
     },
     [send],
   );
@@ -1239,6 +1252,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
     toggleRepeat,
     toggleShuffle,
     addToQueue,
+    moveInQueue,
     removeFromQueue,
     clearQueue,
     playOn,

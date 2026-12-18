@@ -10,6 +10,7 @@ import { afterMenuCloses } from '@/lib/utils';
 import type { Album } from '@/shared';
 import { inspector } from '../editor/inspector-store';
 import { SelectMenuItem } from '../editor/select-menu-item';
+import { QueueMenuItems } from '../tracks/queue-menu-items';
 import { CheckAlbumMenuItem } from './check-album-menu-item';
 import { DeleteAlbumDialog } from './delete-album-dialog';
 import { DownloadAlbumMenuItem } from './download-album-menu-item';
@@ -45,6 +46,8 @@ export function AlbumActionsMenu({ album }: Props) {
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" {...menuFocus.contentProps}>
+            <QueueMenuItems tracks={tracks} />
+            <DropdownMenuSeparator />
             {!disliked && (
               <DropdownMenuItem onSelect={() => toggleDislike(album.id)}>
                 <HeartOff className="h-4 w-4 mr-2" />

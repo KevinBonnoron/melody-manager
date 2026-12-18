@@ -172,10 +172,25 @@ func (s *Service) Seek(ctx context.Context, owner string, position float64) (Sta
 	}))
 }
 
-// AddNext puts a track straight after the one playing.
-func (s *Service) AddNext(ctx context.Context, owner, trackID string) (State, error) {
+// AddNext puts tracks straight after the one playing.
+func (s *Service) AddNext(ctx context.Context, owner string, trackIDs ...string) (State, error) {
 	return s.quiet(ctx, owner, func(state State, _ time.Time) State {
-		return state.AddNext(trackID)
+		return state.AddNext(trackIDs...)
+	})
+}
+
+// Enqueue puts tracks after everything already in the list.
+func (s *Service) Enqueue(ctx context.Context, owner string, trackIDs ...string) (State, error) {
+	return s.quiet(ctx, owner, func(state State, _ time.Time) State {
+		return state.Enqueue(trackIDs...)
+	})
+}
+
+// Move puts a track just before another one, or at the end when before is
+// empty. What is playing carries on, so no device is told anything.
+func (s *Service) Move(ctx context.Context, owner, trackID, before string) (State, error) {
+	return s.quiet(ctx, owner, func(state State, _ time.Time) State {
+		return state.Move(trackID, before)
 	})
 }
 
