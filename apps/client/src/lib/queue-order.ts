@@ -27,7 +27,8 @@ export function moveOf(ids: readonly string[], from: number, to: number): { trac
 /**
  * moved is the record as the server will leave it after a move, so that the
  * row dropped stays where it was put rather than springing back until the
- * answer lands. The playhead stays on the track it was on.
+ * answer lands. The playhead stays on the track it was on, or on the first of
+ * what is queued when what is playing has outlived the list.
  */
 export function moved(state: PlayerState, trackId: string, before: string | null): PlayerState {
   const from = state.list.indexOf(trackId);
@@ -36,7 +37,8 @@ export function moved(state: PlayerState, trackId: string, before: string | null
     return state;
   }
 
-  const playing = state.order[state.index];
+  const here = state.order[state.index];
+  const playing = here !== undefined && state.list[here] === state.track ? here : undefined;
   const order = state.order.filter((at) => at !== from);
   const slot = to < 0 ? -1 : order.indexOf(to);
   order.splice(slot < 0 ? order.length : slot, 0, from);

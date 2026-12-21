@@ -2,7 +2,7 @@ import type { PlayerState, Track } from '@/shared';
 import { moved, moveOf, queueable } from './queue-order';
 import { describe, expect, it } from 'bun:test';
 
-const record = (list: string[], order: number[], index = 0) => ({ list, order, index, shuffle: false }) as PlayerState;
+const record = (list: string[], order: number[], index = 0, track = list[order[index]]) => ({ list, order, index, track, shuffle: false }) as PlayerState;
 
 const playOrder = (state: PlayerState) => state.order.map((at) => state.list[at]);
 
@@ -46,6 +46,12 @@ describe('moved', () => {
   it('takes the playhead along with the track being played', () => {
     const state = moved(record(['a', 'b', 'c'], [0, 1, 2], 0), 'a', null);
     expect(state.index).toBe(2);
+  });
+
+  it('leaves the playhead on the first queued track when what is playing has outlived the list', () => {
+    const state = moved(record(['x', 'y'], [0, 1], 0, 'a'), 'x', null);
+    expect(playOrder(state)).toEqual(['y', 'x']);
+    expect(state.index).toBe(0);
   });
 
   it('follows the play order rather than the list under shuffle', () => {
