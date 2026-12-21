@@ -609,8 +609,8 @@
     "emptyDescription": "Lancez un album ou un titre pour commencer",
     "saveAsPlaylist": "Enregistrer en playlist",
     "saveTitle": "Enregistrer la queue en playlist",
-    "saveDescription_one": "Une nouvelle playlist avec le titre de la queue.",
-    "saveDescription_other": "Une nouvelle playlist avec les {{count}} titres de la queue, dans leur ordre de lecture.",
+    "saveDescription_one": "Une nouvelle playlist avec le titre de la queue, y compris s'il a été ajouté pour prolonger l'écoute.",
+    "saveDescription_other": "Une nouvelle playlist avec les {{count}} titres de la queue, dans leur ordre de lecture, y compris ceux ajoutés pour prolonger l'écoute.",
     "reorder": "Déplacer {{title}}",
     "remove": "Retirer {{title}} de la queue",
     "dragInstructions": "Pour déplacer un titre, appuyez sur espace ou entrée, choisissez sa place avec les flèches haut et bas, puis appuyez de nouveau sur espace ou entrée pour le déposer, ou sur échap pour annuler.",
@@ -1097,6 +1097,7 @@
     "addTo": "Ajouter à une playlist",
     "added": "Ajouté à « {{name}} »",
     "addError": "Impossible d'ajouter le titre",
+    "tooMany": "Une playlist contient au plus {{max}} titres, et il y en a {{count}}. Retirez-en de la queue d'abord.",
     "newOne": "Nouvelle playlist…"
   },
   "Library": {

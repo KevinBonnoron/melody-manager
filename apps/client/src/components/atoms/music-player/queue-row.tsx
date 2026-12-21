@@ -38,7 +38,7 @@ export function QueueRow({ track, position, album, coverUrl, artistName, current
         {...attributes}
         {...listeners}
         aria-label={t('QueueSheet.reorder', { title: track.title })}
-        className="flex-shrink-0 touch-none cursor-grab active:cursor-grabbing p-1 rounded text-muted-foreground/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="relative flex-shrink-0 touch-none cursor-grab active:cursor-grabbing p-1 rounded text-muted-foreground/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring after:absolute after:-inset-2.5 after:content-['']"
         onClick={(e) => e.stopPropagation()}
       >
         <GripVertical className="h-4 w-4" />
@@ -65,7 +65,7 @@ export function QueueRow({ track, position, album, coverUrl, artistName, current
       <button
         type="button"
         aria-label={t('QueueSheet.remove', { title: track.title })}
-        className="flex-shrink-0 p-1 rounded-full opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-all text-muted-foreground/40 hover:text-muted-foreground"
+        className="relative flex-shrink-0 p-1 rounded-full opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100 transition-all text-muted-foreground/40 hover:text-muted-foreground after:absolute after:-inset-2.5 after:content-['']"
         onClick={(e) => {
           e.stopPropagation();
           onRemove(track.id);
