@@ -28,6 +28,9 @@ test('the queue takes tracks next or last, is rearranged by pointer or keyboard,
   try {
     await page.getByRole('button', { name: 'Play Album' }).click();
     await expect.poll(() => playerState(page).then((state) => state.playing && state.track), { timeout: 15_000 }).toBe(stella);
+    // A list that repeats is never extended with tracks found to follow, so
+    // the queue holds what the test put there whatever else the library has.
+    await page.request.post('/api/player/repeat', { headers, data: { repeat: 'all' } });
     await page.request.post('/api/player/play', { headers, data: { tracks: [stella, summer, matsuri] } });
     await expect.poll(() => playOrder(page)).toEqual([stella, summer, matsuri]);
 
@@ -83,6 +86,7 @@ test('the queue takes tracks next or last, is rearranged by pointer or keyboard,
     for (const playlist of ((await saved.json()) as { items: { id: string }[] }).items) {
       await page.request.delete(`/api/playlists/${playlist.id}`, { headers });
     }
+    await page.request.post('/api/player/repeat', { headers, data: { repeat: 'none' } });
     await page.request.post('/api/player/play', { headers, data: { tracks: [matsuri] } });
   }
 });
