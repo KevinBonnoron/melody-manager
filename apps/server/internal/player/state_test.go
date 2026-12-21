@@ -221,6 +221,33 @@ func TestShuffleOffAfterAShuffledStartGivesTheListBack(t *testing.T) {
 	}
 }
 
+func TestStartInOrderTurnsShuffleOffAndPlaysTheListAsGiven(t *testing.T) {
+	shuffled := State{}.StartShuffled([]string{"x", "y", "z"}, epoch, reverse)
+	s := shuffled.StartInOrder([]string{"a", "b", "c"}, epoch)
+	if s.Shuffle || !s.Playing || s.Track != "a" || s.Current() != "a" {
+		t.Fatalf("state = %+v", s)
+	}
+	if !reflect.DeepEqual(playOrder(s), []string{"a", "b", "c"}) {
+		t.Fatalf("order = %v", playOrder(s))
+	}
+}
+
+func TestStartInOrderWithNothingToPlayKeepsTheShuffle(t *testing.T) {
+	shuffled := State{}.StartShuffled([]string{"x", "y"}, epoch, reverse)
+	s := shuffled.StartInOrder([]string{""}, epoch)
+	if !s.Shuffle || s.Track != shuffled.Track {
+		t.Fatalf("state = %+v", s)
+	}
+}
+
+func TestStartKeepsTheShuffleTheListenerHad(t *testing.T) {
+	shuffled := State{}.StartShuffled([]string{"x", "y"}, epoch, reverse)
+	s := shuffled.Start([]string{"a", "b", "c"}, epoch, reverse)
+	if !s.Shuffle || s.Track != "a" {
+		t.Fatalf("state = %+v", s)
+	}
+}
+
 func TestExtendAddsAfterEverythingInTheList(t *testing.T) {
 	s := listed("a", "b").Extend([]string{"c", "d"}, 10)
 	if !reflect.DeepEqual(s.List, []string{"a", "b", "c", "d"}) {

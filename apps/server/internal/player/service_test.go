@@ -212,6 +212,21 @@ func TestStartShuffledTellsTheDevicesTheTrackTheShuffleChose(t *testing.T) {
 	}
 }
 
+func TestStartInOrderTurnsShuffleOffInTheSameOrder(t *testing.T) {
+	svc, store, out, _ := service(State{Devices: []string{"sonos"}, List: []string{"x", "y"}, Track: "x", Shuffle: true})
+	if _, err := svc.StartInOrder(context.Background(), "u1", []string{"a", "b", "c"}); err != nil {
+		t.Fatal(err)
+	}
+
+	got := out.seen()
+	if len(got) != 1 || got[0].kind != "play" || got[0].trackID != "a" {
+		t.Fatalf("calls = %+v", got)
+	}
+	if store.state.Track != "a" || !store.state.Playing || store.state.Shuffle {
+		t.Fatalf("stored = %+v", store.state)
+	}
+}
+
 func TestADeviceThatHasGoneLeavesTheSetAndTheRestCarryOn(t *testing.T) {
 	svc, store, out, _ := service(State{Devices: []string{"sonos", "phone"}, List: []string{"a"}, Track: "a"})
 	out.errs["sonos"] = ErrNoDevice

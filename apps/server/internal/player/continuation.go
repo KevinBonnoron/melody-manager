@@ -2,6 +2,7 @@ package player
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -79,6 +80,32 @@ func (l *Library) Ignored(owner string) (map[string]bool, error) {
 		ignored[record.GetString("track")] = true
 	}
 	return ignored, nil
+}
+
+// Unavailable is the tracks among ids that cannot be played from anywhere:
+// starting on one of them would stop the playback with an error. One clause
+// however many ids there are, as for the ignored tracks in More.
+func (l *Library) Unavailable(ids []string) (map[string]bool, error) {
+	unavailable := map[string]bool{}
+	if len(ids) == 0 {
+		return unavailable, nil
+	}
+	list, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	var found []string
+	err = l.app.DB().
+		NewQuery("SELECT [[id]] FROM {{tracks}} WHERE [[availability]] = 'none' AND [[id]] IN (SELECT [[value]] FROM json_each({:ids}))").
+		Bind(dbx.Params{"ids": string(list)}).
+		Column(&found)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range found {
+		unavailable[id] = true
+	}
+	return unavailable, nil
 }
 
 // genresOf reads the genres of the tracks chosen most recently, which is what
