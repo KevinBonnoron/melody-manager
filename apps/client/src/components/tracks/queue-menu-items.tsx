@@ -16,18 +16,19 @@ export function QueueMenuItems({ tracks }: Props) {
   const { addToQueue } = useMusicPlayer();
   const { isDisliked } = useTrackRatings();
   const playable = queueable(tracks, isDisliked);
-  const queue = (at: QueuePlacement) => {
-    addToQueue(playable, at);
-    toast.success(t(at === 'next' ? 'QueueActions.playingNext' : 'QueueActions.queued', { count: playable.length }));
+  const queue = async (at: QueuePlacement) => {
+    if (await addToQueue(playable, at)) {
+      toast.success(t(at === 'next' ? 'QueueActions.playingNext' : 'QueueActions.queued', { count: playable.length }));
+    }
   };
 
   return (
     <>
-      <DropdownMenuItem disabled={playable.length === 0} onSelect={() => queue('next')}>
+      <DropdownMenuItem disabled={playable.length === 0} onSelect={() => void queue('next')}>
         <ListStart className="h-4 w-4 mr-2" />
         {t('QueueActions.playNext')}
       </DropdownMenuItem>
-      <DropdownMenuItem disabled={playable.length === 0} onSelect={() => queue('end')}>
+      <DropdownMenuItem disabled={playable.length === 0} onSelect={() => void queue('end')}>
         <ListEnd className="h-4 w-4 mr-2" />
         {t('QueueActions.addToQueue')}
       </DropdownMenuItem>
