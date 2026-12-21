@@ -107,6 +107,22 @@ func (s *Service) Start(ctx context.Context, owner string, tracks []string) (Sta
 	}, s.playing(owner))
 }
 
+// StartShuffled begins playback on the tracks handed over in a shuffled order,
+// from whichever of them the shuffle puts first, and leaves shuffle on.
+func (s *Service) StartShuffled(ctx context.Context, owner string, tracks []string) (State, error) {
+	return s.order(ctx, owner, func(state State, now time.Time) State {
+		return state.StartShuffled(tracks, now, s.shuffle)
+	}, s.playing(owner))
+}
+
+// StartInOrder begins playback on the tracks handed over in their order, with
+// shuffle turned off.
+func (s *Service) StartInOrder(ctx context.Context, owner string, tracks []string) (State, error) {
+	return s.order(ctx, owner, func(state State, now time.Time) State {
+		return state.StartInOrder(tracks, now)
+	}, s.playing(owner))
+}
+
 // Resume carries on with what was already loaded.
 func (s *Service) Resume(ctx context.Context, owner string) (State, error) {
 	return s.order(ctx, owner, State.Resume, func(ctx context.Context, before, after State, at time.Time) ([]string, error) {

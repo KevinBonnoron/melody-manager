@@ -210,6 +210,34 @@ func (s State) Start(tracks []string, now time.Time, shuffle Shuffler) State {
 	return s.at(0, now)
 }
 
+// StartShuffled begins playback with shuffle on and no track asked for first:
+// the shuffle chooses which of them opens, as it chooses the rest.
+func (s State) StartShuffled(tracks []string, now time.Time, shuffle Shuffler) State {
+	tracks = only(tracks)
+	if len(tracks) == 0 {
+		return s.Sound()
+	}
+
+	s.List = tracks
+	s.Order = nil
+	s.Index = 0
+	s.Shuffle = true
+	s = s.Sound().reshuffle(-1, shuffle)
+	s.Track = s.List[s.Order[0]]
+	s.Playing = true
+	return s.at(0, now)
+}
+
+// StartInOrder is Start with shuffle turned off by the same order: the tracks
+// play in the order they were handed over, whatever the mode was before.
+func (s State) StartInOrder(tracks []string, now time.Time) State {
+	if len(only(tracks)) == 0 {
+		return s.Sound()
+	}
+	s.Shuffle = false
+	return s.Start(tracks, now, nil)
+}
+
 // Extend adds what the server found to follow, after everything in the list,
 // and no more than asked for: the list is meant to stay a list rather than
 // become a copy of the library.

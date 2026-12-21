@@ -17,7 +17,7 @@ export function PlayButton({ tracks, label }: Props) {
   };
 
   return (
-    <Button size="icon" className="sm:w-auto sm:px-4 h-9 w-9 sm:h-10" onClick={handlePlayAll} disabled={tracks.length === 0}>
+    <Button size="icon" className="h-9 w-9 sm:w-auto sm:px-4" onClick={handlePlayAll} disabled={tracks.length === 0}>
       <Play className="h-5 w-5 sm:mr-2" fill="currentColor" />
       {label && <span className="hidden sm:inline">{label}</span>}
     </Button>

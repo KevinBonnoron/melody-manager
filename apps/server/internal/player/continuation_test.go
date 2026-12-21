@@ -167,6 +167,42 @@ func TestMoreKeepsToTheGenresOfTheList(t *testing.T) {
 	}
 }
 
+// Only the tracks handed over are looked at, and only the ones that cannot be
+// played from anywhere come back.
+func TestUnavailableFindsTheTracksThatCannotBePlayed(t *testing.T) {
+	app := libraryApp(t)
+	file := saveRecord(t, app, "tracks", map[string]any{"title": "file", "availability": "file"})
+	stream := saveRecord(t, app, "tracks", map[string]any{"title": "stream", "availability": "stream"})
+	gone := saveRecord(t, app, "tracks", map[string]any{"title": "gone", "availability": "none"})
+	saveRecord(t, app, "tracks", map[string]any{"title": "elsewhere", "availability": "none"})
+
+	found, err := NewLibrary(app).Unavailable([]string{file, stream, gone, "unknown"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(found) != 1 || !found[gone] {
+		t.Fatalf("unavailable = %v", found)
+	}
+}
+
+func TestUnavailableWithManyTracks(t *testing.T) {
+	app := libraryApp(t)
+	gone := saveRecord(t, app, "tracks", map[string]any{"title": "gone", "availability": "none"})
+	ids := make([]string, 0, 40000)
+	for i := 0; i < 40000; i++ {
+		ids = append(ids, fmt.Sprintf("track%010d", i))
+	}
+	ids = append(ids, gone)
+
+	found, err := NewLibrary(app).Unavailable(ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(found) != 1 || !found[gone] {
+		t.Fatalf("unavailable = %v", found)
+	}
+}
+
 func contains(ids []string, want string) bool {
 	for _, id := range ids {
 		if id == want {

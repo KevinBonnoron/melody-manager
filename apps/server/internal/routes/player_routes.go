@@ -39,6 +39,9 @@ func registerPlayer(se *core.ServeEvent, g *router.RouterGroup[*core.RequestEven
 	g.POST("/player/play", order(func(e *core.RequestEvent, owner string) (player.State, error) {
 		var body struct {
 			Tracks []string `json:"tracks"`
+			// Shuffle left out keeps the mode the listener had; true or
+			// false sets it for this list.
+			Shuffle *bool `json:"shuffle"`
 		}
 		if err := e.BindBody(&body); err != nil || len(body.Tracks) == 0 {
 			return player.State{}, errBadBody
@@ -49,21 +52,33 @@ func registerPlayer(se *core.ServeEvent, g *router.RouterGroup[*core.RequestEven
 			}
 		}
 		// A list handed over as an album or a playlist still holds the tracks
-		// the listener ignored: they are not to be heard from there either.
+		// the listener ignored and the ones that cannot be played: neither is
+		// to be heard from there.
 		ignored, err := library.Ignored(owner)
+		if err != nil {
+			return player.State{}, err
+		}
+		unavailable, err := library.Unavailable(body.Tracks)
 		if err != nil {
 			return player.State{}, err
 		}
 		wanted := make([]string, 0, len(body.Tracks))
 		for _, id := range body.Tracks {
-			if !ignored[id] {
+			if !ignored[id] && !unavailable[id] {
 				wanted = append(wanted, id)
 			}
 		}
 		if len(wanted) == 0 {
 			return service.State(owner)
 		}
-		return service.Start(e.Request.Context(), owner, wanted)
+		switch {
+		case body.Shuffle == nil:
+			return service.Start(e.Request.Context(), owner, wanted)
+		case *body.Shuffle:
+			return service.StartShuffled(e.Request.Context(), owner, wanted)
+		default:
+			return service.StartInOrder(e.Request.Context(), owner, wanted)
+		}
 	}))
 
 	g.POST("/player/resume", order(func(e *core.RequestEvent, owner string) (player.State, error) {

@@ -132,6 +132,11 @@ The record, read without changing it.
 Start playing. The body is `{"tracks": ["..."]}` and the first of them is the
 one to play; a single track is a list of one. The server extends the list as the
 playhead advances, so playback does not stop at the end of what was sent.
+Tracks the listener ignored and tracks that cannot be played are left out.
+
+An optional `"shuffle"` sets the mode for this list: `true` turns shuffle on and
+lets it choose the first track, `false` turns it off and plays the tracks in the
+order sent. Left out, the mode stays what it was.
 
 ### `POST /api/player/resume` · `pause` · `next` · `previous`
 

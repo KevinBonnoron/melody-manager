@@ -47,7 +47,7 @@ interface MusicPlayerContextValue {
   media: HTMLAudioElement | null;
   audioFormat: AudioFormat;
 
-  play: (tracks: Track[]) => void;
+  play: (tracks: Track[], options?: { shuffle?: boolean }) => void;
   togglePlayPause: () => void;
   playNext: () => void;
   playPrevious: () => void;
@@ -998,14 +998,17 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
   }, [media, state.playing, inStepWith]);
 
   const play = useCallback(
-    (tracks: Track[]) => {
+    (tracks: Track[], options?: { shuffle?: boolean }) => {
       if (tracks.length === 0) {
         return;
       }
       keptOutRef.current = false;
       void send(async () => {
         await ensurePlayingHere();
-        return playerClient.play(tracks.map((track) => track.id));
+        return playerClient.play(
+          tracks.map((track) => track.id),
+          options?.shuffle,
+        );
       }, 'MusicPlayer.playbackErrorGeneric');
     },
     [send, ensurePlayingHere],
