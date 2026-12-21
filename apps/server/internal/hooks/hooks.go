@@ -10,11 +10,14 @@ import (
 	"strings"
 
 	"github.com/pocketbase/dbx"
+	validation "github.com/pocketbase/ozzo-validation/v4"
 	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/auth"
 
 	"github.com/KevinBonnoron/melody-manager/api/internal/config"
 	"github.com/KevinBonnoron/melody-manager/api/internal/devices"
+	"github.com/KevinBonnoron/melody-manager/api/internal/pbx"
 	"github.com/KevinBonnoron/melody-manager/api/internal/providers"
 	"github.com/KevinBonnoron/melody-manager/api/internal/services"
 	"github.com/KevinBonnoron/melody-manager/api/internal/watcher"
@@ -34,6 +37,16 @@ func roleForNewUser(existing int64, asked string) string {
 // mayRegister reports whether an account may be created by someone signing themselves up.
 func mayRegister(existing int64, registrationAllowed bool) bool {
 	return existing == 0 || registrationAllowed
+}
+
+// oauth2ProviderKey carries the provider of an OAuth2 sign-in into the account
+// creation request PocketBase makes for it, which copies the event store.
+const oauth2ProviderKey = "melodyOAuth2Provider"
+
+// registrationOpen reports whether the settings let someone sign themselves up, through
+// the sign-up form or, when viaOIDC, on their first OIDC sign-in.
+func registrationOpen(cfg config.Config, viaOIDC bool) bool {
+	return cfg.RegistrationAllowed || (viaOIDC && cfg.OIDCRegistrationAllowed)
 }
 
 // roleAfterUpdate is the role an account keeps after an update request.
@@ -63,13 +76,55 @@ func Register(app core.App, settings *config.Store) {
 		}
 
 		e.Record.Set("role", "")
-		return inRequestTransaction(e, func(txApp core.App) error {
+		info, err := e.RequestInfo()
+		if err != nil {
+			return err
+		}
+		provider, _ := e.Get(oauth2ProviderKey).(string)
+		viaOIDC := info.Context == core.RequestInfoContextOAuth2 && provider == auth.NameOIDC
+		return inRequestTransaction(e.RequestEvent, func(txApp core.App) error {
 			count, err := txApp.CountRecords("users")
 			if err != nil {
 				return err
 			}
-			if !mayRegister(count, settings.Get().RegistrationAllowed) {
+			if !mayRegister(count, registrationOpen(settings.Get(), viaOIDC)) {
 				return apis.NewForbiddenError("Registration is disabled", nil)
+			}
+			return e.Next()
+		})
+	})
+
+	// PocketBase ignores an address the provider does not call verified, and the
+	// account then fails on its required email with a generic error.
+	app.OnRecordAuthWithOAuth2Request("users").BindFunc(func(e *core.RecordAuthWithOAuth2RequestEvent) error {
+		e.Set(oauth2ProviderKey, e.ProviderName)
+		if e.ProviderName != auth.NameOIDC {
+			return e.Next()
+		}
+		if e.IsNewRecord && e.OAuth2User.Email == "" {
+			return apis.NewBadRequestError("The provider sent no verified email address.", validation.Errors{
+				core.FieldNameEmail: validation.NewError("validation_email_not_verified", "The provider did not call the email address verified."),
+			})
+		}
+		// A sign-in reads the provider and picks its account before this hook, and a
+		// link stores no issuer: both are checked again in the transaction that
+		// writes the link, so a sign-in that overlapped an issuer change cannot link
+		// or reach an account.
+		return inRequestTransaction(e.RequestEvent, func(txApp core.App) error {
+			users, err := txApp.FindCollectionByNameOrId(e.Collection.Id)
+			if err != nil {
+				return err
+			}
+			current, ok := users.OAuth2.GetProviderConfig(auth.NameOIDC)
+			if !ok || !users.OAuth2.Enabled || pbx.OIDCIssuer(current.Extra) != pbx.OIDCIssuer(e.ProviderClient.Extra()) {
+				return apis.NewBadRequestError("The OIDC provider changed during the sign-in.", nil)
+			}
+			account, err := oauth2Account(txApp, e)
+			if err != nil {
+				return err
+			}
+			if recordID(account) != recordID(e.Record) {
+				return apis.NewBadRequestError("The OIDC provider changed during the sign-in.", nil)
 			}
 			return e.Next()
 		})
@@ -93,7 +148,7 @@ func Register(app core.App, settings *config.Store) {
 		e.Record.Set("role", roleAfterUpdate(stored.GetString("role"), e.Record.GetString("role"), editorRole, editingSomeoneElse))
 
 		if stored.GetString("role") == "admin" && e.Record.GetString("role") != "admin" {
-			return inRequestTransaction(e, func(txApp core.App) error {
+			return inRequestTransaction(e.RequestEvent, func(txApp core.App) error {
 				if err := requireAnotherAdmin(txApp, e.Record.Id); err != nil {
 					return err
 				}
@@ -109,7 +164,7 @@ func Register(app core.App, settings *config.Store) {
 			return e.Next()
 		}
 
-		return inRequestTransaction(e, func(txApp core.App) error {
+		return inRequestTransaction(e.RequestEvent, func(txApp core.App) error {
 			if err := requireAnotherAdmin(txApp, e.Record.Id); err != nil {
 				return err
 			}
@@ -238,6 +293,39 @@ func Register(app core.App, settings *config.Store) {
 	})
 }
 
+// oauth2Account is the account PocketBase picks for an OAuth2 sign-in: the one
+// linked to the provider's subject, else the signed-in one, else the one with
+// the provider's email.
+func oauth2Account(app core.App, e *core.RecordAuthWithOAuth2RequestEvent) (*core.Record, error) {
+	link, err := app.FindFirstExternalAuthByExpr(dbx.HashExp{
+		"collectionRef": e.Collection.Id,
+		"provider":      e.ProviderName,
+		"providerId":    e.OAuth2User.Id,
+	})
+	switch {
+	case err == nil:
+		return app.FindRecordById(e.Collection, link.RecordRef())
+	case !errors.Is(err, sql.ErrNoRows):
+		return nil, err
+	case e.Auth != nil && e.Auth.Collection().Id == e.Collection.Id:
+		return e.Auth, nil
+	case e.OAuth2User.Email == "":
+		return nil, nil
+	}
+	account, err := app.FindAuthRecordByEmail(e.Collection.Id, e.OAuth2User.Email)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return account, err
+}
+
+func recordID(record *core.Record) string {
+	if record == nil {
+		return ""
+	}
+	return record.Id
+}
+
 func inTransaction(e *core.RecordEvent, body func(core.App) error) error {
 	original := e.App
 	err := original.RunInTransaction(func(txApp core.App) error {
@@ -248,7 +336,7 @@ func inTransaction(e *core.RecordEvent, body func(core.App) error) error {
 	return err
 }
 
-func inRequestTransaction(e *core.RecordRequestEvent, body func(core.App) error) error {
+func inRequestTransaction(e *core.RequestEvent, body func(core.App) error) error {
 	original := e.App
 	err := original.RunInTransaction(func(txApp core.App) error {
 		e.App = txApp

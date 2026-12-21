@@ -421,6 +421,25 @@
       "title": "Autoriser les inscriptions",
       "description": "Désactivé, personne ne peut s'inscrire. Un administrateur peut toujours créer un compte."
     },
+    "oidc": {
+      "title": "Connexion OIDC",
+      "description": "Permet de se connecter via n'importe quel fournisseur OpenID Connect.",
+      "issuer": "URL de l'émetteur (issuer)",
+      "issuerHint": "L'URL d'émetteur (issuer) du fournisseur : le serveur lit <issuer>/.well-known/openid-configuration.",
+      "clientId": "Client ID",
+      "clientSecret": "Client secret",
+      "secretKept": "Inchangé",
+      "displayName": "Libellé du bouton",
+      "redirectUrl": "URI de redirection",
+      "redirectUrlHint": "À déclarer comme URI de redirection chez le fournisseur, une fois pour chaque adresse par laquelle l'application est ouverte.",
+      "save": "Enregistrer",
+      "incomplete": "L'URL de l'émetteur, le client ID et le client secret sont requis",
+      "discoveryFailed": "Impossible de lire la configuration du fournisseur à cette URL d'émetteur",
+      "registration": {
+        "title": "Créer les comptes à la première connexion OIDC",
+        "description": "Désactivé, seule une personne ayant déjà un compte avec le même email peut se connecter via le fournisseur."
+      }
+    },
     "publicUrl": {
       "title": "URL publique du serveur",
       "description": "Adresse par laquelle les appareils extérieurs au navigateur joignent ce serveur. Les enceintes Sonos y récupèrent le flux. Laissée vide, le serveur utilise son adresse sur le réseau de l'enceinte.",
@@ -541,7 +560,12 @@
   "LoginForm": {
     "error": "Email ou mot de passe invalide",
     "success": "Vous êtes connecté !",
-    "unreachable": "Serveur injoignable. Vérifiez son adresse et qu’il est démarré."
+    "unreachable": "Serveur injoignable. Vérifiez son adresse et qu’il est démarré.",
+    "oidc": {
+      "error": "La connexion via le fournisseur a échoué",
+      "registrationDisabled": "Aucun compte ne correspond à cette identité, et le serveur n'en crée pas",
+      "emailNotVerified": "Le fournisseur n'a pas transmis d'adresse email vérifiée"
+    }
   },
   "NewVersion": {
     "title": "Une nouvelle version est prête",
@@ -785,6 +809,8 @@
     "submit": {
       "label": "Se connecter"
     },
+    "or": "ou",
+    "oidc": "Se connecter avec {{provider}}",
     "dontHaveAccount": "Vous n'avez pas de compte ?",
     "signUp": {
       "label": "Créer un compte"

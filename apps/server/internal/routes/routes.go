@@ -159,6 +159,7 @@ func Register(se *core.ServeEvent, deps *app.Deps) {
 
 	registerPlayer(se, g, deps)
 	registerArtwork(g, deps)
+	registerOIDC(g)
 
 	g.DELETE("/sessions/current", signOutCurrentSession)
 	g.DELETE("/sessions/{id}", revokeAuthSession)

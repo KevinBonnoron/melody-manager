@@ -421,6 +421,25 @@
       "title": "Allow sign-ups",
       "description": "When off, nobody can sign themselves up. An administrator can still create an account."
     },
+    "oidc": {
+      "title": "Sign in with OIDC",
+      "description": "Lets people sign in through any OpenID Connect provider.",
+      "issuer": "Issuer URL",
+      "issuerHint": "The provider's issuer URL: the server reads <issuer>/.well-known/openid-configuration.",
+      "clientId": "Client ID",
+      "clientSecret": "Client secret",
+      "secretKept": "Unchanged",
+      "displayName": "Button label",
+      "redirectUrl": "Redirect URI",
+      "redirectUrlHint": "Register this address as a redirect URI in the provider, once for every address the app is opened from.",
+      "save": "Save",
+      "incomplete": "Issuer URL, client ID and client secret are required",
+      "discoveryFailed": "The provider's configuration could not be read from this issuer URL",
+      "registration": {
+        "title": "Create accounts on first OIDC sign-in",
+        "description": "When off, only someone who already has an account with the same email can sign in through the provider."
+      }
+    },
     "publicUrl": {
       "title": "Server public URL",
       "description": "Address devices outside the browser use to reach this server. Sonos speakers fetch the stream from it. Left empty, the server uses its own address on the speaker network.",
@@ -541,7 +560,12 @@
   "LoginForm": {
     "error": "Invalid email or password",
     "success": "Welcome back!",
-    "unreachable": "Server unreachable. Check its address and that it is running."
+    "unreachable": "Server unreachable. Check its address and that it is running.",
+    "oidc": {
+      "error": "Sign-in through the provider failed",
+      "registrationDisabled": "No account matches this identity, and the server does not create one",
+      "emailNotVerified": "The provider did not send a verified email address"
+    }
   },
   "NewVersion": {
     "title": "A new version is ready",
@@ -785,6 +809,8 @@
     "submit": {
       "label": "Sign in"
     },
+    "or": "or",
+    "oidc": "Sign in with {{provider}}",
     "dontHaveAccount": "Don't have an account?",
     "signUp": {
       "label": "Sign up"

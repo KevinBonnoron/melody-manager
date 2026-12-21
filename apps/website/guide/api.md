@@ -406,6 +406,17 @@ The operator settings. Anyone gets `registrationAllowed`; an administrator gets
 the whole file, and the path it was read from. A `PATCH` carrying part of it
 changes only what it carries.
 
+### `GET /api/auth/oidc` · `PUT /api/auth/oidc`
+
+The OIDC sign-in settings: `enabled`, `displayName`, `issuer`, `clientId`, and
+`hasSecret` in place of the secret, which is never sent back. A `PUT` with
+`enabled` reads the issuer's discovery document before saving, and answers `400`
+when it cannot, with `data.issuer.code` set to `validation_oidc_discovery_failed`,
+or `validation_required` under each missing field; a `clientSecret` left out
+keeps the stored one. `enabled: false` removes the provider.
+Administrators only. The sign-in itself is PocketBase's own OAuth2 flow, under the
+provider name `oidc`.
+
 ### `GET /api/config/address-candidates`
 
 The addresses this server actually has on the network, for setting `publicUrl`

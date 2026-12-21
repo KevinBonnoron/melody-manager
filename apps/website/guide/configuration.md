@@ -25,12 +25,13 @@ defaults on first start, so there is nothing to create by hand.
 | `cacheMaxFiles` | `500` | How many files the cache holds before the oldest are dropped. |
 | `cacheMaxSize` | `5368709120` (5 GiB) | How large it may grow, in bytes. |
 | `registrationAllowed` | `false` | Whether anyone may sign themselves up. The first account is always allowed, so a fresh install can be set up. |
+| `oidcRegistrationAllowed` | `false` | Whether a first sign-in through the OIDC provider creates its account, even with `registrationAllowed` off. |
 
-`listenAddr`, `publicUrl` and `registrationAllowed` are also on the
-**Admin → Settings** screen, which writes the same file. `publicUrl` has a
+`listenAddr`, `publicUrl`, `registrationAllowed` and `oidcRegistrationAllowed`
+are also on the **Admin → Settings** screen, which writes the same file. `publicUrl` has a
 **Detect** button there: the server lists the addresses it actually has on the
 network and you pick one. A change to `listenAddr` applies at the next restart;
-the other two take effect at once.
+the others take effect at once.
 
 ::: warning
 `localhost`, `127.0.0.1` and `::1` mean "this machine" to whatever reads them,
@@ -59,6 +60,48 @@ Earlier versions took `SERVER_URL`, `CACHE_DIR`, `CACHE_MAX_FILES` and
 compose file, the values belong in `config.json` now, and the ones left in the
 environment do nothing.
 :::
+
+## Sign-in with OIDC
+
+People can sign in through any OpenID Connect provider as well as with a
+password. An administrator sets it up under
+**Admin → Settings → Sign in with OIDC**: the issuer URL, a client ID and a
+client secret. The server reads the provider's
+`/.well-known/openid-configuration` when the form is saved, and keeps the result
+in the database with the rest of the installation's credentials. The screen also
+shows the redirect URI to register in the provider:
+`<address of the app>/api/oauth2-redirect`.
+
+A sign-in finds its account by the provider's identity, then by email. Saving a
+different issuer, or turning OIDC off, forgets the identities already linked, so
+accounts are matched by email again on their next sign-in. With
+**Create accounts on first OIDC sign-in** off, someone without an account with
+that email is refused; turned on, the account is created, and who may sign in is
+decided in the provider.
+
+::: warning
+The email only counts when the provider calls it verified (`email_verified`).
+Since 2025.10, Authentik's default `email` scope mapping says it is not: give the
+provider a custom `email` scope mapping, as described in
+[Authentik's documentation](https://docs.goauthentik.io/add-secure-apps/providers/oauth2/verify-email-address/).
+Without it, a sign-in that would need the email answers that the provider sent no
+verified address.
+:::
+
+The first OIDC sign-in of an existing account whose email was never verified,
+which is every account made with a password here, gives it a random password:
+PocketBase does so to stop an account created in advance by someone else being
+taken over. Sign in through the provider from then on, or have an administrator
+set a new password from **Admin → Users**.
+
+### Example: Authentik
+
+1. **Applications → Applications → Create with provider**, provider type
+   **OAuth2/OpenID Connect**, client type **Confidential**.
+2. Redirect URI: the one shown on the settings screen, for example
+   `https://music.example.com/api/oauth2-redirect`.
+3. Copy the client ID and secret into the settings screen. The issuer URL is
+   `https://<authentik>/application/o/<application slug>/`.
 
 ## Sources
 
