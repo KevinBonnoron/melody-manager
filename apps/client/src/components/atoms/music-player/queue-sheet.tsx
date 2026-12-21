@@ -1,6 +1,6 @@
 import { type Announcements, closestCenter, DndContext, type DragEndEvent, KeyboardSensor, type Modifier, PointerSensor, useSensor, useSensors } from '@dnd-kit/core';
 import { SortableContext, sortableKeyboardCoordinates, verticalListSortingStrategy } from '@dnd-kit/sortable';
-import { ListMusic, ListPlus, Music2, Trash2 } from 'lucide-react';
+import { ListMusic, ListPlus, ListX, Music2 } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CreatePlaylistDialog } from '@/components/playlists/create-playlist-dialog';
@@ -59,16 +59,14 @@ export function QueueSheet({ open, onOpenChange, elevated }: QueueSheetProps) {
             {t('QueueSheet.title')}
           </SheetTitle>
           <div className="flex items-center justify-between gap-2">
-            <SheetDescription>{t('QueueSheet.tracksCount', { count: queue.length })}</SheetDescription>
+            <SheetDescription className="whitespace-nowrap">{t('QueueSheet.tracksCount', { count: queue.length })}</SheetDescription>
             {queue.length > 0 && (
               <div className="flex items-center gap-1">
-                <Button variant="ghost" size="sm" onClick={() => setSaveOpen(true)} className="h-7 text-xs text-muted-foreground hover:text-foreground">
-                  <ListPlus className="h-3.5 w-3.5 mr-1.5" />
-                  {t('QueueSheet.saveAsPlaylist')}
+                <Button variant="ghost" size="icon-sm" onClick={() => setSaveOpen(true)} aria-label={t('QueueSheet.saveAsPlaylist')} title={t('QueueSheet.saveAsPlaylist')} className="text-muted-foreground hover:text-foreground">
+                  <ListPlus />
                 </Button>
-                <Button variant="ghost" size="sm" onClick={clearQueue} className="h-7 text-xs text-muted-foreground hover:text-destructive">
-                  <Trash2 className="h-3.5 w-3.5 mr-1.5" />
-                  {t('QueueSheet.clearAll')}
+                <Button variant="ghost" size="icon-sm" onClick={clearQueue} aria-label={t('QueueSheet.clearAll')} title={t('QueueSheet.clearAll')} className="text-muted-foreground hover:text-destructive">
+                  <ListX />
                 </Button>
               </div>
             )}

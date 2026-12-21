@@ -9,6 +9,9 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 
+/** What the playlists' tracks relation holds at most; PocketBase refuses a record with more. */
+const MAX_TRACKS = 9999;
+
 interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -27,6 +30,10 @@ export function CreatePlaylistDialog({ open, onOpenChange, trackIds, title, desc
   const submit = async () => {
     const trimmed = name.trim();
     if (!trimmed) {
+      return;
+    }
+    if (trackIds && trackIds.length > MAX_TRACKS) {
+      toast.error(t('CreatePlaylist.tooMany', { count: trackIds.length, max: MAX_TRACKS }));
       return;
     }
 
