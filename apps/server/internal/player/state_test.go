@@ -804,3 +804,70 @@ func TestMoveUnderShuffleRearrangesOnlyThePlayOrder(t *testing.T) {
 		t.Fatalf("list = %v", s.List)
 	}
 }
+
+func TestAddNextOfSeveralTracksSurvivesShufflingOnAndOff(t *testing.T) {
+	s := listed("a", "b").AddNext("x", "y")
+	if !reflect.DeepEqual(s.List, []string{"a", "x", "y", "b"}) {
+		t.Fatalf("list = %v", s.List)
+	}
+	s = s.SetShuffle(true, reverse).SetShuffle(false, reverse)
+	if !reflect.DeepEqual(playOrder(s), []string{"a", "x", "y", "b"}) || s.Current() != "a" {
+		t.Fatalf("order = %v, current = %q", playOrder(s), s.Current())
+	}
+}
+
+func TestEnqueueOfATrackAlreadyThereSurvivesShufflingOnAndOff(t *testing.T) {
+	s := listed("a", "b", "c").Enqueue("b").SetShuffle(true, reverse).SetShuffle(false, reverse)
+	if !reflect.DeepEqual(playOrder(s), []string{"a", "c", "b"}) || s.Current() != "a" {
+		t.Fatalf("order = %v, current = %q", playOrder(s), s.Current())
+	}
+}
+
+// cleared is a track still playing after the list under it was cleared, with
+// x and y queued since.
+func cleared() State {
+	return State{List: []string{"a", "b"}, Playing: true}.Sound().Clear().Enqueue("x", "y")
+}
+
+func TestAddNextAfterAClearGoesInFrontOfWhatIsQueued(t *testing.T) {
+	s := cleared().AddNext("z", "w")
+	if !reflect.DeepEqual(playOrder(s), []string{"z", "w", "x", "y"}) {
+		t.Fatalf("order = %v", playOrder(s))
+	}
+	if s.Track != "a" || s.Current() != "z" {
+		t.Fatalf("state = %+v", s)
+	}
+	if got := s.Next(epoch).Track; got != "z" {
+		t.Fatalf("next = %q", got)
+	}
+}
+
+func TestAddNextAfterAClearMovesAQueuedTrackToTheFront(t *testing.T) {
+	s := cleared().AddNext("y")
+	if !reflect.DeepEqual(playOrder(s), []string{"y", "x"}) || s.Current() != "y" || s.Track != "a" {
+		t.Fatalf("order = %v, state = %+v", playOrder(s), s)
+	}
+}
+
+func TestEnqueueAfterAClearMovesTheFirstQueuedTrackToo(t *testing.T) {
+	s := cleared().Enqueue("x")
+	if !reflect.DeepEqual(playOrder(s), []string{"y", "x"}) {
+		t.Fatalf("order = %v", playOrder(s))
+	}
+	if s.Track != "a" || s.Current() != "y" {
+		t.Fatalf("state = %+v", s)
+	}
+}
+
+func TestMoveAfterAClearLeavesThePlayheadOnTheFirstQueuedTrack(t *testing.T) {
+	s := cleared().Move("x", "")
+	if !reflect.DeepEqual(playOrder(s), []string{"y", "x"}) {
+		t.Fatalf("order = %v", playOrder(s))
+	}
+	if s.Track != "a" || s.Current() != "y" {
+		t.Fatalf("state = %+v", s)
+	}
+	if got := s.Next(epoch).Track; got != "y" {
+		t.Fatalf("next = %q", got)
+	}
+}
