@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import type { ServerConfig } from '@/shared';
+import { AdminOidcSettings } from './admin-oidc-settings';
 
 const SAVE_DEBOUNCE_MS = 800;
 
@@ -59,8 +60,12 @@ export function AdminSettings() {
       try {
         const updated = await configClient.update(patch);
         setConfig(updated);
-        setPublicUrl(updated.publicUrl);
-        setListenAddr(updated.listenAddr);
+        if ('publicUrl' in patch) {
+          setPublicUrl(updated.publicUrl);
+        }
+        if ('listenAddr' in patch) {
+          setListenAddr(updated.listenAddr);
+        }
         toast.success(t('AdminSettings.saved'));
       } catch (error) {
         console.error(error);
@@ -123,6 +128,8 @@ export function AdminSettings() {
           <Switch checked={config.registrationAllowed} onCheckedChange={(allowed) => apply({ registrationAllowed: allowed })} aria-label={t('AdminSettings.registration.title')} />
         </div>
       </div>
+
+      <AdminOidcSettings registrationAllowed={config.oidcRegistrationAllowed} onRegistrationChange={(allowed) => apply({ oidcRegistrationAllowed: allowed })} />
 
       <div className="overflow-hidden rounded-xl border">
         <div className="bg-card p-4">

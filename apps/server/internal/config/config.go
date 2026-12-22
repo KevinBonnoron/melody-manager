@@ -16,6 +16,9 @@ type Config struct {
 	CacheMaxFiles       int    `json:"cacheMaxFiles"`
 	CacheMaxSize        int64  `json:"cacheMaxSize"`
 	RegistrationAllowed bool   `json:"registrationAllowed"`
+	// OIDCRegistrationAllowed lets a first OIDC sign-in create its account even
+	// while RegistrationAllowed keeps the sign-up form closed.
+	OIDCRegistrationAllowed bool `json:"oidcRegistrationAllowed"`
 }
 
 // Store reads and writes the configuration file, and hands out copies so no caller can mutate
