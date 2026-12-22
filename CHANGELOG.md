@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0](https://github.com/KevinBonnoron/melody-manager/compare/v0.3.0...v0.4.0) (2026-12-22)
+
+
+### Features
+
+* install Melody Manager from the project website ([67b1319](https://github.com/KevinBonnoron/melody-manager/commit/67b13194f0681e35d7e1dda81fbe6ba3d65db8f6))
+* shuffle play albums, playlists and artists ([#217](https://github.com/KevinBonnoron/melody-manager/issues/217)) ([e3e0b28](https://github.com/KevinBonnoron/melody-manager/commit/e3e0b28e9cb849f4909e0ef5385a7174d1a87a87))
+
 ## [0.3.0](https://github.com/KevinBonnoron/melody-manager/compare/v0.2.0...v0.3.0) (2026-12-18)
 
 
