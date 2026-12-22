@@ -54,19 +54,9 @@ func registerPlayer(se *core.ServeEvent, g *router.RouterGroup[*core.RequestEven
 		// A list handed over as an album or a playlist still holds the tracks
 		// the listener ignored and the ones that cannot be played: neither is
 		// to be heard from there.
-		ignored, err := library.Ignored(owner)
+		wanted, err := heard(library, owner, body.Tracks)
 		if err != nil {
 			return player.State{}, err
-		}
-		unavailable, err := library.Unavailable(body.Tracks)
-		if err != nil {
-			return player.State{}, err
-		}
-		wanted := make([]string, 0, len(body.Tracks))
-		for _, id := range body.Tracks {
-			if !ignored[id] && !unavailable[id] {
-				wanted = append(wanted, id)
-			}
 		}
 		if len(wanted) == 0 {
 			return service.State(owner)
@@ -150,11 +140,36 @@ func registerPlayer(se *core.ServeEvent, g *router.RouterGroup[*core.RequestEven
 	}))
 
 	g.POST("/player/add", order(func(e *core.RequestEvent, owner string) (player.State, error) {
-		trackID, err := track(e)
+		var body queued
+		if err := e.BindBody(&body); err != nil {
+			return player.State{}, errBadBody
+		}
+		tracks, next, err := body.parse()
 		if err != nil {
 			return player.State{}, err
 		}
-		return service.AddNext(e.Request.Context(), owner, trackID)
+		wanted, err := heard(library, owner, tracks)
+		if err != nil {
+			return player.State{}, err
+		}
+		if len(wanted) == 0 {
+			return service.State(owner)
+		}
+		if next {
+			return service.AddNext(e.Request.Context(), owner, wanted...)
+		}
+		return service.Enqueue(e.Request.Context(), owner, wanted...)
+	}))
+
+	g.POST("/player/move", order(func(e *core.RequestEvent, owner string) (player.State, error) {
+		var body struct {
+			TrackID string `json:"trackId"`
+			Before  string `json:"before"`
+		}
+		if err := e.BindBody(&body); err != nil || body.TrackID == "" {
+			return player.State{}, errBadBody
+		}
+		return service.Move(e.Request.Context(), owner, body.TrackID, body.Before)
 	}))
 
 	g.POST("/player/remove", order(func(e *core.RequestEvent, owner string) (player.State, error) {
@@ -256,6 +271,61 @@ func skipIgnored(app core.App, service *player.Service) {
 	}
 	app.OnRecordAfterCreateSuccess("track_ratings").BindFunc(skip)
 	app.OnRecordAfterUpdateSuccess("track_ratings").BindFunc(skip)
+}
+
+// queued is what adding to the queue carries: the tracks, and whether they
+// play next or after everything already there. A lone trackId is what older
+// clients send, and it plays next.
+type queued struct {
+	TrackID string   `json:"trackId"`
+	Tracks  []string `json:"tracks"`
+	At      string   `json:"at"`
+}
+
+func (q queued) parse() (tracks []string, next bool, err error) {
+	tracks = q.Tracks
+	if q.TrackID != "" {
+		tracks = append([]string{q.TrackID}, tracks...)
+	}
+	if len(tracks) == 0 {
+		return nil, false, errBadBody
+	}
+	for _, id := range tracks {
+		if id == "" {
+			return nil, false, errBadBody
+		}
+	}
+	switch q.At {
+	case "", "next":
+		return tracks, true, nil
+	case "end":
+		return tracks, false, nil
+	}
+	return nil, false, errBadBody
+}
+
+// heard leaves out the tracks the listener ignored and the ones that cannot be
+// played, which are not to be heard whichever way they were handed over.
+func heard(library *player.Library, owner string, tracks []string) ([]string, error) {
+	ignored, err := library.Ignored(owner)
+	if err != nil {
+		return nil, err
+	}
+	unavailable, err := library.Unavailable(tracks)
+	if err != nil {
+		return nil, err
+	}
+	return without(without(tracks, ignored), unavailable), nil
+}
+
+func without(tracks []string, left map[string]bool) []string {
+	kept := make([]string, 0, len(tracks))
+	for _, id := range tracks {
+		if !left[id] {
+			kept = append(kept, id)
+		}
+	}
+	return kept
 }
 
 func track(e *core.RequestEvent) (string, error) {

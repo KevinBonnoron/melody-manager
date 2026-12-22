@@ -18,9 +18,10 @@ import { config } from '@/lib/config';
 import { getAlbumCoverUrl } from '@/lib/cover-url';
 import { checkAlive, getDevices, getMyDeviceId, subscribeCommands, subscribeDevices, subscribeRegistration } from '@/lib/device-presence';
 import { correctionFor, hasPlayingSpeaker } from '@/lib/drift';
-import { apply, refresh, snapshot } from '@/lib/player-state';
+import { anticipate, apply, refresh, snapshot } from '@/lib/player-state';
 import type { Playhead } from '@/lib/playhead';
 import { playheadOf } from '@/lib/playhead';
+import { moved, type QueuePlacement } from '@/lib/queue-order';
 import { serverNow, whenMeasured } from '@/lib/server-clock';
 import { startsIn } from '@/lib/start-at';
 import { getStreamToken } from '@/lib/stream-token';
@@ -59,7 +60,8 @@ interface MusicPlayerContextValue {
   toggleRepeat: () => void;
   toggleShuffle: () => void;
 
-  addToQueue: (tracks: Track[]) => void;
+  addToQueue: (tracks: Track[], at?: QueuePlacement) => Promise<boolean>;
+  moveInQueue: (trackId: string, before: string | null) => void;
   removeFromQueue: (trackId: string) => void;
   clearQueue: () => void;
 
@@ -231,12 +233,14 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
     stateRef.current = state;
   }, [state]);
 
-  const send = useCallback(async (order: () => Promise<PlayerState>, whenLost: string) => {
+  const send = useCallback(async (order: () => Promise<PlayerState>, whenLost: string): Promise<boolean> => {
     try {
       apply(await order());
+      return true;
     } catch (error) {
       console.error('the player refused an order', error);
       toast.error(i18n.t(whenLost));
+      return false;
     }
   }, []);
 
@@ -1056,18 +1060,24 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
     void send(() => playerClient.repeat(next), 'MusicPlayer.deviceError');
   }, [send]);
   const toggleShuffle = useCallback(() => void send(() => playerClient.shuffle(!stateRef.current.shuffle), 'MusicPlayer.deviceError'), [send]);
-  // One after another, and only the last answer applied: the server takes them
-  // in order, but answers arriving out of order would leave the list on screen
-  // showing whichever came back last.
   const addToQueue = useCallback(
-    (tracks: Track[]) => {
-      void send(async () => {
-        let last = stateRef.current;
-        for (const track of tracks) {
-          last = await playerClient.add(track.id);
-        }
-        return last;
-      }, 'MusicPlayer.deviceError');
+    async (tracks: Track[], at: QueuePlacement = 'end') => {
+      if (tracks.length === 0) {
+        return false;
+      }
+      const ids = tracks.map((track) => track.id);
+      return send(() => playerClient.add(ids, at), 'MusicPlayer.deviceError');
+    },
+    [send],
+  );
+  // Shown at once, or the row dropped would spring back until the answer
+  // lands. One at a time: the server takes each against the list the one
+  // before left, and an answer is laid under the moves still on their way.
+  const movesRef = useRef<Promise<unknown>>(Promise.resolve());
+  const moveInQueue = useCallback(
+    (trackId: string, before: string | null) => {
+      const settle = anticipate((state) => moved(state, trackId, before));
+      movesRef.current = movesRef.current.then(() => send(() => playerClient.move(trackId, before), 'MusicPlayer.deviceError')).then(settle);
     },
     [send],
   );
@@ -1242,6 +1252,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
     toggleRepeat,
     toggleShuffle,
     addToQueue,
+    moveInQueue,
     removeFromQueue,
     clearQueue,
     playOn,

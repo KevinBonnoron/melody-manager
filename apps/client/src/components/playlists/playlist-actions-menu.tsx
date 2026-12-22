@@ -11,14 +11,16 @@ import { useAuthUser } from '@/hooks/use-auth-user';
 import { useMenuFocus } from '@/hooks/use-menu-focus';
 import { usePlaylistRatings } from '@/hooks/use-ratings';
 import { afterMenuCloses } from '@/lib/utils';
-import type { Playlist } from '@/shared';
+import type { Playlist, Track } from '@/shared';
+import { QueueMenuItems } from '../tracks/queue-menu-items';
 
 interface Props {
   playlist: Playlist;
   name: string;
+  tracks: Track[];
 }
 
-export function PlaylistActionsMenu({ playlist, name }: Props) {
+export function PlaylistActionsMenu({ playlist, name, tracks }: Props) {
   const { t } = useTranslation();
   const menuFocus = useMenuFocus();
   const navigate = useNavigate();
@@ -29,6 +31,8 @@ export function PlaylistActionsMenu({ playlist, name }: Props) {
   const deletable = playlist.type !== 'smart';
   const { isDisliked, toggleDislike } = usePlaylistRatings();
   const disliked = isDisliked(playlist.id);
+  const canDislike = deletable && !disliked;
+  const canDelete = deletable && owned;
 
   const handleDelete = async () => {
     setIsDeleting(true);
@@ -44,7 +48,7 @@ export function PlaylistActionsMenu({ playlist, name }: Props) {
     }
   };
 
-  if (!deletable || (disliked && !owned)) {
+  if (disliked && !owned) {
     return null;
   }
   return (
@@ -56,14 +60,16 @@ export function PlaylistActionsMenu({ playlist, name }: Props) {
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" {...menuFocus.contentProps}>
-          {deletable && !disliked && (
+          <QueueMenuItems tracks={tracks} />
+          {(canDislike || canDelete) && <DropdownMenuSeparator />}
+          {canDislike && (
             <DropdownMenuItem onSelect={() => toggleDislike(playlist.id)}>
               <HeartOff className="h-4 w-4 mr-2" />
               {t('PlaylistPage.dislike')}
             </DropdownMenuItem>
           )}
-          {deletable && !disliked && owned && <DropdownMenuSeparator />}
-          {deletable && owned && (
+          {canDislike && canDelete && <DropdownMenuSeparator />}
+          {canDelete && (
             <DropdownMenuItem onSelect={() => afterMenuCloses(() => setConfirmOpen(true))}>
               <Trash2 className="h-4 w-4 mr-2" />
               {t('PlaylistPage.delete')}

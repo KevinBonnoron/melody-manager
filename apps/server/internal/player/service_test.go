@@ -1295,3 +1295,28 @@ func TestASpeakerStoppedOnPurposeNearTheEndDoesNotMoveTheListOn(t *testing.T) {
 		t.Fatalf("stored = %+v after %d saves", store.state, store.saves)
 	}
 }
+
+func TestQueueingAndRearrangingDoNotDisturbTheDevices(t *testing.T) {
+	svc, store, out, _ := service(State{Devices: []string{"sonos"}, List: []string{"a", "b"}, Track: "a", Playing: true})
+	ctx := context.Background()
+	if _, err := svc.Enqueue(ctx, "u1", "x", "y"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AddNext(ctx, "u1", "n1", "n2"); err != nil {
+		t.Fatal(err)
+	}
+	state, err := svc.Move(ctx, "u1", "y", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := out.seen(); len(got) != 0 {
+		t.Fatalf("calls = %+v", got)
+	}
+	want := []string{"a", "n1", "n2", "y", "b", "x"}
+	if !reflect.DeepEqual(playOrder(state), want) || !reflect.DeepEqual(playOrder(store.state), want) {
+		t.Fatalf("order = %v, stored = %v", playOrder(state), playOrder(store.state))
+	}
+	if store.state.Track != "a" || !store.state.Playing {
+		t.Fatalf("stored = %+v", store.state)
+	}
+}
