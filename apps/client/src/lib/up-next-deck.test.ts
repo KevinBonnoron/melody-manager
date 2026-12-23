@@ -1,0 +1,388 @@
+import { UpNextDeck, type UpNextSettings } from './up-next-deck';
+import { describe, expect, it } from 'bun:test';
+
+class FakeAudio extends EventTarget {
+  public src = '';
+  public preload = '';
+  public currentTime = 0;
+  public duration = Number.NaN;
+  public paused = true;
+  public ended = false;
+  public volume = 1;
+  public readyState = 0;
+  public error: MediaError | null = null;
+  public plays = 0;
+
+  public play(): Promise<void> {
+    this.paused = false;
+    this.plays++;
+    return Promise.resolve();
+  }
+
+  public pause(): void {
+    if (!this.paused) {
+      this.paused = true;
+      this.dispatchEvent(new Event('pause'));
+    }
+  }
+
+  public load(): void {}
+
+  public removeAttribute(name: string): void {
+    if (name === 'src') {
+      this.src = '';
+    }
+  }
+
+  public reach(time: number): void {
+    this.currentTime = time;
+    this.dispatchEvent(new Event('timeupdate'));
+  }
+
+  public end(): void {
+    this.currentTime = this.duration;
+    this.ended = true;
+    this.paused = true;
+    this.dispatchEvent(new Event('pause'));
+    this.dispatchEvent(new Event('ended'));
+  }
+}
+
+const element = (audio: FakeAudio) => audio as unknown as HTMLAudioElement;
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+function setup(over: Partial<UpNextSettings> = {}) {
+  const created: FakeAudio[] = [];
+  const cues: number[] = [];
+  let time = 0;
+  let step: (() => void) | null = null;
+  const deck = new UpNextDeck({
+    create: () => {
+      const audio = new FakeAudio();
+      created.push(audio);
+      return element(audio);
+    },
+    source: async (trackId, format) => `/tracks/${trackId}/stream?format=${format}`,
+    onCue: () => cues.push(time),
+    now: () => time,
+    every: (run) => {
+      step = run;
+      return () => {
+        step = null;
+      };
+    },
+  });
+
+  const main = new FakeAudio();
+  main.src = '/tracks/a/stream';
+  main.duration = 200;
+  main.volume = 0.8;
+  void main.play();
+
+  let settings: UpNextSettings = { upcoming: 'b', current: 'a', format: 'source', alone: true, volume: 0.8, crossfade: 0, trackDuration: 200, ...over };
+  deck.update(settings);
+  deck.watch(element(main));
+
+  return {
+    deck,
+    main,
+    created,
+    cues,
+    change: (next: Partial<UpNextSettings>) => {
+      settings = { ...settings, ...next };
+      deck.update(settings);
+    },
+    advance: (ms: number) => {
+      time += ms;
+      step?.();
+    },
+    preload: async () => {
+      main.reach(180);
+      await settle();
+      return created[0];
+    },
+  };
+}
+
+describe('preloading', () => {
+  it('loads nothing while the end is still far off', async () => {
+    const { main, created } = setup();
+    main.reach(100);
+    await settle();
+
+    expect(created).toHaveLength(0);
+  });
+
+  it('loads the next track beside the playing one without playing it', async () => {
+    const { preload } = setup();
+    const next = await preload();
+
+    expect(next.src).toBe('/tracks/b/stream?format=source');
+    expect(next.preload).toBe('auto');
+    expect(next.plays).toBe(0);
+  });
+
+  it('loads it once however often the time moves', async () => {
+    const { main, created, preload } = setup();
+    await preload();
+    main.reach(181);
+    main.reach(182);
+    await settle();
+
+    expect(created).toHaveLength(1);
+  });
+
+  it('starts earlier when the tracks are faded into each other', async () => {
+    const { main, created } = setup({ crossfade: 10 });
+    main.reach(161);
+    await settle();
+
+    expect(created).toHaveLength(1);
+  });
+
+  it('falls back on the length the library gives while the element knows none', async () => {
+    const { main, created } = setup({ trackDuration: 200 });
+    main.duration = Number.POSITIVE_INFINITY;
+    main.reach(180);
+    await settle();
+
+    expect(created).toHaveLength(1);
+  });
+
+  it('drops what it loaded when the queue puts another track next', async () => {
+    const { main, created, change, preload } = setup();
+    const next = await preload();
+    change({ upcoming: 'c' });
+
+    expect(next.src).toBe('');
+
+    main.reach(181);
+    await settle();
+    expect(created).toHaveLength(1);
+    expect(next.src).toBe('/tracks/c/stream?format=source');
+  });
+
+  it('drops what it loaded when the format changes', async () => {
+    const { change, preload } = setup();
+    const next = await preload();
+    change({ format: 'mp3' });
+
+    expect(next.src).toBe('');
+  });
+
+  it('keeps what it loaded once the record has moved onto it', async () => {
+    const { deck, change, preload } = setup();
+    const next = await preload();
+    change({ upcoming: 'c', current: 'b' });
+
+    expect(deck.take('b')).toBe(element(next));
+  });
+
+  it('forgets a load overtaken while its address was being asked for', async () => {
+    const { main, created, change } = setup();
+    main.reach(180);
+    change({ upcoming: 'c' });
+    await settle();
+
+    expect(created).toHaveLength(0);
+  });
+});
+
+describe('handing over', () => {
+  it('hands over the track it loaded, at the level the player is at', async () => {
+    const { deck, preload } = setup();
+    const next = await preload();
+    next.volume = 0.1;
+
+    expect(deck.take('b')).toBe(element(next));
+    expect(next.volume).toBe(0.8);
+  });
+
+  it('hands over nothing for a track it did not load, and keeps what it did', async () => {
+    const { deck, preload } = setup();
+    const next = await preload();
+
+    expect(deck.take('c')).toBeNull();
+    expect(deck.take('b')).toBe(element(next));
+  });
+
+  it('hands over nothing asked to start further in than its beginning', async () => {
+    const { deck, preload } = setup();
+    await preload();
+
+    expect(deck.take('b', 30)).toBeNull();
+  });
+
+  it('hands over nothing that failed to load', async () => {
+    const { deck, preload } = setup();
+    const next = await preload();
+    next.error = { code: 4 } as MediaError;
+
+    expect(deck.take('b')).toBeNull();
+  });
+
+  it('stops the element it took back and loads the next track into it', async () => {
+    const { deck, main, created, change, preload } = setup();
+    const next = await preload();
+    deck.take('b');
+    deck.release(element(main));
+
+    expect(main.paused).toBe(true);
+    expect(main.src).toBe('');
+
+    change({ upcoming: 'c', current: 'b' });
+    next.duration = 200;
+    void next.play();
+    deck.watch(element(next));
+    next.reach(180);
+    await settle();
+
+    expect(created).toHaveLength(1);
+    expect(main.src).toBe('/tracks/c/stream?format=source');
+  });
+});
+
+describe('without a crossfade', () => {
+  it('starts the next track the moment the playing one ends', async () => {
+    const { main, cues, preload } = setup();
+    const next = await preload();
+    main.end();
+
+    expect(next.paused).toBe(false);
+    expect(next.volume).toBe(0.8);
+    expect(cues).toHaveLength(0);
+  });
+
+  it('waits to be told when other devices are playing too', async () => {
+    const { deck, main, preload } = setup({ alone: false });
+    const next = await preload();
+    main.end();
+
+    expect(next.plays).toBe(0);
+    expect(deck.take('b')).toBe(element(next));
+  });
+
+  it('stops what it started when the server plays something else', async () => {
+    const { deck, main, preload } = setup();
+    const next = await preload();
+    main.end();
+
+    expect(deck.take('c')).toBeNull();
+    expect(next.paused).toBe(true);
+    expect(next.src).toBe('');
+  });
+});
+
+describe('with a crossfade', () => {
+  const ready = async (context: ReturnType<typeof setup>) => {
+    const next = await context.preload();
+    next.readyState = 4;
+    return next;
+  };
+
+  it('starts the next track silently and reports the end once the fade begins', async () => {
+    const context = setup({ crossfade: 6 });
+    const next = await ready(context);
+    context.main.reach(195);
+
+    expect(next.plays).toBe(1);
+    expect(next.volume).toBe(0);
+    expect(context.cues).toHaveLength(1);
+
+    context.main.reach(196);
+    expect(context.cues).toHaveLength(1);
+    expect(next.plays).toBe(1);
+  });
+
+  it('fades over what is left of the track', async () => {
+    const context = setup({ crossfade: 6 });
+    const next = await ready(context);
+    context.main.reach(195);
+    context.advance(2500);
+
+    expect(context.main.volume).toBeCloseTo(0.8 * Math.SQRT1_2);
+    expect(next.volume).toBeCloseTo(0.8 * Math.SQRT1_2);
+  });
+
+  it('keeps fading the old track out after handing the new one over', async () => {
+    const context = setup({ crossfade: 6 });
+    const next = await ready(context);
+    context.main.reach(195);
+    expect(context.deck.take('b')).toBe(element(next));
+    context.deck.release(element(context.main));
+
+    expect(context.main.paused).toBe(false);
+
+    context.advance(5000);
+    expect(context.main.paused).toBe(true);
+    expect(context.main.src).toBe('');
+    expect(next.volume).toBe(0.8);
+  });
+
+  it('follows the volume while fading', async () => {
+    const context = setup({ crossfade: 6 });
+    const next = await ready(context);
+    context.main.reach(195);
+    context.change({ volume: 0.4 });
+    context.advance(5000);
+
+    expect(next.volume).toBe(0.4);
+  });
+
+  it('waits for the next track to be able to play, and then starts it at the end', async () => {
+    const context = setup({ crossfade: 6 });
+    const next = await context.preload();
+    context.main.reach(195);
+
+    expect(next.plays).toBe(0);
+    expect(context.cues).toHaveLength(0);
+
+    context.main.end();
+    expect(next.plays).toBe(1);
+    expect(next.volume).toBe(0.8);
+  });
+
+  it('stops the fade and the next track when the player is paused', async () => {
+    const context = setup({ crossfade: 6 });
+    const next = await ready(context);
+    context.main.reach(195);
+    context.advance(2500);
+    context.main.pause();
+
+    expect(next.paused).toBe(true);
+    expect(next.src).toBe('');
+    expect(context.main.volume).toBe(0.8);
+  });
+
+  it('stops the old track when the new one is paused mid-fade', async () => {
+    const context = setup({ crossfade: 6 });
+    const next = await ready(context);
+    context.main.reach(195);
+    context.deck.take('b');
+    context.deck.release(element(context.main));
+    context.deck.watch(element(next));
+    next.pause();
+
+    expect(context.main.paused).toBe(true);
+    expect(next.volume).toBe(0.8);
+  });
+
+  it('stops the fade when another track is played instead', async () => {
+    const context = setup({ crossfade: 6 });
+    const next = await ready(context);
+    context.main.reach(195);
+
+    expect(context.deck.take('c')).toBeNull();
+    expect(next.paused).toBe(true);
+    expect(context.main.volume).toBe(0.8);
+  });
+
+  it('does not fade when other devices are playing too', async () => {
+    const context = setup({ crossfade: 6, alone: false });
+    const next = await ready(context);
+    context.main.reach(195);
+
+    expect(next.plays).toBe(0);
+    expect(context.cues).toHaveLength(0);
+  });
+});

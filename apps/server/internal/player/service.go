@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"math/rand/v2"
+	"strings"
 	"sync"
 	"time"
 )
@@ -59,11 +60,18 @@ type Continuation interface {
 	More(ctx context.Context, owner string, list []string, want int) ([]string, error)
 }
 
+// Warmer gets a track ready before playback reaches it, so that the devices
+// are not left waiting on its source when it starts. It must not block.
+type Warmer interface {
+	Warm(owner string, devices []string, trackID string)
+}
+
 // Service owns what each user is playing.
 type Service struct {
 	store   Records
 	out     Output
 	more    Continuation
+	warm    Warmer
 	shuffle Shuffler
 	now     func() time.Time
 
@@ -76,6 +84,7 @@ type owned struct {
 	state     State
 	loaded    bool
 	unwritten bool
+	warmed    string
 }
 
 func NewService(store Records, out Output, more Continuation) *Service {
@@ -87,6 +96,11 @@ func NewService(store Records, out Output, more Continuation) *Service {
 		now:     time.Now,
 		owners:  map[string]*owned{},
 	}
+}
+
+// WarmWith has the track that follows prepared whenever an order changes it.
+func (s *Service) WarmWith(w Warmer) {
+	s.warm = w
 }
 
 // State is what the user is playing, without changing anything. A device the
@@ -435,6 +449,7 @@ func (s *Service) order(ctx context.Context, owner string, apply change, send dr
 	// Saying it anyway restarts what is already playing, which is what every
 	// device reporting the same end at the same moment would otherwise do.
 	if next.Same(state) {
+		s.ahead(h, owner, next)
 		return next, nil
 	}
 
@@ -457,6 +472,7 @@ func (s *Service) order(ctx context.Context, owner string, apply change, send dr
 			return State{}, err
 		}
 	}
+	s.ahead(h, owner, next)
 	return next, sendErr
 }
 
@@ -493,6 +509,7 @@ func (s *Service) quiet(ctx context.Context, owner string, apply change) (State,
 	if err := s.write(h, owner, next); err != nil {
 		return State{}, err
 	}
+	s.ahead(h, owner, next)
 	return next, nil
 }
 
@@ -513,6 +530,23 @@ func (s *Service) stock(ctx context.Context, owner string, state State) State {
 		return state
 	}
 	return state.Extend(found, short)
+}
+
+// ahead asks for the track that follows to be warmed when it, or where it is
+// going to play, is not what was last asked for.
+func (s *Service) ahead(h *owned, owner string, state State) {
+	if s.warm == nil {
+		return
+	}
+	track := state.Upcoming()
+	key := track + "\x00" + strings.Join(state.Devices, ",")
+	if key == h.warmed {
+		return
+	}
+	h.warmed = key
+	if track != "" {
+		s.warm.Warm(owner, state.Devices, track)
+	}
 }
 
 // hold serialises the orders of one user, so that two arriving together do not

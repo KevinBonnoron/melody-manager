@@ -598,7 +598,11 @@
     "mp3": "MP3 320kbps",
     "aac": "AAC 256kbps",
     "flac": "FLAC (sans perte)",
-    "wav": "WAV (non compressé)"
+    "wav": "WAV (non compressé)",
+    "crossfade": "Fondu enchaîné",
+    "crossfadeOff": "Désactivé",
+    "crossfadeSeconds_one": "{{count}} seconde",
+    "crossfadeSeconds_other": "{{count}} secondes"
   },
   "QueueSheet": {
     "title": "Queue de lecture",
