@@ -10,6 +10,7 @@ import { artistCollection } from '@/collections/artist.collection';
 import { trackCollection } from '@/collections/track.collection';
 import { trackPlayCollection } from '@/collections/track-play.collection';
 import { artistNames } from '@/hooks/use-library-index';
+import { useLoudnessNormalization } from '@/hooks/use-loudness-normalization';
 import { usePlayerQueue, usePlayerRead, usePlayerState } from '@/hooks/use-player-state';
 import { usePlayheadTime } from '@/hooks/use-playhead';
 import i18n from '@/i18n';
@@ -225,6 +226,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
   const loading = (playsHere && isLoading) || loadingElsewhere;
   const playhead = useMemo(() => playheadOf({ position: state.position, positionAt: state.positionAt, duration: currentTrack?.duration ?? 0, advancing, loading, media }), [state.position, state.positionAt, currentTrack?.duration, advancing, loading, media]);
   const currentTime = usePlayheadTime(playhead);
+  useLoudnessNormalization(audioElement, playsHere ? currentTrack : null);
 
   const stateRef = useRef<PlayerState>(state);
   useEffect(() => {
@@ -732,6 +734,8 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
   // biome-ignore lint/correctness/useExhaustiveDependencies: the audio element must only be created once
   useEffect(() => {
     const audio = new Audio();
+    // Web Audio hears a stream from another origin only when it was fetched with CORS.
+    audio.crossOrigin = 'anonymous';
     audio.volume = localVolume;
     audioRef.current = audio;
     setAudioElement(audio);

@@ -887,7 +887,8 @@
     "sections": {
       "account": "Account",
       "security": "Security",
-      "appearance": "Appearance"
+      "appearance": "Appearance",
+      "playback": "Playback"
     }
   },
   "PasswordField": {
@@ -1132,6 +1133,18 @@
     },
     "languageSaveError": "Could not save your language to your account. It is kept on this device only.",
     "saveError": "Could not save your appearance to your account. It is kept on this device only."
+  },
+  "Playback": {
+    "normalize": "Normalize volume",
+    "normalizeAbout": "Plays every track at the same perceived loudness, so a loud master no longer jumps out after a quiet one. Applies in the browser, on speakers and in the terminal player.",
+    "target": "Target level",
+    "targets": {
+      "quiet": "Quiet",
+      "normal": "Normal",
+      "loud": "Loud"
+    },
+    "targetAbout": "Loudness is measured by the server: in the background for tracks stored on disk, on first play for the others. A track not measured yet plays at its own level.",
+    "saveError": "Could not save your playback settings."
   },
   "DevicesPage": {
     "title": "Devices",
