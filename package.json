@@ -27,9 +27,9 @@
     "cap:assets": "bun run --cwd apps/client cap:assets"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.10",
-    "caniuse-lite": "1.0.30001833",
-    "typescript": "7.0.2"
+    "@biomejs/biome": "2.6.11",
+    "caniuse-lite": "1.0.30001835",
+    "typescript": "7.1.2"
   },
   "overrides": {
     "caniuse-lite": "$caniuse-lite"
