@@ -871,3 +871,16 @@ func TestMoveAfterAClearLeavesThePlayheadOnTheFirstQueuedTrack(t *testing.T) {
 		t.Fatalf("next = %q", got)
 	}
 }
+
+func TestShuffleOffAfterAClearLeavesNothingQueuedBehind(t *testing.T) {
+	s := State{List: []string{"a", "b"}, Playing: true}.Sound().Clear().Enqueue("x", "y", "z").
+		SetShuffle(true, reverse).Move("z", "x").SetShuffle(false, reverse)
+	if !reflect.DeepEqual(playOrder(s), []string{"x", "y", "z"}) || s.Track != "a" {
+		t.Fatalf("order = %v, state = %+v", playOrder(s), s)
+	}
+	for _, want := range []string{"x", "y", "z"} {
+		if s = s.Next(epoch); s.Track != want {
+			t.Fatalf("next = %q, want %q", s.Track, want)
+		}
+	}
+}

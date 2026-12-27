@@ -637,7 +637,9 @@ func (s State) Ended(now time.Time) State {
 }
 
 // SetShuffle rearranges the order without disturbing the track being played,
-// which stays where the playhead is and is not shuffled away under it.
+// which stays where the playhead is and is not shuffled away under it. When
+// what is playing has outlived the list, nothing queued has been heard yet, so
+// turning shuffle off starts again from the first of it.
 func (s State) SetShuffle(on bool, shuffle Shuffler) State {
 	s = s.Sound()
 	if s.Shuffle == on {
@@ -649,9 +651,14 @@ func (s State) SetShuffle(on bool, shuffle Shuffler) State {
 		at = s.Order[s.Index]
 	}
 
+	pending := s.heard() < 0
 	s.Shuffle = on
 	if !on {
 		s.Order = nil
+		if pending {
+			s.Index = 0
+			return s.Sound()
+		}
 		return s.Sound().playhead(at)
 	}
 	return s.reshuffle(at, shuffle)
