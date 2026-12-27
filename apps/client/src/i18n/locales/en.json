@@ -606,7 +606,26 @@
     "tracksCount_other": "{{count}} tracks",
     "clearAll": "Clear all",
     "emptyTitle": "No tracks in queue",
-    "emptyDescription": "Play an album or track to get started"
+    "emptyDescription": "Play an album or track to get started",
+    "saveAsPlaylist": "Save as playlist",
+    "saveTitle": "Save the queue as a playlist",
+    "saveDescription_one": "A new playlist with the {{count}} track in the queue, in the order it plays, including any added to keep the music going.",
+    "saveDescription_other": "A new playlist with the {{count}} tracks in the queue, in the order they play, including any added to keep the music going.",
+    "reorder": "Move {{title}}",
+    "remove": "Remove {{title}} from the queue",
+    "dragInstructions": "To move a track, press space or enter, use the up and down arrows to choose its place, then press space or enter again to drop it, or escape to cancel.",
+    "dragStart": "Picked up {{title}}, position {{position}} of {{count}}.",
+    "dragOver": "{{title}} moved to position {{position}} of {{count}}.",
+    "dragEnd": "{{title}} dropped at position {{position}} of {{count}}.",
+    "dragCancel": "Move cancelled, {{title}} is back where it was."
+  },
+  "QueueActions": {
+    "playNext": "Play next",
+    "addToQueue": "Add to queue",
+    "playingNext_one": "Will play next",
+    "playingNext_other": "{{count}} tracks will play next",
+    "queued_one": "Added to the queue",
+    "queued_other": "{{count}} tracks added to the queue"
   },
   "ProviderCard": {
     "local": {
@@ -1078,6 +1097,7 @@
     "addTo": "Add to a playlist",
     "added": "Added to \"{{name}}\"",
     "addError": "Could not add the track",
+    "tooMany": "A playlist holds at most {{max}} tracks, and there are {{count}}. Remove some from the queue first.",
     "newOne": "New playlist…"
   },
   "Library": {

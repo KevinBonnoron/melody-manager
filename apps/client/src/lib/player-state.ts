@@ -1,5 +1,7 @@
 import { playerClient } from '@/clients/player.client';
 import { subscribePlayhead } from '@/lib/device-presence';
+import { latestAnswer } from '@/lib/latest-answer';
+import { pendingEdits } from '@/lib/pending-edits';
 import { withPlayhead } from '@/lib/playhead-merge';
 import { pb } from '@/lib/pocketbase';
 import { measure } from '@/lib/server-clock';
@@ -21,13 +23,19 @@ const nothing: PlayerState = {
   now: '',
 };
 
+// What the server last said, and what is shown: the same, with the changes it
+// has not answered yet laid over it.
+let base: PlayerState = nothing;
 let state: PlayerState = nothing;
+const edits = pendingEdits<PlayerState>();
 let seen = false;
 // Counts what has been applied, so that an answer which was already on its way
 // when a newer one landed can be recognised as behind and dropped. Orders,
 // realtime and a read of the record all describe the same thing and none of
 // them arrives in order.
 let applied = 0;
+// The same without the playheads, which move the position and nothing else.
+let landed = 0;
 let watching: Promise<() => void> | null = null;
 const listeners = new Set<() => void>();
 
@@ -42,10 +50,48 @@ function announce() {
  * the same record, and whichever arrives last is the one that saw it last.
  */
 export function apply(next: PlayerState) {
-  state = next;
+  landed++;
+  hold(next);
+}
+
+function hold(next: PlayerState) {
+  base = next;
   seen = true;
   applied++;
+  show();
+}
+
+function agrees(answer: PlayerState): boolean {
+  const said = ({ track, playing, waiting, devices, list, order, index, shuffle, repeat }: PlayerState) => JSON.stringify([track, playing, waiting, devices, list, order, index, shuffle, repeat]);
+  return said(answer) === said(base);
+}
+
+/** give sends an order and holds what it answers, unless something newer has landed since. */
+export async function give(order: () => Promise<PlayerState>): Promise<void> {
+  const answer = await latestAnswer(order, { version: () => landed, agrees, read: () => playerClient.state() });
+  if (answer) {
+    apply(answer);
+  }
+}
+
+function show() {
+  state = edits.over(base);
   announce();
+}
+
+/**
+ * anticipate shows a change before the server has taken it, and keeps showing
+ * it over whatever arrives in the meantime. What it returns takes the change
+ * off once the server has answered: the answer has it by then, and a refusal
+ * leaves what the server last said, which is the change undone.
+ */
+export function anticipate(edit: (state: PlayerState) => PlayerState): () => void {
+  const drop = edits.add(edit);
+  show();
+  return () => {
+    drop();
+    show();
+  };
 }
 
 /** ready says whether the record has been read at least once. Until it has,
@@ -82,9 +128,9 @@ async function watch(): Promise<() => void> {
   void measure();
 
   const offPlayhead = subscribePlayhead((event) => {
-    const next = withPlayhead(state, event);
-    if (next !== state) {
-      apply(next);
+    const next = withPlayhead(base, event);
+    if (next !== base) {
+      hold(next);
     }
   });
 
