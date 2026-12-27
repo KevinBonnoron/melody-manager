@@ -1,5 +1,5 @@
 import type { PlayerState, Track } from '@/shared';
-import { moved, moveOf, queueable } from './queue-order';
+import { addable, moved, moveOf, queueable } from './queue-order';
 import { describe, expect, it } from 'bun:test';
 
 const record = (list: string[], order: number[], index = 0, track = list[order[index]]) => ({ list, order, index, track, shuffle: false }) as PlayerState;
@@ -72,5 +72,17 @@ describe('queueable', () => {
   it('leaves out tracks that cannot be played or were ignored, keeping the order', () => {
     const tracks = [track('a'), track('b', 'none'), track('c'), track('d')];
     expect(queueable(tracks, (id) => id === 'c').map((t) => t.id)).toEqual(['a', 'd']);
+  });
+});
+
+describe('addable', () => {
+  const tracks = [{ id: 'a' }, { id: 'b' }] as Track[];
+
+  it('leaves out the track being played', () => {
+    expect(addable(record(['a', 'b'], [0, 1]), tracks).map((track) => track.id)).toEqual(['b']);
+  });
+
+  it('keeps the track being played once it has outlived the list', () => {
+    expect(addable(record(['b'], [0], 0, 'a'), tracks).map((track) => track.id)).toEqual(['a', 'b']);
   });
 });

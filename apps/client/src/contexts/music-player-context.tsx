@@ -18,7 +18,7 @@ import { config } from '@/lib/config';
 import { getAlbumCoverUrl } from '@/lib/cover-url';
 import { checkAlive, getDevices, getMyDeviceId, subscribeCommands, subscribeDevices, subscribeRegistration } from '@/lib/device-presence';
 import { correctionFor, hasPlayingSpeaker } from '@/lib/drift';
-import { anticipate, apply, refresh, snapshot } from '@/lib/player-state';
+import { anticipate, apply, give, refresh, snapshot } from '@/lib/player-state';
 import type { Playhead } from '@/lib/playhead';
 import { playheadOf } from '@/lib/playhead';
 import { moved, type QueuePlacement } from '@/lib/queue-order';
@@ -235,7 +235,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 
   const send = useCallback(async (order: () => Promise<PlayerState>, whenLost: string): Promise<boolean> => {
     try {
-      apply(await order());
+      await give(order);
       return true;
     } catch (error) {
       console.error('the player refused an order', error);

@@ -8,6 +8,18 @@ export function queueable(tracks: readonly Track[], ignored: (id: string) => boo
   return tracks.filter((track) => track.availability !== 'none' && !ignored(track.id));
 }
 
+/** playingAt is the place in the list of the track being played, or undefined when that track has outlived the list. */
+function playingAt(state: PlayerState): number | undefined {
+  const here = state.order[state.index];
+  return here !== undefined && state.list[here] === state.track ? here : undefined;
+}
+
+/** addable leaves out the track being played, which the server does not move from under the playhead. */
+export function addable(state: PlayerState, tracks: readonly Track[]): Track[] {
+  const playing = playingAt(state) === undefined ? null : state.track;
+  return tracks.filter((track) => track.id !== playing);
+}
+
 /**
  * moveOf turns a drag from one row to another into the move the server takes:
  * the track, and the one it lands in front of, or null when it lands last.
@@ -37,8 +49,7 @@ export function moved(state: PlayerState, trackId: string, before: string | null
     return state;
   }
 
-  const here = state.order[state.index];
-  const playing = here !== undefined && state.list[here] === state.track ? here : undefined;
+  const playing = playingAt(state);
   const order = state.order.filter((at) => at !== from);
   const slot = to < 0 ? -1 : order.indexOf(to);
   order.splice(slot < 0 ? order.length : slot, 0, from);
