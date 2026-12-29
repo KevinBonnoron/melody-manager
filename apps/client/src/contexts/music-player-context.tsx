@@ -765,7 +765,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 
       const trackId = loadedRef.current;
       const playId = currentPlayIdRef.current;
-      if (!trackId || !playId || trackId === completedForRef.current || audio.duration <= 0 || listenedRef.current < audio.duration * COMPLETED_AT) {
+      if (!trackId || !playId || trackId === completedForRef.current || !(audio.duration > 0) || listenedRef.current < audio.duration * COMPLETED_AT) {
         return;
       }
 
