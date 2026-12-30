@@ -140,6 +140,24 @@ archive with `shasum -a 256 -c <checksum-file>` and extract it. In Finder,
 Control-click `melody-manager`, choose **Open**, then confirm with **Open**.
 macOS only asks for this override on the first launch.
 
+### Release candidates
+
+To test upcoming changes, replace `:latest` with `:rc` in Compose, then run
+`docker compose pull melody-manager` and `docker compose up -d`. To stay on a
+specific build, use a tag such as `:0.4.0-rc.2`. Use `--release v0.4.0-rc.2`
+with the client installer or pick a **Pre-release** on
+[GitHub](https://github.com/KevinBonnoron/melody-manager/releases) for the
+server, CLI, desktop and Android downloads.
+
+Use a separate data volume or back up `/app/pb_data` first. A candidate may
+migrate the database. Returning to `:latest` may require restoring that backup.
+
+Once release-please proposes a version, each PR merged into `main` with a
+`feat`, `fix`, `perf`, `revert` or breaking `!` commit affecting a shipped
+component gets a candidate. Numbering starts at `rc.1` for each proposed
+version. Documentation, routine maintenance and direct pushes don't publish
+candidates. Merging the release PR publishes the stable version.
+
 ## First run
 
 1. **Create your account.** The first one becomes the administrator.

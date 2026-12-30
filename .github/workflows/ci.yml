@@ -91,7 +91,9 @@ jobs:
       - name: Syntax
         run: bash -n install.sh
       - name: Shellcheck
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck && shellcheck install.sh
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck && shellcheck -x install.sh .github/scripts/*.sh
+      - name: Release channels and Android upgrades
+        run: bash .github/scripts/release.test.sh
       - name: Build local client release fixtures
         run: |
           mkdir -p /tmp/melody-release /tmp/melody-stub

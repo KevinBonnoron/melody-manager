@@ -28,12 +28,16 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      channel: ${{ steps.resolve.outputs.channel }}
+      base: ${{ steps.resolve.outputs.base }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
       - name: Resolve the release
+        id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -45,12 +49,13 @@ jobs:
           git fetch --no-tags origin main
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main ||
             { echo "::error::$GITHUB_SHA is not on main; only what reached main may be released"; exit 1; }
-          version="$(tr -d '[:space:]' < VERSION)"
-          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match VERSION $version"
-            exit 1
-          fi
-          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+          source .github/scripts/release.sh
+          version=$(<VERSION)
+          channel=$(release_channel "$GITHUB_REF_NAME" "$version") ||
+            { echo "::error::invalid release tag $GITHUB_REF_NAME for VERSION $version"; exit 1; }
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "base=v$version" >> "$GITHUB_OUTPUT"
+          if [[ $channel == stable ]] && ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
           fi
 
@@ -73,6 +78,7 @@ jobs:
   # in any order, and a rebuild of an older one must not take the site back.
   docs:
     needs: target
+    if: needs.target.outputs.channel == 'stable'
     runs-on: ubuntu-latest
     concurrency:
       group: pages
@@ -115,10 +121,9 @@ jobs:
         if: steps.latest.outputs.latest == 'true'
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
-  # The release exists already, created by release-please or by `target`; this
-  # attaches the files to it, leaving its notes as they are.
+  # A candidate becomes public only once its downloads are ready.
   release:
-    needs: build
+    needs: [target, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -158,6 +163,50 @@ jobs:
             android-artifacts/app-release.apk
             android-artifacts/app-release.aab
           draft: false
-          prerelease: false
+          prerelease: ${{ needs.target.outputs.channel == 'rc' }}
+          generate_release_notes: ${{ needs.target.outputs.channel == 'rc' }}
+          previous_tag: ${{ needs.target.outputs.channel == 'rc' && needs.target.outputs.base || '' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  promote:
+    needs: [target, release]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: promote-image-${{ needs.target.outputs.channel }}
+      queue: max
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Move the floating tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ needs.target.outputs.channel }}
+        run: |
+          set -euo pipefail
+          source .github/scripts/release.sh
+          if [[ $CHANNEL == rc ]]; then
+            refs=$(git ls-remote --tags --refs origin 'v*-rc.*' | cut -d/ -f3)
+            latest=$(latest_candidate "$refs")
+          else
+            latest=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          fi
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tags=()
+          for alias in $(floating_tags "$GITHUB_REF_NAME" "$latest"); do
+            tags+=(-t "$image:$alias")
+          done
+          if (( ${#tags[@]} )); then
+            docker buildx imagetools create "${tags[@]}" "$image:${GITHUB_REF_NAME#v}"
+          fi
