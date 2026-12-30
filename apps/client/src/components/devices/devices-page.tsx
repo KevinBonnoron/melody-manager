@@ -12,7 +12,7 @@ import { useUndecidedSpeakers } from '@/hooks/use-speakers';
 import { DeviceCard } from './device-card';
 import { DiscoveredSpeakersBanner } from './discovered-speakers-banner';
 import { OffDeviceCard } from './off-device-card';
-import { SpeakerAddressesDialog } from './speaker-addresses-dialog';
+import { SpeakerAddressesSheet } from './speaker-addresses-sheet';
 
 export function DevicesPage() {
   const { t } = useTranslation();
@@ -83,7 +83,7 @@ export function DevicesPage() {
         </section>
       )}
 
-      {configured && <SpeakerAddressesDialog provider={configured} title={providerInfo[configured.type]?.title ?? configured.type} open onOpenChange={(next) => !next && setConfiguring(null)} />}
+      {configured && <SpeakerAddressesSheet provider={configured} title={providerInfo[configured.type]?.title ?? configured.type} onClose={() => setConfiguring(null)} />}
     </div>
   );
 }

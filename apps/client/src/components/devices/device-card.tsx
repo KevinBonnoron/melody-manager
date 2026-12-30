@@ -50,7 +50,7 @@ export function DeviceCard({ provider, title, icon: Icon, found, onConfigure }: 
         {isAdmin && configId && <CardAction icon={Trash2} label={t('ProviderCardActions.removeServerSettings')} destructive onClick={() => setRemoveOpen(true)} />}
       </div>
 
-      {configId && <RemoveProviderConfigDialog configId={configId} title={title} open={removeOpen} onOpenChange={setRemoveOpen} beforeDelete={turnOff} />}
+      {configId && removeOpen && <RemoveProviderConfigDialog configId={configId} title={title} onClose={() => setRemoveOpen(false)} beforeDelete={turnOff} />}
     </div>
   );
 }

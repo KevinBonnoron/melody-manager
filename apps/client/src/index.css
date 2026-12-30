@@ -366,23 +366,12 @@
     }
   }
 
-  html {
-    scrollbar-gutter: stable;
-  }
-
   body {
     @apply bg-background text-foreground;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     font-feature-settings: "cv11", "ss01", "ss03";
   }
-
-  /* Nothing reserves the scrollbar's width here on purpose. Locking body scroll
-     for a dialog takes the scrollbar away, and react-remove-scroll makes up for
-     it with a matching margin, so the page does not shift. Reserving the width
-     as well was a second compensation, and it left an empty gutter down the
-     side of every page that does not scroll. Measured both ways, locked and
-     unlocked, scrolling and not: the page never moves. */
 }
 
 /* The scrollbar, in one place. It used to be defined twice: a purple one under

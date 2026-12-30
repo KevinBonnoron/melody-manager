@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { playlistsClient } from '@/clients/playlists.client';
 import { trackCollection } from '@/collections/track.collection';
-import { CreatePlaylistDialog } from '@/components/playlists/create-playlist-dialog';
+import { PlaylistFormSheet } from '@/components/playlists/playlist-form-sheet';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -139,7 +139,7 @@ export function TrackActionsCell({ track }: Props) {
         </DropdownMenu>
       </div>
 
-      <CreatePlaylistDialog open={createPlaylistOpen} onOpenChange={setCreatePlaylistOpen} trackIds={[track.id]} />
+      {createPlaylistOpen && <PlaylistFormSheet onClose={() => setCreatePlaylistOpen(false)} trackIds={[track.id]} />}
 
       {isAdmin && (
         <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>

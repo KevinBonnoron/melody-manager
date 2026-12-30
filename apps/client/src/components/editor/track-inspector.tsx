@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import type { TrackEdit } from '@/clients/tracks.client';
+import { FormSheet } from '@/components/ui/form-sheet';
 import { resolveAll, useGenresById, useLibraryIndex, useTracksById } from '@/hooks/use-library-index';
 import { type AlbumChoice, AlbumCombobox } from './album-combobox';
 import { ArtistMultiCombobox } from './artist-multi-combobox';
@@ -9,8 +10,7 @@ import { editErrorMessage } from './edit-errors';
 import { commonValue, genresResolved, sameList, sameSet } from './field-values';
 import { GenreMultiCombobox } from './genre-multi-combobox';
 import { Field, NumberInput, TextInput } from './inspector-fields';
-import { InspectorFrame } from './inspector-frame';
-import { inspector } from './inspector-store';
+import { inspector, useInspectorForm } from './inspector-store';
 import { editTracks } from './library-edits';
 import { selection } from './selection';
 import { useDraft } from './use-draft';
@@ -28,6 +28,7 @@ export function TrackInspector({ ids, initial }: { ids: string[]; initial?: Part
   // Saving a genre list built from a partial index would remove the genres it has not loaded.
   const genresReady = !loading.genres && genresResolved(tracks, genresById);
   const { draft, dirtyCount, reset, force, change, typed, read } = useDraft<TrackEdit>(initial);
+  const form = useInspectorForm(dirtyCount);
 
   const original = useMemo(() => {
     const genreNames = (genreIds: string[]) => genreIds.flatMap((id) => genresById.get(id)?.name ?? []);
@@ -75,11 +76,10 @@ export function TrackInspector({ ids, initial }: { ids: string[]; initial?: Part
       })
       .catch((error) => toast.error(editErrorMessage(error, t('Editor.saveError')), { action: { label: t('Editor.editAgain'), onClick: () => inspector.openGuarded('track', ids, set) } }));
     selection.clear();
-    inspector.close();
   };
 
   return (
-    <InspectorFrame title={tracks.length === 1 ? tracks[0].title : t('Editor.tracksTitle', { count: ids.length })} description={t('Editor.trackDescription')} dirty={dirtyCount} valid={valid} onSave={save}>
+    <FormSheet {...form} title={tracks.length === 1 ? tracks[0].title : t('Editor.tracksTitle', { count: ids.length })} description={t('Editor.trackDescription')} valid={valid} onSubmit={save}>
       <Field label={t('Editor.trackTitle')} htmlFor="inspector-title" dirty={title.dirty} onReset={() => reset('title')}>
         <TextInput id="inspector-title" state={title} invalid={title.value?.trim() === ''} onChange={(value) => typed('title', value, original.title)} />
       </Field>
@@ -107,6 +107,6 @@ export function TrackInspector({ ids, initial }: { ids: string[]; initial?: Part
       <Field label={t('Editor.genres')} dirty={genres.dirty} onReset={() => reset('genres')} hint={genresReady ? undefined : t('Editor.genresLoading')}>
         <GenreMultiCombobox value={genres.value ?? []} mixed={genres.mixed} disabled={!genresReady} onChange={(value) => change('genres', value, original.genres, sameSet)} />
       </Field>
-    </InspectorFrame>
+    </FormSheet>
   );
 }

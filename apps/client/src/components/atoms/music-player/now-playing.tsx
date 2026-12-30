@@ -36,7 +36,7 @@ export function NowPlaying({ open, onClose }: Props) {
     root.style.overflow = 'hidden';
 
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
         onClose();
       }
     };
