@@ -5,7 +5,8 @@ import { expect, test } from './support/test';
 async function choose(page: Page, name: string | RegExp, field: 'accent' | 'language', value: string) {
   const saved = page.waitForResponse((response) => {
     const request = response.request();
-    return response.url().includes('/api/collections/users/records/') && request.method() === 'PATCH' && request.postDataJSON()?.[field] === value;
+    const section = field === 'accent' ? 'appearance' : 'regional';
+    return response.url().includes('/api/collections/users/records/') && request.method() === 'PATCH' && request.postDataJSON()?.preferences?.[section]?.[field] === value;
   });
   await page.getByRole('button', { name, exact: typeof name === 'string' }).click();
   expect((await saved).ok()).toBe(true);
@@ -100,7 +101,7 @@ test('a different account does not inherit cached choices when a session disappe
       await expect(login.locator('html')).toHaveAttribute('data-accent', 'violet');
       await login.getByRole('button', { name: /Other/ }).click();
       await expect(login.getByRole('menuitem', { name: 'Log out' })).toBeVisible();
-      expect(await api.first('users', `email = "${email}"`)).toMatchObject({ accent: '', language: '' });
+      expect(await api.first('users', `email = "${email}"`)).toMatchObject({ preferences: null });
     } finally {
       await other.close();
     }
