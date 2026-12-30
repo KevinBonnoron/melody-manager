@@ -1,11 +1,11 @@
 import { type Announcements, closestCenter, DndContext, type DragEndEvent, KeyboardSensor, type Modifier, PointerSensor, useSensor, useSensors } from '@dnd-kit/core';
 import { SortableContext, sortableKeyboardCoordinates, verticalListSortingStrategy } from '@dnd-kit/sortable';
-import { ListMusic, ListPlus, ListX, Music2 } from 'lucide-react';
+import { ListMusic, ListPlus, ListX, Music2, X } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { PlaylistFormSheet } from '@/components/playlists/playlist-form-sheet';
 import { Button } from '@/components/ui/button';
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
+import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { useMusicPlayer } from '@/contexts/music-player-context';
 import { artistNames, useAlbumsById, useArtistsById } from '@/hooks/use-library-index';
 import { getAlbumCoverUrl } from '@/lib/cover-url';
@@ -52,24 +52,32 @@ export function QueueSheet({ open, onOpenChange, elevated }: QueueSheetProps) {
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right" className={`w-full sm:w-[420px] p-0 flex flex-col ${elevated ? 'z-[200]' : ''}`} overlayClassName={elevated ? 'z-[200]' : undefined}>
-        <SheetHeader className="px-5 pt-5 pb-4 pr-12 border-b border-border/50">
-          <SheetTitle className="flex items-center gap-2 text-base">
-            <ListMusic className="h-5 w-5" />
-            {t('QueueSheet.title')}
-          </SheetTitle>
-          <div className="flex items-center justify-between gap-2">
-            <SheetDescription className="whitespace-nowrap">{t('QueueSheet.tracksCount', { count: queue.length })}</SheetDescription>
+      <SheetContent side="right" showCloseButton={false} className={`w-full sm:w-[420px] p-0 flex flex-col ${elevated ? 'z-[200]' : ''}`} overlayClassName={elevated ? 'z-[200]' : undefined}>
+        <SheetHeader className="shrink-0 flex-row items-center justify-between gap-2 border-b border-border/50 px-4 py-4">
+          <div className="flex min-w-0 items-center gap-3">
+            <ListMusic className="hidden size-5 shrink-0 min-[360px]:block" />
+            <div>
+              <SheetTitle className="text-base">{t('QueueSheet.title')}</SheetTitle>
+              <SheetDescription>{t('QueueSheet.tracksCount', { count: queue.length })}</SheetDescription>
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
             {queue.length > 0 && (
-              <div className="flex items-center gap-1">
+              <>
                 <Button variant="ghost" size="icon-sm" onClick={() => setSaveOpen(true)} aria-label={t('QueueSheet.saveAsPlaylist')} title={t('QueueSheet.saveAsPlaylist')} className="text-muted-foreground hover:text-foreground">
                   <ListPlus />
                 </Button>
                 <Button variant="ghost" size="icon-sm" onClick={clearQueue} aria-label={t('QueueSheet.clearAll')} title={t('QueueSheet.clearAll')} className="text-muted-foreground hover:text-destructive">
                   <ListX />
                 </Button>
-              </div>
+                <span className="mx-1 h-4 w-px bg-border" />
+              </>
             )}
+            <SheetClose asChild>
+              <Button variant="ghost" size="icon-sm" aria-label={t('common.close')} title={t('common.close')} className="text-muted-foreground hover:text-foreground">
+                <X />
+              </Button>
+            </SheetClose>
           </div>
         </SheetHeader>
 
