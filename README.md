@@ -285,8 +285,9 @@ installation, configuration, Docker, speakers and the HTTP API.
 
 ## Development
 
-The repository ships a Nix dev shell with Go, Bun, Task, FFmpeg and yt-dlp. With
-[direnv](https://direnv.net), `direnv allow` loads it; otherwise `nix develop`.
+The repository ships a Nix dev shell with Go, Bun, Task, FFmpeg, yt-dlp and
+Deno. With [direnv](https://direnv.net), `direnv allow` loads it; otherwise
+`nix develop`.
 
 ```bash
 task dev

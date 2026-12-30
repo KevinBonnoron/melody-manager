@@ -2,7 +2,7 @@ version: '3'
 
 # Task runner for the Melody Manager monorepo (Go backend + Vite client).
 # Run inside the nix dev shell (direnv `use flake` loads it automatically), which
-# provides task, go, bun, ffmpeg and yt-dlp.
+# provides task, go, bun, ffmpeg, yt-dlp and deno.
 
 env:
   CGO_ENABLED: '0' # PocketBase uses pure-Go modernc.org/sqlite

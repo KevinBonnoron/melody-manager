@@ -38,14 +38,14 @@ ARG TARGETARCH
 # Pinned, not "latest": the layer cache would freeze whichever release was
 # current at first build, and a stale yt-dlp breaks YouTube playback. Keep in
 # step with flake.nix.
-ARG YTDLP_VERSION=2026.08.19
+ARG YTDLP_VERSION=2026.12.12
 RUN apk add --no-cache curl \
     && ARCH=$(case "$TARGETARCH" in arm64) echo linux_aarch64 ;; amd64) echo linux ;; *) echo "unsupported $TARGETARCH" >&2 && exit 1 ;; esac) \
     && curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/yt-dlp_${ARCH}" -o /yt-dlp \
     && chmod +x /yt-dlp
 
-# Target arch, unlike the build stages: this bun ships in the image.
-FROM oven/bun:1.4.5 AS bunruntime
+# Target arch, unlike the build stages: this deno ships in the image.
+FROM denoland/deno:bin-2.9.10 AS deno
 
 FROM debian:bookworm-slim AS final
 RUN apt-get update \
@@ -56,7 +56,7 @@ WORKDIR /app
 COPY --from=api /melody-api /app/melody-api
 COPY --from=ytdlp /yt-dlp /usr/local/bin/yt-dlp
 # yt-dlp needs a JavaScript runtime to solve YouTube's signature challenges.
-COPY --from=bunruntime /usr/local/bin/bun /usr/local/bin/bun
+COPY --from=deno /deno /usr/local/bin/deno
 
 ENV CONFIG_FILE=/config/config.json
 EXPOSE 8090
