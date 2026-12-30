@@ -9,7 +9,7 @@ import { MusicPlayerProvider } from '@/contexts/music-player-context';
 import { TaskProvider } from '@/contexts/task-context';
 import { isStandaloneClient } from '@/lib/client-target';
 import { pb } from '@/lib/pocketbase';
-import { LanguageProvider } from '@/providers/LanguageProvider';
+import { PreferencesProvider } from '@/providers/PreferencesProvider';
 import { ThemeProvider } from '@/providers/ThemeProvider';
 
 function RootComponent() {
@@ -31,8 +31,8 @@ function RootComponent() {
 
   return (
     <PocketBaseProvider pocketBase={pb}>
-      <LanguageProvider>
-        <ThemeProvider defaultTheme="dark" storageKey="melody-manager-theme">
+      <PreferencesProvider>
+        <ThemeProvider>
           <TooltipProvider>
             {pb.authStore.isValid && location.pathname !== '/login' ? (
               <TaskProvider>
@@ -46,7 +46,7 @@ function RootComponent() {
             <Toaster />
           </TooltipProvider>
         </ThemeProvider>
-      </LanguageProvider>
+      </PreferencesProvider>
     </PocketBaseProvider>
   );
 }

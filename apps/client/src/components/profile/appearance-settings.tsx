@@ -6,7 +6,7 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { LANGUAGES, type Language } from '@/i18n';
 import { cn } from '@/lib/utils';
-import { useLanguage } from '@/providers/LanguageProvider';
+import { useLanguage } from '@/providers/PreferencesProvider';
 import { ACCENTS, type Accent, PROGRESS_SHAPES, type ProgressShape, useTheme, WAVE_STYLES, type WaveStyle } from '@/providers/ThemeProvider';
 import { ProgressShapePreview } from './progress-shape-preview';
 

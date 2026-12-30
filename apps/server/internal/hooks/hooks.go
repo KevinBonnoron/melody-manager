@@ -71,15 +71,18 @@ func Register(app core.App, settings *config.Store) {
 	})
 
 	app.OnRecordCreateRequest("users").BindFunc(func(e *core.RecordRequestEvent) error {
+		info, err := e.RequestInfo()
+		if err != nil {
+			return err
+		}
+		if _, err := readPreferencePatch(e.RequestEvent, info); err != nil {
+			return err
+		}
 		if e.HasSuperuserAuth() || (e.Auth != nil && e.Auth.GetString("role") == "admin") {
 			return e.Next()
 		}
 
 		e.Record.Set("role", "")
-		info, err := e.RequestInfo()
-		if err != nil {
-			return err
-		}
 		provider, _ := e.Get(oauth2ProviderKey).(string)
 		viaOIDC := info.Context == core.RequestInfoContextOAuth2 && provider == auth.NameOIDC
 		return inRequestTransaction(e.RequestEvent, func(txApp core.App) error {
@@ -130,33 +133,55 @@ func Register(app core.App, settings *config.Store) {
 		})
 	})
 
+	app.OnRecordUpdate("users").BindFunc(func(e *core.RecordEvent) error {
+		// Password resets and other auth flows save records outside the PATCH hook.
+		e.Record.IgnoreUnchangedFields(true)
+		return e.Next()
+	})
+
 	app.OnRecordUpdateRequest("users").BindFunc(func(e *core.RecordRequestEvent) error {
-		if e.HasSuperuserAuth() {
-			return e.Next()
+		info, err := e.RequestInfo()
+		if err != nil {
+			return err
 		}
-		stored, err := e.App.FindRecordById("users", e.Record.Id)
+		patch, err := readPreferencePatch(e.RequestEvent, info)
 		if err != nil {
 			return err
 		}
 
-		auth := e.Auth
-		editorRole := ""
-		editingSomeoneElse := auth != nil && auth.Id != e.Record.Id
-		if auth != nil {
-			editorRole = auth.GetString("role")
-		}
-		e.Record.Set("role", roleAfterUpdate(stored.GetString("role"), e.Record.GetString("role"), editorRole, editingSomeoneElse))
+		return inRequestTransaction(e.RequestEvent, func(txApp core.App) error {
+			id := e.Request.PathValue("id")
+			user, err := txApp.FindRecordById("users", id)
+			if err != nil {
+				return err
+			}
 
-		if stored.GetString("role") == "admin" && e.Record.GetString("role") != "admin" {
-			return inRequestTransaction(e.RequestEvent, func(txApp core.App) error {
-				if err := requireAnotherAdmin(txApp, e.Record.Id); err != nil {
-					return err
+			// PocketBase loaded the form before the transaction. Rebase only submitted
+			// fields so even password validation uses the latest original record.
+			storedRole := user.GetString("role")
+			for key := range info.Body {
+				if key != "preferences" && e.Collection.Fields.GetByName(key) != nil {
+					user.SetRaw(key, e.Record.GetRaw(key))
 				}
-				return e.Next()
-			})
-		}
-
-		return e.Next()
+			}
+			if err := mergePreferences(user, patch); err != nil {
+				return err
+			}
+			if _, asked := info.Body["role"]; asked && !e.HasSuperuserAuth() {
+				editorRole := ""
+				if e.Auth != nil {
+					editorRole = e.Auth.GetString("role")
+				}
+				user.Set("role", roleAfterUpdate(storedRole, user.GetString("role"), editorRole, e.Auth != nil && e.Auth.Id != id))
+				if storedRole == "admin" && user.GetString("role") != "admin" {
+					if err := requireAnotherAdmin(txApp, id); err != nil {
+						return err
+					}
+				}
+			}
+			e.Record = user
+			return e.Next()
+		})
 	})
 
 	app.OnRecordDeleteRequest("users").BindFunc(func(e *core.RecordRequestEvent) error {
