@@ -44,7 +44,7 @@ export function TrackGrid({ tracks, provider }: Props) {
   }
 
   return (
-    <CardGrid items={filteredTracks} getKey={(track) => track.id} className="gap-2 sm:gap-3 [grid-template-columns:repeat(auto-fill,minmax(150px,1fr))]" fallbackHeight={246}>
+    <CardGrid items={filteredTracks} getKey={(track) => track.id} fallbackHeight={246}>
       {(track) => <TrackCard track={track} onPlay={handlePlayTrack} isPlaying={nowPlaying?.id === track.id && isPlaying} isLoading={currentTrack?.id === track.id && isLoading} />}
     </CardGrid>
   );

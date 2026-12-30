@@ -104,7 +104,7 @@ export function ArtistPage({ artistId }: Props) {
                 items.length > 0 && (
                   <div key={key} className="mb-8">
                     <h2 className="text-2xl font-bold mb-4">{title}</h2>
-                    <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2 sm:gap-3">
+                    <div className="media-grid">
                       {items.map((album) => (
                         <AlbumCard key={album.id} album={album} />
                       ))}

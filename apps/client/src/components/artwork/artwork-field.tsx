@@ -6,6 +6,7 @@ import { type ArtworkKind, artworkClient } from '@/clients/artwork.client';
 import { Button } from '@/components/ui/button';
 import { useAlbum } from '@/hooks/use-album';
 import { useArtist } from '@/hooks/use-artists';
+import { useDateFormatter } from '@/hooks/use-date-formatter';
 import { getAlbumCoverUrl, getArtistCoverUrl } from '@/lib/cover-url';
 import { cn } from '@/lib/utils';
 import { Field } from '../editor/inspector-fields';
@@ -64,7 +65,8 @@ function usePreview(saved: string | undefined, change: ArtworkChange | undefined
 }
 
 function ArtworkBlock({ kind, id, name, saved, missedAt, change, onChange }: Omit<Props, 'id'> & { id: string; name: string; saved?: string; missedAt?: string }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
+  const formatDate = useDateFormatter();
   const fileInput = useRef<HTMLInputElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -128,7 +130,7 @@ function ArtworkBlock({ kind, id, name, saved, missedAt, change, onChange }: Omi
   };
 
   const removeChange: ArtworkChange | undefined = saved ? { type: 'remove' } : undefined;
-  const missed = !imageUrl && missedAt ? formatDate(missedAt, i18n.language) : undefined;
+  const missed = !imageUrl && missedAt ? formatDate(missedAt) : undefined;
   return (
     <div onPaste={onPaste}>
       <Field label={t(`Artwork.titles.${kind}`)} dirty={change !== undefined} onReset={() => onChange(undefined)}>
@@ -189,9 +191,4 @@ function isHttpUrl(value: string) {
   } catch {
     return false;
   }
-}
-
-function formatDate(value: string, language: string) {
-  const date = new Date(value.replace(' ', 'T'));
-  return Number.isNaN(date.getTime()) ? undefined : date.toLocaleDateString(language, { day: '2-digit', month: 'short', year: 'numeric' });
 }

@@ -1,5 +1,6 @@
 {
   "common": {
+    "new": "Nouveau",
     "cancel": "Annuler",
     "close": "Fermer",
     "signOutError": "Impossible de se connecter. Vérifiez votre connexion et réessayez.",
@@ -897,21 +898,20 @@
     "title": "Profil",
     "description": "Gérer les paramètres de votre compte",
     "name": "Nom",
-    "save": "Enregistrer",
+    "back": "Retour au profil",
+    "edit": "Modifier le profil",
+    "photo": "Changer de photo",
     "changePassword": "Changer le mot de passe",
     "currentPassword": "Mot de passe actuel",
     "newPassword": "Nouveau mot de passe",
     "confirmPassword": "Confirmer le nouveau mot de passe",
     "updatePassword": "Mettre à jour le mot de passe",
-    "nameUpdated": "Nom mis à jour avec succès",
-    "nameUpdateError": "Impossible de mettre à jour le nom",
+    "updated": "Profil mis à jour",
+    "updateError": "Impossible de mettre à jour le profil",
     "passwordUpdated": "Mot de passe mis à jour avec succès",
     "passwordUpdateError": "Impossible de mettre à jour le mot de passe",
     "invalidOldPassword": "Le mot de passe actuel est incorrect",
-    "passwordTooShort": "Le mot de passe doit contenir au moins 8 caractères",
     "passwordsMismatch": "Les mots de passe ne correspondent pas",
-    "avatarUpdated": "Avatar mis à jour avec succès",
-    "avatarUpdateError": "Impossible de mettre à jour l'avatar",
     "connectedDevices": "Appareils connectés",
     "connectedDevicesDescription": "Consultez vos sessions actives et déconnectez un autre appareil sans interrompre celle-ci.",
     "sessionsLoading": "Chargement des sessions...",
@@ -928,7 +928,10 @@
     "sections": {
       "account": "Compte",
       "security": "Sécurité",
-      "appearance": "Apparence"
+      "appearance": "Apparence",
+      "playback": "Lecture",
+      "library": "Bibliothèque",
+      "region": "Langue et région"
     }
   },
   "PasswordField": {
@@ -1129,6 +1132,31 @@
     "unignore": "Ne plus ignorer"
   },
   "Appearance": {
+    "intro": "Vos modifications sont enregistrées automatiquement.",
+    "names": { "melody": "Melody", "studio": "Studio", "vinyl": "Vinyl", "prism": "Prism" },
+    "about": {
+      "melody": "Cartes arrondies et lecteur flottant",
+      "studio": "Grille compacte et console fixe",
+      "vinyl": "Pochettes de disques et boutons hi-fi",
+      "prism": "Verre dépoli et halo de la pochette"
+    },
+    "active": "Actif",
+    "reset": "Réinitialiser le style",
+    "resetHint": "Rétablir la couleur, la densité, la taille des pochettes et la barre de progression du thème",
+    "density": "Densité",
+    "auto": "Selon le thème",
+    "compact": "Compacte",
+    "comfortable": "Aérée",
+    "coverSize": "Taille des pochettes",
+    "small": "Petite",
+    "medium": "Moyenne",
+    "large": "Grande",
+    "defaultTab": "Onglet par défaut",
+    "metadata": "Détails des cartes",
+    "metadataAbout": "Afficher les informations complémentaires sous les titres.",
+    "dateFormat": "Format de date",
+    "automatic": "Selon la langue",
+    "waveStyle": "Style de l’onde",
     "mode": "Mode",
     "light": "Clair",
     "dark": "Sombre",
@@ -1172,7 +1200,7 @@
       "fr": "Français"
     },
     "languageSaveError": "Impossible d'enregistrer la langue sur votre compte. Elle n'est gardée que sur cet appareil.",
-    "saveError": "Impossible d'enregistrer l'apparence sur votre compte. Elle n'est gardée que sur cet appareil."
+    "saveError": "Impossible d’enregistrer vos préférences sur votre compte. Elles sont conservées sur cet appareil."
   },
   "DevicesPage": {
     "title": "Appareils",

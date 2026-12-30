@@ -1,117 +1,110 @@
-import { Check, Monitor, Moon, Sun } from 'lucide-react';
+import { Check, Monitor, Moon, RotateCcw, Sun } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { MediaCard } from '@/components/library/media-card';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { Label } from '@/components/ui/label';
-import { Switch } from '@/components/ui/switch';
-import { LANGUAGES, type Language } from '@/i18n';
-import { cn } from '@/lib/utils';
-import { useLanguage } from '@/providers/PreferencesProvider';
-import { ACCENTS, type Accent, PROGRESS_SHAPES, type ProgressShape, useTheme, WAVE_STYLES, type WaveStyle } from '@/providers/ThemeProvider';
-import { ProgressShapePreview } from './progress-shape-preview';
+import { accents, defaults, densities, skins } from '@/lib/preferences';
+import { usePreferences } from '@/providers/PreferencesProvider';
+import type { Skin } from '@/providers/ThemeProvider';
+import { Choices, Setting } from './preferences';
+import './appearance.css';
 
-const MODES = [
-  { id: 'light' as const, icon: Sun },
-  { id: 'dark' as const, icon: Moon },
-  { id: 'system' as const, icon: Monitor },
+const modes = { light: Sun, dark: Moon, system: Monitor };
+const albums = [
+  { title: 'Daybreak', artist: 'Fjord', year: 2025 },
+  { title: 'Circles', artist: 'Oran', year: 2024 },
+  { title: 'Horizon', artist: 'Iris Lake', year: 2022 },
 ];
+
+function ThemeSample({ skin }: { skin: Skin }) {
+  return (
+    <div className="theme-sample" aria-hidden="true">
+      <div className="sample-row">
+        {albums.map(({ title, artist, year }) => (
+          <MediaCard key={title} skin={skin} kind="album" artwork={<div className={`sample-art ${title.toLowerCase()}`} />} title={title} subtitle={artist} details={year} />
+        ))}
+      </div>
+    </div>
+  );
+}
 
 export function AppearanceSettings() {
   const { t } = useTranslation();
-  const { theme, setTheme, accent, setAccent, progressShape, setProgressShape, progressCursor, setProgressCursor, waveStyle, setWaveStyle } = useTheme();
-  const { language, setLanguage } = useLanguage();
-
+  const { preferences, update } = usePreferences();
+  const { theme, mode, accent, density } = preferences.appearance;
+  const resetAppearance = () =>
+    update({
+      appearance: { accent: defaults.appearance.accent, density: defaults.appearance.density },
+      library: { coverSize: defaults.library.coverSize },
+      playback: defaults.playback,
+    });
   return (
     <div className="space-y-4">
-      <Card className="space-y-2 p-4">
-        <h3 className="font-semibold">{t('Appearance.mode')}</h3>
-        <div className="flex flex-wrap gap-2">
-          {MODES.map(({ id, icon: Icon }) => (
-            <Button key={id} type="button" variant={theme === id ? 'default' : 'outline'} size="sm" aria-pressed={theme === id} onClick={() => setTheme(id)}>
-              <Icon className="h-4 w-4 mr-1.5" />
-              {t(`Appearance.${id}`)}
-            </Button>
-          ))}
-        </div>
-      </Card>
-
-      <Card className="space-y-2 p-4">
-        <h3 className="font-semibold">{t('Appearance.language')}</h3>
-        <div className="flex flex-wrap gap-2">
-          <Button type="button" variant={language === '' ? 'default' : 'outline'} size="sm" aria-pressed={language === ''} onClick={() => setLanguage('')}>
-            {t('Appearance.languages.browser')}
-          </Button>
-          {LANGUAGES.map((id: Language) => (
-            <Button key={id} type="button" variant={language === id ? 'default' : 'outline'} size="sm" aria-pressed={language === id} onClick={() => setLanguage(id)}>
-              {t(`Appearance.languages.${id}`)}
-            </Button>
-          ))}
-        </div>
-      </Card>
-
-      <Card className="space-y-2 p-4">
-        <h3 className="font-semibold">{t('Appearance.colour')}</h3>
-        <div className="flex flex-wrap gap-2">
-          {ACCENTS.map((value: Accent) => (
-            <button
-              key={value}
-              type="button"
-              data-accent={value}
-              aria-label={t(`Appearance.accents.${value}`)}
-              title={t(`Appearance.accents.${value}`)}
-              aria-pressed={accent === value}
-              onClick={() => setAccent(value)}
-              className={cn('grid h-9 w-9 place-items-center rounded-full bg-primary text-primary-foreground ring-offset-2 ring-offset-background transition-transform hover:scale-105', accent === value && 'ring-2 ring-foreground')}
-            >
-              {accent === value && <Check className="h-4 w-4" />}
-            </button>
-          ))}
-        </div>
-      </Card>
-
-      <Card className="space-y-2 p-4">
-        <h3 className="font-semibold">{t('Appearance.progress')}</h3>
-        <div className="grid gap-2 sm:grid-cols-3">
-          {PROGRESS_SHAPES.map((id: ProgressShape) => (
-            <div key={id} className={cn('group relative flex flex-col rounded-lg border transition-colors', progressShape === id ? 'border-primary bg-primary-soft' : 'border-border hover:border-muted-foreground/40')}>
-              <button type="button" aria-pressed={progressShape === id} aria-label={t(`Appearance.progressShapes.${id}`)} onClick={() => setProgressShape(id)} className="absolute inset-0 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring/50" />
-              <div className={cn('pointer-events-none relative flex flex-1 flex-col items-start gap-2 p-3', progressShape === id ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground')}>
-                <ProgressShapePreview shape={id} waveStyle={waveStyle} cursor={progressCursor} />
-                <span className="text-[13px] font-medium text-foreground">{t(`Appearance.progressShapes.${id}`)}</span>
-                <span className="text-[11px] leading-snug text-muted-foreground">{t(`Appearance.progressAbout.${id}`)}</span>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-[13px] text-muted-foreground">{t('Appearance.intro')}</p>
+        <Button size="sm" variant="ghost" className="text-xs text-muted-foreground" title={t('Appearance.resetHint')} onClick={resetAppearance}>
+          <RotateCcw />
+          {t('Appearance.reset')}
+        </Button>
+      </div>
+      <div className="grid grid-cols-2 gap-2 sm:gap-4">
+        {skins.map((id) => (
+          <div key={id} className="theme-option relative grid grid-rows-[auto_1fr] overflow-hidden" data-skin={id} data-selected={id === theme}>
+            <ThemeSample skin={id} />
+            <div className="p-2.5 sm:px-4 sm:py-3">
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <button type="button" className="text-sm font-semibold after:absolute after:inset-0 focus-visible:outline-none sm:text-base" onClick={() => update({ appearance: { theme: id } })} aria-pressed={id === theme} aria-label={t(`Appearance.names.${id}`)} aria-describedby={`theme-${id}`}>
+                  {t(`Appearance.names.${id}`)}
+                </button>
+                {id === theme && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--ink-accent)]">
+                    <Check className="size-3.5" strokeWidth={3} />
+                    {t('Appearance.active')}
+                  </span>
+                )}
               </div>
-              {id === 'wave' && (
-                <div className="pointer-events-none relative flex gap-1 border-t border-inherit px-3 py-2">
-                  {WAVE_STYLES.map((style: WaveStyle) => (
-                    <Button
-                      key={style}
-                      type="button"
-                      size="xs"
-                      className="pointer-events-auto"
-                      variant={progressShape === 'wave' && waveStyle === style ? 'default' : 'outline'}
-                      aria-pressed={progressShape === 'wave' && waveStyle === style}
-                      onClick={() => {
-                        setWaveStyle(style);
-                        setProgressShape('wave');
-                      }}
-                    >
-                      {t(`Appearance.waveStyles.${style}`)}
-                    </Button>
-                  ))}
-                </div>
-              )}
+              <p id={`theme-${id}`} className="mt-0.5 text-xs text-muted-foreground">
+                {t(`Appearance.about.${id}`)}
+              </p>
             </div>
-          ))}
-        </div>
-        <div className={cn('flex items-center justify-between gap-3 rounded-lg border border-border p-3', progressShape === 'plain' && 'opacity-50')}>
-          <div className="min-w-0">
-            <Label htmlFor="progress-cursor" className="text-[13px] font-medium">
-              {t('Appearance.progressCursor')}
-            </Label>
-            <p className="text-[11px] leading-snug text-muted-foreground">{progressShape === 'plain' ? t('Appearance.progressCursorPlain') : t('Appearance.progressCursorAbout')}</p>
           </div>
-          <Switch id="progress-cursor" checked={progressCursor} onCheckedChange={setProgressCursor} disabled={progressShape === 'plain'} />
-        </div>
+        ))}
+      </div>
+      <Card className="gap-0 divide-y py-0">
+        <Choices
+          label={t('Appearance.mode')}
+          options={['light', 'dark', 'system']}
+          value={mode}
+          onChange={(mode) => update({ appearance: { mode } })}
+          render={(mode) => {
+            const Icon = modes[mode];
+            return (
+              <>
+                <Icon className="size-3.5" />
+                {t(`Appearance.${mode}`)}
+              </>
+            );
+          }}
+        />
+        <Setting label={t('Appearance.colour')}>
+          <div className="flex flex-wrap gap-2 sm:gap-3">
+            {accents.map((value) => (
+              <button
+                type="button"
+                key={value}
+                data-accent={value}
+                aria-label={t(`Appearance.accents.${value}`)}
+                title={t(`Appearance.accents.${value}`)}
+                aria-pressed={accent === value}
+                onClick={() => update({ appearance: { accent: value } })}
+                className="grid size-6 place-items-center rounded-full bg-primary text-primary-foreground ring-offset-2 ring-offset-card aria-pressed:ring-2 aria-pressed:ring-foreground sm:size-7"
+              >
+                {value === accent && <Check className="size-4" />}
+              </button>
+            ))}
+          </div>
+        </Setting>
+        <Choices label={t('Appearance.density')} options={densities} value={density} onChange={(density) => update({ appearance: { density } })} render={(id) => t(`Appearance.${id}`)} />
       </Card>
     </div>
   );

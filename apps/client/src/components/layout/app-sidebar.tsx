@@ -1,14 +1,15 @@
 import { Link, useLocation } from '@tanstack/react-router';
-import { ChartNoAxesColumn, History, Home, Library, PanelLeft, Search, Share2, SlidersHorizontal, User, UserCircle, Users } from 'lucide-react';
+import { AudioLines, ChartNoAxesColumn, Disc3, History, Home, Library, PanelLeft, Search, Share2, SlidersHorizontal, UserCircle, Users } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
+import { NewBadge, useNewFeature } from '@/components/atoms/new-feature';
+import { UserAvatar } from '@/components/atoms/user-avatar';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarRail, useSidebar } from '@/components/ui/sidebar';
 import { useAuthUser } from '@/hooks/use-auth-user';
-import { config } from '@/lib/config';
 import { cn, getModifierKey } from '@/lib/utils';
+import { useTheme } from '@/providers/ThemeProvider';
 import { ChangeServerFallbackDialog, ChangeServerMenuItem } from './change-server-menu-item';
 import { SidebarDevices } from './sidebar-devices';
 import { SidebarPlatforms } from './sidebar-platforms';
@@ -19,6 +20,7 @@ export function AppSidebar() {
   const { toggleSidebar } = useSidebar();
   const location = useLocation();
   const user = useAuthUser();
+  const { isNew } = useNewFeature('profileThemes');
   const [confirmLocalServerSwitch, setConfirmLocalServerSwitch] = useState(false);
   const navItems = [
     { title: t('AppSidebar.home'), href: '/', icon: Home },
@@ -41,23 +43,17 @@ export function AppSidebar() {
     return location.pathname.startsWith(href);
   };
 
-  const getInitials = (name: string) => {
-    return name
-      .split(' ')
-      .map((n) => n[0])
-      .join('')
-      .toUpperCase()
-      .slice(0, 2);
-  };
-
-  const avatarUrl = user?.avatar ? `${config.pb.url}/api/files/_pb_users_auth_/${user.id}/${user.avatar}` : undefined;
+  const { skin } = useTheme();
+  const Mark = skin === 'vinyl' ? Disc3 : AudioLines;
 
   return (
     <Sidebar collapsible="icon" variant="sidebar">
       <SidebarHeader className="h-16 border-b p-0 flex items-center justify-center">
         <div className="flex w-full items-center gap-2 px-4 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
-          <span className="truncate text-[15px] font-semibold tracking-tight group-data-[collapsible=icon]:hidden">Melody Manager</span>
-          <img src="/icon.svg" alt="Melody Manager" className="hidden h-8 w-8 shrink-0 group-data-[collapsible=icon]:block" />
+          <span className="brand-mark grid size-8 shrink-0 place-items-center rounded-md bg-primary text-primary-foreground">
+            <Mark className="size-5" />
+          </span>
+          <span className="brand-name truncate text-[15px] font-semibold tracking-tight group-data-[collapsible=icon]:hidden">Melody Manager</span>
         </div>
       </SidebarHeader>
 
@@ -165,12 +161,12 @@ export function AppSidebar() {
           <SidebarMenuItem>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <SidebarMenuButton size="lg" tooltip={user?.name || 'User'}>
-                  <Avatar className="h-8 w-8">
-                    {avatarUrl && <AvatarImage src={avatarUrl} alt={user?.name || 'User'} />}
-                    <AvatarFallback className="bg-gradient-to-br from-primary to-accent text-primary-foreground">{user?.name ? getInitials(user.name) : <User className="h-4 w-4" />}</AvatarFallback>
-                  </Avatar>
-                  <span>{user?.name || 'User'}</span>
+                <SidebarMenuButton size="lg" tooltip={user?.name || 'User'} aria-description={isNew ? t('common.new') : undefined}>
+                  <span className="relative shrink-0">
+                    <UserAvatar user={user} className="text-xs" />
+                    {isNew && <NewBadge dot />}
+                  </span>
+                  <span className="truncate">{user?.name || 'User'}</span>
                 </SidebarMenuButton>
               </DropdownMenuTrigger>
               <DropdownMenuContent className="w-56" align="end" side="top">
@@ -185,6 +181,7 @@ export function AppSidebar() {
                   <DropdownMenuItem>
                     <UserCircle className="mr-2 h-4 w-4" />
                     <span>{t('ProfilePage.title')}</span>
+                    {isNew && <NewBadge />}
                   </DropdownMenuItem>
                 </Link>
                 <DropdownMenuSeparator />

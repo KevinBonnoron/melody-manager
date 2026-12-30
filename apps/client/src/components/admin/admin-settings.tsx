@@ -6,6 +6,7 @@ import { configClient } from '@/clients/config.client';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
+import { useDateFormatter } from '@/hooks/use-date-formatter';
 import type { ServerConfig } from '@/shared';
 import { AdminOidcSettings } from './admin-oidc-settings';
 
@@ -22,6 +23,7 @@ function isLoopback(rawUrl: string): boolean {
 
 export function AdminSettings() {
   const { t } = useTranslation();
+  const formatDate = useDateFormatter();
   const [config, setConfig] = useState<ServerConfig | null>(null);
   const [path, setPath] = useState('');
   const [build, setBuild] = useState<{ revision: string; builtAt: string } | null>(null);
@@ -176,7 +178,7 @@ export function AdminSettings() {
       {build && (
         <p className="text-[12px] text-muted-foreground">
           {t('AdminSettings.build')} <span className="font-mono">{build.revision}</span>
-          {build.builtAt && ` · ${new Date(build.builtAt).toLocaleString()}`}
+          {build.builtAt && ` · ${formatDate(build.builtAt, true)}`}
         </p>
       )}
     </div>

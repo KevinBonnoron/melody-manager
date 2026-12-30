@@ -5,19 +5,20 @@ import { Button } from '@/components/ui/button';
 interface Props {
   isPlaying: boolean;
   isLoading?: boolean;
+  mobile?: boolean;
   onToggle: () => void;
 }
 
-export function PlayButton({ isPlaying, isLoading = false, onToggle }: Props) {
+export function PlayButton({ isPlaying, isLoading = false, mobile = false, onToggle }: Props) {
   const { t } = useTranslation();
   return (
     <Button
       variant="default"
       size="icon"
-      className="h-10 w-10 rounded-full shadow-[0_4px_12px_var(--primary-glow)] hover:scale-105 transition-transform"
+      className="player-play h-10 w-10 rounded-full shadow-[0_4px_12px_var(--primary-glow)] motion-safe:hover:scale-105 transition-transform"
       onClick={onToggle}
-      disabled={isLoading}
-      aria-label={isLoading ? t('MusicPlayer.loadingPlayback') : isPlaying ? t('MusicPlayer.pause') : t('MusicPlayer.play')}
+      disabled={isLoading && !mobile}
+      aria-label={mobile ? t('MusicPlayer.playPause') : isLoading ? t('MusicPlayer.loadingPlayback') : isPlaying ? t('MusicPlayer.pause') : t('MusicPlayer.play')}
       aria-pressed={isPlaying}
       aria-busy={isLoading || undefined}
     >

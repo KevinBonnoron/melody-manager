@@ -17,7 +17,6 @@ import { useSmartPlaylists } from '@/hooks/use-playlists';
 import type { Album, Artist, Playlist } from '@/shared';
 
 const RECENT_LIMIT = 6;
-const CAROUSEL = '-mx-3 flex snap-x gap-3 overflow-x-auto px-3 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0 [&>*]:snap-start md:mx-0 md:grid md:overflow-visible md:px-0 md:[&>*]:w-auto';
 function sortByCreatedDesc<T extends { created: string }>(items: T[]): T[] {
   return [...items].sort((a, b) => new Date(b.created).getTime() - new Date(a.created).getTime());
 }
@@ -36,21 +35,13 @@ export function HomePage() {
   const showEncore = encoreYear !== undefined && plays.some((play) => new Date(play.created).getFullYear() === encoreYear);
 
   return (
-    <div className="space-y-10">
+    <div className="media-sections">
       {showEncore && <EncoreBanner year={encoreYear} />}
-      <RecentSection<Playlist> title={t('HomePage.smartPlaylists')} items={sortedSmartPlaylists} isLoading={isLoadingPlaylists} gridClassName="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-3" renderItem={(playlist) => <PlaylistCard key={playlist.id} playlist={playlist} />} />
+      <RecentSection<Playlist> title={t('HomePage.smartPlaylists')} items={sortedSmartPlaylists} isLoading={isLoadingPlaylists} gridClassName="media-grid" renderItem={(playlist) => <PlaylistCard key={playlist.id} playlist={playlist} />} />
 
-      <RecentSection<Artist>
-        title={t('HomePage.recentArtists')}
-        items={sortedArtists}
-        isLoading={isLoadingArtists}
-        gridClassName={`${CAROUSEL} [&>*]:w-[100px] md:grid-cols-[repeat(auto-fill,minmax(110px,1fr))] md:gap-4`}
-        skeletonVariant="circular"
-        selectable="artist"
-        renderItem={(artist) => <ArtistCard key={artist.id} artist={artist} />}
-      />
+      <RecentSection<Artist> title={t('HomePage.recentArtists')} items={sortedArtists} isLoading={isLoadingArtists} gridClassName="media-grid media-grid-artists media-carousel" skeletonVariant="circular" selectable="artist" renderItem={(artist) => <ArtistCard key={artist.id} artist={artist} />} />
 
-      <RecentSection<Album> title={t('HomePage.recentAlbums')} items={sortedAlbums} isLoading={isLoadingAlbums} gridClassName={`${CAROUSEL} [&>*]:w-[150px] md:grid-cols-[repeat(auto-fill,minmax(150px,1fr))]`} selectable="album" renderItem={(album) => <AlbumCard key={album.id} album={album} />} />
+      <RecentSection<Album> title={t('HomePage.recentAlbums')} items={sortedAlbums} isLoading={isLoadingAlbums} gridClassName="media-grid media-carousel" selectable="album" renderItem={(album) => <AlbumCard key={album.id} album={album} />} />
     </div>
   );
 }
@@ -62,7 +53,7 @@ interface RecentSectionProps<T> {
   items: T[];
   isLoading: boolean;
   renderItem: (item: T) => React.ReactNode;
-  gridClassName?: string;
+  gridClassName: string;
   skeletonVariant?: 'default' | 'circular';
   selectable?: SelectionKind;
 }
@@ -77,11 +68,11 @@ function RecentSection<T extends { id: string }>({ title, items, isLoading, rend
 
   const hasMore = !isMobile && items.length > RECENT_LIMIT;
   const displayItems = isMobile ? items.slice(0, MOBILE_LIMIT) : expanded ? items : items.slice(0, RECENT_LIMIT);
-  const grid = <div className={gridClassName ?? 'grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2 sm:gap-3'}>{displayItems.map(renderItem)}</div>;
+  const grid = <div className={gridClassName}>{displayItems.map(renderItem)}</div>;
   return (
     <section>
       <div className="flex items-center justify-between mb-4">
-        <h3 className="text-lg font-semibold">{title}</h3>
+        <h3 className="media-heading text-lg font-semibold">{title}</h3>
         {hasMore && (
           <Button variant="ghost" size="sm" onClick={() => setExpanded((prev) => !prev)} className="text-muted-foreground hover:text-foreground">
             {expanded ? t('LibraryPage.showLess') : t('LibraryPage.seeMore')}

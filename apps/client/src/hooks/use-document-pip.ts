@@ -45,14 +45,21 @@ function adoptPageStyles(target: Window): () => void {
   target.document.body.style.margin = '0';
   target.document.body.style.overflow = 'hidden';
 
+  const attributes = ['class', 'data-accent', 'data-skin', 'data-density', 'data-cover-size', 'data-metadata'];
   const syncTheme = () => {
-    target.document.documentElement.className = root.className;
-    target.document.documentElement.dataset.accent = root.dataset.accent ?? '';
+    for (const name of attributes) {
+      const value = root.getAttribute(name);
+      if (value === null) {
+        target.document.documentElement.removeAttribute(name);
+      } else {
+        target.document.documentElement.setAttribute(name, value);
+      }
+    }
   };
 
   syncTheme();
   const observer = new MutationObserver(syncTheme);
-  observer.observe(root, { attributes: true, attributeFilter: ['class', 'data-accent'] });
+  observer.observe(root, { attributes: true, attributeFilter: attributes });
   return () => observer.disconnect();
 }
 

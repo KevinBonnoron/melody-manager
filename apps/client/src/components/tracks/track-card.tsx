@@ -1,12 +1,13 @@
 import { Link } from '@tanstack/react-router';
-import { Loader2, Music2, Pause, Play, Volume2 } from 'lucide-react';
+import { Music2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { ProviderChip } from '@/components/atoms/provider-chip';
-import { Badge } from '@/components/ui/badge';
-import { Card, CardContent } from '@/components/ui/card';
+import { ArtistLinks } from '@/components/library/artist-links';
+import { MediaCard } from '@/components/library/media-card';
 import { resolveAll, useAlbumsById, useArtistsById, useGenresById } from '@/hooks/use-library-index';
 import { getAlbumCoverUrl } from '@/lib/cover-url';
 import { formatDuration } from '@/lib/utils';
+import { useTheme } from '@/providers/ThemeProvider';
 import type { Track } from '@/shared';
 
 interface Props {
@@ -16,77 +17,47 @@ interface Props {
   isLoading?: boolean;
 }
 
-export function TrackCard({ track, onPlay, isPlaying, isLoading }: Props) {
+export function TrackCard({ track, onPlay, isPlaying = false, isLoading = false }: Props) {
   const { t } = useTranslation();
+  const { skin, showMetadata } = useTheme();
   const album = useAlbumsById().get(track.album);
+  const coverUrl = album && getAlbumCoverUrl(album);
   const artists = resolveAll(track.artists, useArtistsById());
-  const genres = resolveAll(track.genres, useGenresById());
+  const genreIndex = useGenresById();
   const unavailable = track.availability === 'none';
+  const label = isLoading ? t('MusicPlayer.loadingPlayback') : `${t(isPlaying ? 'MusicPlayer.pause' : 'MusicPlayer.play')} ${track.title}`;
+  const genres = showMetadata ? resolveAll(track.genres, genreIndex) : undefined;
   return (
-    <Card
-      className={`group transition-all overflow-hidden p-0 gap-0 relative ${unavailable ? 'cursor-not-allowed opacity-45 saturate-0' : 'cursor-pointer hover:shadow-lg hover:shadow-primary/10'} ${isPlaying || isLoading ? 'playing-ring' : ''}`}
-      title={unavailable ? t('Track.unavailable') : undefined}
-      onClick={() => {
-        if (!unavailable) {
-          onPlay(track);
-        }
-      }}
-    >
-      <div className="relative aspect-square overflow-hidden bg-gradient-to-br from-primary/20 to-accent/20 flex items-center justify-center">
-        {album && getAlbumCoverUrl(album) ? <img src={getAlbumCoverUrl(album)} alt={track.title} className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105" /> : <Music2 className="h-8 w-8 sm:h-12 sm:w-12 text-primary/60" />}
-
-        <div className="absolute top-2 right-2 z-10">
-          <ProviderChip provider={track.source} iconOnly className="shadow-lg" />
-        </div>
-
-        <div className="absolute inset-x-0 bottom-0 h-2/3 bg-gradient-to-t from-black/80 via-black/40 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300" />
-
-        {isPlaying && !isLoading && (
-          <div className="absolute top-2 left-2 bg-primary rounded-full p-1.5 shadow-md">
-            <Volume2 className="h-3.5 w-3.5 text-primary-foreground" />
-          </div>
-        )}
-
-        <div className="absolute bottom-2 right-2 opacity-0 translate-y-1 transition-all duration-200 group-hover:opacity-100 group-hover:translate-y-0">
-          <div className="grid h-9 w-9 place-items-center rounded-full bg-primary text-primary-foreground shadow-lg">{isLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : isPlaying ? <Pause className="h-4 w-4" fill="currentColor" /> : <Play className="h-4 w-4 ml-0.5" fill="currentColor" />}</div>
-        </div>
-      </div>
-      <CardContent className="px-1.5 py-1 sm:px-2 sm:py-1.5">
-        <div className="flex flex-col gap-0 sm:gap-0.5">
-          <h3 className="font-semibold text-[11px] sm:text-xs line-clamp-1">{track.title}</h3>
-          <p className="hidden truncate text-[11px] text-muted-foreground sm:block">
-            {artists.map((artist, index) => (
-              <span key={artist.id}>
-                {index > 0 && ', '}
-                <Link to="/artists/$artistId" params={{ artistId: artist.id }} className="hover:text-foreground hover:underline transition-colors" onClick={(e) => e.stopPropagation()}>
-                  {artist.name}
-                </Link>
-              </span>
-            ))}
-            {album && (
-              <>
-                <span className="mx-1 opacity-60">·</span>
-                <Link to="/albums/$albumId" params={{ albumId: album.id }} className="transition-colors hover:text-foreground hover:underline" onClick={(e) => e.stopPropagation()}>
-                  {album.name}
-                </Link>
-              </>
-            )}
-          </p>
-          <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-muted-foreground hidden sm:flex">
+    <MediaCard
+      kind="track"
+      skin={skin}
+      unavailable={unavailable ? t('Track.unavailable') : undefined}
+      artwork={coverUrl ? <img src={coverUrl} alt="" /> : <Music2 />}
+      badge={showMetadata && <ProviderChip provider={track.source} iconOnly />}
+      playback={{ available: !unavailable, current: isPlaying || isLoading, playing: isPlaying, loading: isLoading, label, onToggle: () => onPlay(track) }}
+      title={track.title}
+      subtitle={
+        <>
+          <ArtistLinks artists={artists} />
+          {album && (
+            <>
+              {artists.length > 0 && ' · '}
+              <Link to="/albums/$albumId" params={{ albumId: album.id }} onClick={(event) => event.stopPropagation()}>
+                {album.name}
+              </Link>
+            </>
+          )}
+        </>
+      }
+      details={
+        genres && (
+          <>
             <span>{formatDuration(track.duration)}</span>
-            {genres?.slice(0, 1).map((genre) => (
-              <Badge key={genre.id} variant="secondary" className="text-xs">
-                {genre.name}
-              </Badge>
-            ))}
-            {genres && genres.length > 1 && (
-              <Badge variant="secondary" className="text-xs">
-                +{genres.length - 1}
-              </Badge>
-            )}
-          </div>
-        </div>
-      </CardContent>
-    </Card>
+            {genres.length > 0 && <span className="media-tag truncate">{genres[0].name}</span>}
+            {genres.length > 1 && <span>+{genres.length - 1}</span>}
+          </>
+        )
+      }
+    />
   );
 }

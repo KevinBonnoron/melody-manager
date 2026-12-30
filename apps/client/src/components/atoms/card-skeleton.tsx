@@ -34,12 +34,12 @@ export function CardSkeleton({ variant = 'default' }: Props) {
 interface GridProps {
   count?: number;
   variant?: 'default' | 'circular';
-  gridClassName?: string;
+  gridClassName: string;
 }
 
 export function CardSkeletonGrid({ count = 10, variant = 'default', gridClassName }: GridProps) {
   return (
-    <div className={gridClassName ?? 'grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2 sm:gap-3'}>
+    <div className={gridClassName}>
       {Array.from({ length: count }, (_, i) => `skeleton-${i}`).map((id) => (
         <CardSkeleton key={id} variant={variant} />
       ))}
