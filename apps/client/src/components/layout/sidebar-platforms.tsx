@@ -9,9 +9,7 @@ import { useAuthUser } from '@/hooks/use-auth-user';
 import { usePlugins } from '@/hooks/use-plugins';
 import { getSourceColor } from '@/lib/source-colors';
 import { cn } from '@/lib/utils';
-import type { PluginManifest, Provider } from '@/shared';
-import { ProviderConfigDialog } from '../providers/provider-config-dialog';
-import { ProviderConnectDialog } from '../providers/provider-connect-dialog';
+import { ProviderConfigSheet, ProviderConnectionSheet } from '../providers/provider-form-sheet';
 import { getProviderInfoFromManifests, type ProviderIcon } from '../providers/provider-info';
 import { ProviderMark } from '../providers/provider-mark';
 
@@ -19,6 +17,9 @@ export function SidebarPlatforms() {
   const { t } = useTranslation();
   const { manifests } = usePlugins();
   const { pathname } = useLocation();
+  const user = useAuthUser();
+  const [connecting, setConnecting] = useState<string | null>(null);
+  const [configuring, setConfiguring] = useState<string | null>(null);
   const { trackProviders, statusOf, countByType, totalTracks } = useActiveSources();
   const providerInfo = useMemo(() => getProviderInfoFromManifests(t, manifests), [t, manifests]);
   const activeProviders = useMemo(() => trackProviders.filter((p) => isSourceInUse(statusOf(p.type))), [trackProviders, statusOf]);
@@ -67,22 +68,22 @@ export function SidebarPlatforms() {
         })}
 
         {availableProviders.length > 0 && <div className="mx-2 my-1 h-px bg-border" />}
-        {availableProviders.map((p) => (
-          <AvailableSourceItem key={p.id} provider={p} title={providerInfo[p.type]?.title ?? p.type} icon={providerInfo[p.type]?.icon ?? Music2} manifests={manifests} />
-        ))}
+        {availableProviders.map(({ id, type }) => {
+          const info = providerInfo[type];
+          const connectable = isUserConnectable(type, manifests);
+          const configurable = user.role === 'admin' && !!info?.fields?.length;
+          const start = connectable ? () => setConnecting(type) : configurable ? () => setConfiguring(type) : undefined;
+          return <AvailableSourceItem key={id} title={info?.title ?? type} icon={info?.icon ?? Music2} connectable={connectable} start={start} />;
+        })}
       </SidebarMenu>
+      {connecting && <ProviderConnectionSheet type={connecting} onClose={() => setConnecting(null)} />}
+      {configuring && <ProviderConfigSheet type={configuring} onClose={() => setConfiguring(null)} />}
     </SidebarGroup>
   );
 }
 
-function AvailableSourceItem({ provider, title, icon: Icon, manifests }: { provider: Provider; title: string; icon: ProviderIcon; manifests: PluginManifest[] }) {
+function AvailableSourceItem({ title, icon: Icon, connectable, start }: { title: string; icon: ProviderIcon; connectable: boolean; start?: () => void }) {
   const { t } = useTranslation();
-  const user = useAuthUser();
-  const [connectOpen, setConnectOpen] = useState(false);
-  const [configOpen, setConfigOpen] = useState(false);
-  const connectable = isUserConnectable(provider.type, manifests);
-  const configurable = user.role === 'admin' && (manifests.find((m) => m.id === provider.type)?.configSchema?.length ?? 0) > 0;
-  const start = connectable ? () => setConnectOpen(true) : configurable ? () => setConfigOpen(true) : undefined;
 
   return (
     <SidebarMenuItem>
@@ -94,11 +95,9 @@ function AvailableSourceItem({ provider, title, icon: Icon, manifests }: { provi
         {connectable ? (
           <Plus className="h-3.5 w-3.5 shrink-0 text-foreground opacity-0 transition-opacity group-hover/menu-item:opacity-100 group-focus-within/menu-item:opacity-100" />
         ) : (
-          configurable && <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-foreground opacity-0 transition-opacity group-hover/menu-item:opacity-100 group-focus-within/menu-item:opacity-100" />
+          start && <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-foreground opacity-0 transition-opacity group-hover/menu-item:opacity-100 group-focus-within/menu-item:opacity-100" />
         )}
       </SidebarMenuButton>
-      {connectable && <ProviderConnectDialog providerId={provider.id} open={connectOpen} onOpenChange={setConnectOpen} />}
-      {configurable && <ProviderConfigDialog type={provider.type} title={title} serverConfig={undefined} open={configOpen} onOpenChange={setConfigOpen} />}
     </SidebarMenuItem>
   );
 }

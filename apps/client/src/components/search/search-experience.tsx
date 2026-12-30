@@ -11,7 +11,7 @@ import { playlistsClient } from '@/clients/playlists.client';
 import { tracksClient } from '@/clients/tracks.client';
 import { FilterChip, SourceFilterChip } from '@/components/atoms/filter-chip';
 import { ProviderChip } from '@/components/atoms/provider-chip';
-import { ProviderConnectDialog } from '@/components/providers/provider-connect-dialog';
+import { ProviderConnectionSheet } from '@/components/providers/provider-form-sheet';
 import { canImportSource, canSearchSource, isUserConnectable } from '@/components/sources/source-status';
 import { Button } from '@/components/ui/button';
 import { useMusicPlayer } from '@/contexts/music-player-context';
@@ -296,6 +296,10 @@ export function SearchExperience({ variant = 'page', initialQuery = '', onNaviga
       ref={surfaceRef}
       className={cn(variant === 'page' ? 'space-y-4' : 'flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto')}
       onKeyDown={(e) => {
+        if (connectingProvider) {
+          e.stopPropagation();
+          return;
+        }
         if (e.key === 'Escape' && variant === 'overlay') {
           onNavigate?.();
           return;
@@ -636,17 +640,7 @@ export function SearchExperience({ variant = 'page', initialQuery = '', onNaviga
       <output aria-live="polite" className="sr-only">
         {spokenPreview}
       </output>
-      {connectingProvider && (
-        <ProviderConnectDialog
-          providerId={connectingProvider.id}
-          open
-          onOpenChange={(open) => {
-            if (!open) {
-              setConnectingProviderId(null);
-            }
-          }}
-        />
-      )}
+      {connectingProvider && <ProviderConnectionSheet type={connectingProvider.type} elevated={variant === 'overlay'} onClose={() => setConnectingProviderId(null)} />}
     </div>
   );
 }

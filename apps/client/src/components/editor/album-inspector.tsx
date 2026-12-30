@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { type AlbumEdit, albumsClient } from '@/clients/albums.client';
 import { type ArtworkChange, ArtworkField, saveArtwork } from '@/components/artwork/artwork-field';
+import { FormSheet } from '@/components/ui/form-sheet';
 import { resolveAll, useAlbumsById } from '@/hooks/use-library-index';
 import { albumTypeLabelKey } from '@/lib/album-type';
 import { cn } from '@/lib/utils';
@@ -11,8 +12,7 @@ import { ArtistMultiCombobox } from './artist-multi-combobox';
 import { conflictOf, editErrorMessage } from './edit-errors';
 import { commonValue, sameList } from './field-values';
 import { Field, NumberInput, TextInput } from './inspector-fields';
-import { InspectorFrame } from './inspector-frame';
-import { inspector } from './inspector-store';
+import { inspector, useInspectorForm } from './inspector-store';
 import { editAlbums } from './library-edits';
 import { selection } from './selection';
 import { useDraft } from './use-draft';
@@ -27,6 +27,7 @@ export function AlbumInspector({ ids, initial }: { ids: string[]; initial?: Part
   const albums = useMemo(() => resolveAll(ids, albumsById), [ids, albumsById]);
   const { draft, dirtyCount, reset, force, change, typed, read } = useDraft<AlbumEdit>(initial);
   const [artwork, setArtwork] = useState<ArtworkChange>();
+  const form = useInspectorForm(dirtyCount + (artwork ? 1 : 0));
 
   const original = useMemo(
     () => ({
@@ -67,7 +68,6 @@ export function AlbumInspector({ ids, initial }: { ids: string[]; initial?: Part
       saveArtwork('album', ids[0], artwork).catch((error) => toast.error(editErrorMessage(error, t('Artwork.error'))));
     }
     selection.clear();
-    inspector.close();
   };
 
   const merge = async (into: string, name: string | undefined) => {
@@ -81,7 +81,7 @@ export function AlbumInspector({ ids, initial }: { ids: string[]; initial?: Part
   };
 
   return (
-    <InspectorFrame title={albums.length === 1 ? albums[0].name : t('Editor.albumsTitle', { count: ids.length })} description={t('Editor.albumDescription')} dirty={dirtyCount + (artwork ? 1 : 0)} valid={valid} onSave={save}>
+    <FormSheet {...form} title={albums.length === 1 ? albums[0].name : t('Editor.albumsTitle', { count: ids.length })} description={t('Editor.albumDescription')} valid={valid} onSubmit={save}>
       <Field label={t('Editor.name')} htmlFor="inspector-name" dirty={name.dirty} onReset={() => reset('name')}>
         <TextInput id="inspector-name" state={name} invalid={name.value?.trim() === ''} onChange={(value) => typed('name', value, original.name)} />
       </Field>
@@ -112,6 +112,6 @@ export function AlbumInspector({ ids, initial }: { ids: string[]; initial?: Part
       </Field>
 
       {ids.length === 1 && <ArtworkField kind="album" id={ids[0]} change={artwork} onChange={setArtwork} />}
-    </InspectorFrame>
+    </FormSheet>
   );
 }

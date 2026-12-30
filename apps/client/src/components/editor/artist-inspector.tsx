@@ -3,12 +3,12 @@ import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { type ArtistEdit, artistsClient } from '@/clients/artists.client';
 import { type ArtworkChange, ArtworkField, saveArtwork } from '@/components/artwork/artwork-field';
+import { FormSheet } from '@/components/ui/form-sheet';
 import { useArtistsById } from '@/hooks/use-library-index';
 import { conflictOf, editErrorMessage } from './edit-errors';
 import { commonValue } from './field-values';
 import { Field, TextAreaInput, TextInput } from './inspector-fields';
-import { InspectorFrame } from './inspector-frame';
-import { inspector } from './inspector-store';
+import { inspector, useInspectorForm } from './inspector-store';
 import { editArtist } from './library-edits';
 import { selection } from './selection';
 import { useDraft } from './use-draft';
@@ -20,6 +20,7 @@ export function ArtistInspector({ id, initial }: { id: string; initial?: Partial
   const leaveRemoved = useLeaveRemoved();
   const { draft, dirtyCount, reset, typed, read } = useDraft<ArtistEdit>(initial);
   const [artwork, setArtwork] = useState<ArtworkChange>();
+  const form = useInspectorForm(dirtyCount + (artwork ? 1 : 0));
 
   const original = useMemo(() => ({ name: commonValue(artist ? [artist.name] : []), bio: commonValue(artist ? [artist.bio ?? ''] : []) }), [artist]);
   const name = read('name', original.name);
@@ -48,7 +49,6 @@ export function ArtistInspector({ id, initial }: { id: string; initial?: Partial
       saveArtwork('artist', id, artwork).catch((error) => toast.error(editErrorMessage(error, t('Artwork.error'))));
     }
     selection.clear();
-    inspector.close();
   };
 
   const merge = async (into: string, artistName: string | undefined) => {
@@ -62,7 +62,7 @@ export function ArtistInspector({ id, initial }: { id: string; initial?: Partial
   };
 
   return (
-    <InspectorFrame title={artist?.name ?? ''} description={t('Editor.artistDescription')} dirty={dirtyCount + (artwork ? 1 : 0)} valid={valid} onSave={save}>
+    <FormSheet {...form} title={artist?.name ?? ''} description={t('Editor.artistDescription')} valid={valid} onSubmit={save}>
       <Field label={t('Editor.name')} htmlFor="inspector-name" dirty={name.dirty} onReset={() => reset('name')} hint={t('Editor.artistNameHint')}>
         <TextInput id="inspector-name" state={name} invalid={name.value?.trim() === ''} onChange={(value) => typed('name', value, original.name)} />
       </Field>
@@ -72,6 +72,6 @@ export function ArtistInspector({ id, initial }: { id: string; initial?: Partial
       </Field>
 
       <ArtworkField kind="artist" id={id} change={artwork} onChange={setArtwork} />
-    </InspectorFrame>
+    </FormSheet>
   );
 }

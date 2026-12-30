@@ -1,7 +1,9 @@
+import { useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
 import type { SelectionKind } from './selection';
 import { createStore } from './store';
 
-export interface InspectorTarget {
+interface InspectorTarget {
   kind: SelectionKind;
   ids: string[];
   session: number;
@@ -16,11 +18,10 @@ interface PendingNavigation {
 interface InspectorState {
   target: InspectorTarget | null;
   dirty: number;
-  askingToDiscard: boolean;
   navigation: PendingNavigation | null;
 }
 
-const closed: InspectorState = { target: null, dirty: 0, askingToDiscard: false, navigation: null };
+const closed: InspectorState = { target: null, dirty: 0, navigation: null };
 const store = createStore<InspectorState>(closed);
 let sessions = 0;
 
@@ -32,7 +33,7 @@ export const inspector = {
   },
   /** Opens like `open`, but asks to discard first when the open draft has changes. */
   openGuarded(kind: SelectionKind, ids: string[], draft?: object) {
-    if (store.get().dirty === 0) {
+    if (!inspector.hasChanges()) {
       inspector.open(kind, ids, draft);
     } else {
       inspector.blockNavigation({ proceed: () => inspector.open(kind, ids, draft), reset: () => {} });
@@ -45,16 +46,12 @@ export const inspector = {
     store.set((state) => ({ ...state, dirty }));
   },
   hasChanges: () => store.get().dirty > 0,
-  requestClose() {
-    store.set((state) => (state.dirty > 0 ? { ...state, askingToDiscard: true } : closed));
-  },
-  /** Asks to discard the draft before a blocked navigation goes through. */
   blockNavigation(navigation: PendingNavigation) {
-    store.set((state) => ({ ...state, askingToDiscard: true, navigation }));
+    store.set((state) => ({ ...state, navigation }));
   },
   keepEditing() {
     const { navigation } = store.get();
-    store.set((state) => ({ ...state, askingToDiscard: false, navigation: null }));
+    store.set((state) => ({ ...state, navigation: null }));
     navigation?.reset();
   },
   discard() {
@@ -65,3 +62,16 @@ export const inspector = {
 };
 
 export const useInspectorState = () => store.useSelector((state) => state);
+
+export function useInspectorForm(count: number) {
+  const { t } = useTranslation();
+  const navigation = store.useSelector((state) => state.navigation);
+  useEffect(() => inspector.setDirty(count), [count]);
+
+  return {
+    dirty: count > 0,
+    submitLabel: count > 0 ? t('Editor.saveCount', { count }) : undefined,
+    onClose: inspector.close,
+    discardRequest: navigation ? { proceed: inspector.discard, reset: inspector.keepEditing } : undefined,
+  };
+}

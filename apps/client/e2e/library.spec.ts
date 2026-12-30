@@ -107,7 +107,7 @@ test('shows connected sources without tracks in library and search filters', asy
   }
 });
 
-test('creates a playlist from the card in the grid', async ({ page }) => {
+test('creates a playlist from the grid and edits it without losing its name', async ({ page }) => {
   const name = `Road trip ${Date.now()}`;
 
   await page.goto('/library?tab=playlists');
@@ -118,6 +118,16 @@ test('creates a playlist from the card in the grid', async ({ page }) => {
   await dialog.getByRole('button', { name: 'Create a playlist' }).click();
 
   await expect(page.getByRole('heading', { name, level: 1 })).toBeVisible();
+  await page.getByRole('button', { name: 'Playlist actions' }).click();
+  await page.getByRole('menuitem', { name: 'Edit playlist' }).click();
+  await expect(dialog.getByRole('button', { name: 'Save' })).toBeDisabled();
+  await dialog.getByLabel('Description').fill('Music for the road');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText('Music for the road')).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('heading', { name, level: 1 })).toBeVisible();
+  await expect(page.getByText('Music for the road')).toBeVisible();
 
   await page.goto('/library?tab=playlists');
   await expect(page.getByRole('link', { name: new RegExp(name) })).toBeVisible();

@@ -4,11 +4,11 @@ import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { providerCollection } from '@/collections/provider.collection';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { FormSheet } from '@/components/ui/form-sheet';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { useDevices } from '@/hooks/use-devices';
-import { type ConfiguredSpeaker, useSpeakers } from '@/hooks/use-speakers';
+import { useSpeakers } from '@/hooks/use-speakers';
 import { cn } from '@/lib/utils';
 import type { Provider } from '@/shared';
 import { isSpeakerAddress, withDiscovered } from './speaker-address';
@@ -16,40 +16,24 @@ import { isSpeakerAddress, withDiscovered } from './speaker-address';
 interface Props {
   provider: Provider;
   title: string;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
+  onClose: () => void;
 }
 
-export function SpeakerAddressesDialog({ provider, title, open, onOpenChange }: Props) {
-  const { t } = useTranslation();
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>{title}</DialogTitle>
-          <DialogDescription>{t('DevicesPage.addressesDescription')}</DialogDescription>
-        </DialogHeader>
-        {open && <SpeakerAddressesForm provider={provider} title={title} onDone={() => onOpenChange(false)} />}
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function SpeakerAddressesForm({ provider, title, onDone }: { provider: Provider; title: string; onDone: () => void }) {
+export function SpeakerAddressesSheet({ provider, title, onClose }: Props) {
   const { t } = useTranslation();
   const { speakers, write } = useSpeakers(provider.type);
   const { speakers: live } = useDevices();
   const discovered = live.filter((d) => d.type === provider.type).map((d) => d.ipAddress);
   const answering = new Set(discovered);
 
-  const [rows, setRows] = useState<ConfiguredSpeaker[]>(() => withDiscovered(speakers, discovered));
+  const [initial] = useState(() => withDiscovered(speakers, discovered));
+  const [rows, setRows] = useState(initial);
   const [draft, setDraft] = useState('');
-  const [saving, setSaving] = useState(false);
 
   const address = draft.trim();
   const valid = isSpeakerAddress(address);
   const duplicate = valid && rows.some((s) => s.address === address);
+  const dirty = !!address || rows.length !== initial.length || rows.some((speaker, index) => speaker.address !== initial[index].address || speaker.enabled !== initial[index].enabled);
 
   const add = () => {
     if (!valid || duplicate) {
@@ -61,26 +45,17 @@ function SpeakerAddressesForm({ provider, title, onDone }: { provider: Provider;
   };
 
   const submit = async () => {
-    setSaving(true);
-    try {
-      await write(rows);
-      if (!provider.enabled) {
-        await providerCollection.update(provider.id, (draft) => {
-          draft.enabled = true;
-        }).isPersisted.promise;
-      }
-      toast.success(t('ProviderCardActions.providerUpdatedSuccess', { title }));
-      onDone();
-    } catch (error) {
-      console.error(error);
-      toast.error(t('DevicesPage.saveError'));
-    } finally {
-      setSaving(false);
+    await write(address ? [...rows, { address, enabled: true }] : rows);
+    if (!provider.enabled) {
+      await providerCollection.update(provider.id, (draft) => {
+        draft.enabled = true;
+      }).isPersisted.promise;
     }
+    toast.success(t('ProviderCardActions.providerUpdatedSuccess', { title }));
   };
 
   return (
-    <div className="space-y-4">
+    <FormSheet title={title} description={t('DevicesPage.addressesDescription')} dirty={dirty} valid={!address || (valid && !duplicate)} allowPristine={!provider.enabled || initial.length > speakers.length} onSubmit={submit} onClose={onClose}>
       <ul className="space-y-2">
         {rows.map((speaker) => {
           const found = answering.has(speaker.address);
@@ -90,7 +65,15 @@ function SpeakerAddressesForm({ provider, title, onDone }: { provider: Provider;
               <span className={cn('min-w-0 flex-1 truncate font-mono text-[13px]', !speaker.enabled && 'text-muted-foreground line-through')}>{speaker.address}</span>
               <Switch checked={speaker.enabled} aria-label={t('DevicesPage.useSpeaker', { address: speaker.address })} onCheckedChange={(next) => setRows(rows.map((s) => (s.address === speaker.address ? { ...s, enabled: next } : s)))} />
               <span title={found ? t('DevicesPage.cannotForget') : undefined}>
-                <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive" disabled={found} aria-label={t('DevicesPage.forget', { address: speaker.address })} onClick={() => setRows(rows.filter((s) => s.address !== speaker.address))}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="h-8 w-8 shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                  disabled={found}
+                  aria-label={t('DevicesPage.forget', { address: speaker.address })}
+                  onClick={() => setRows(rows.filter((s) => s.address !== speaker.address))}
+                >
                   <Trash2 className="h-4 w-4" />
                 </Button>
               </span>
@@ -123,15 +106,6 @@ function SpeakerAddressesForm({ provider, title, onDone }: { provider: Provider;
         {address.length > 0 && !valid && <p className="text-destructive text-xs">{t('DevicesPage.notAnAddress')}</p>}
         {duplicate && <p className="text-muted-foreground text-xs">{t('DevicesPage.alreadyKnown')}</p>}
       </div>
-
-      <div className="flex justify-end gap-2 pt-4">
-        <Button type="button" variant="outline" onClick={onDone}>
-          {t('Admin.addProviderCancel')}
-        </Button>
-        <Button type="button" disabled={saving} onClick={submit}>
-          {saving ? t('ProviderCardActions.saving') : t('ProviderCardActions.update')}
-        </Button>
-      </div>
-    </div>
+    </FormSheet>
   );
 }

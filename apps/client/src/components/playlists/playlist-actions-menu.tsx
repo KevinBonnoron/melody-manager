@@ -1,5 +1,5 @@
 import { useNavigate } from '@tanstack/react-router';
-import { HeartOff, MoreVertical, Trash2 } from 'lucide-react';
+import { HeartOff, MoreVertical, Pencil, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
@@ -13,6 +13,7 @@ import { usePlaylistRatings } from '@/hooks/use-ratings';
 import { afterMenuCloses } from '@/lib/utils';
 import type { Playlist, Track } from '@/shared';
 import { QueueMenuItems } from '../tracks/queue-menu-items';
+import { PlaylistFormSheet } from './playlist-form-sheet';
 
 interface Props {
   playlist: Playlist;
@@ -24,15 +25,15 @@ export function PlaylistActionsMenu({ playlist, name, tracks }: Props) {
   const { t } = useTranslation();
   const menuFocus = useMenuFocus();
   const navigate = useNavigate();
+  const [editing, setEditing] = useState<Playlist | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const user = useAuthUser();
   const owned = playlist.owner === user.id;
-  const deletable = playlist.type !== 'smart';
+  const canManage = owned && playlist.type === 'manual' && !playlist.origin;
   const { isDisliked, toggleDislike } = usePlaylistRatings();
   const disliked = isDisliked(playlist.id);
-  const canDislike = deletable && !disliked;
-  const canDelete = deletable && owned;
+  const canDislike = playlist.type !== 'smart' && !disliked;
 
   const handleDelete = async () => {
     setIsDeleting(true);
@@ -61,22 +62,32 @@ export function PlaylistActionsMenu({ playlist, name, tracks }: Props) {
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" {...menuFocus.contentProps}>
           <QueueMenuItems tracks={tracks} />
-          {(canDislike || canDelete) && <DropdownMenuSeparator />}
+          {(canDislike || canManage) && <DropdownMenuSeparator />}
+          {canManage && (
+            <DropdownMenuItem onSelect={() => afterMenuCloses(() => setEditing(playlist))}>
+              <Pencil className="h-4 w-4 mr-2" />
+              {t('PlaylistPage.edit')}
+            </DropdownMenuItem>
+          )}
           {canDislike && (
             <DropdownMenuItem onSelect={() => toggleDislike(playlist.id)}>
               <HeartOff className="h-4 w-4 mr-2" />
               {t('PlaylistPage.dislike')}
             </DropdownMenuItem>
           )}
-          {canDislike && canDelete && <DropdownMenuSeparator />}
-          {canDelete && (
-            <DropdownMenuItem onSelect={() => afterMenuCloses(() => setConfirmOpen(true))}>
-              <Trash2 className="h-4 w-4 mr-2" />
-              {t('PlaylistPage.delete')}
-            </DropdownMenuItem>
+          {canManage && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => afterMenuCloses(() => setConfirmOpen(true))}>
+                <Trash2 className="h-4 w-4 mr-2" />
+                {t('PlaylistPage.delete')}
+              </DropdownMenuItem>
+            </>
           )}
         </DropdownMenuContent>
       </DropdownMenu>
+
+      {canManage && editing?.id === playlist.id && <PlaylistFormSheet playlist={editing} onClose={() => setEditing(null)} />}
 
       <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
         <AlertDialogContent>

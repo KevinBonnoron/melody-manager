@@ -6,14 +6,13 @@ import { toast } from 'sonner';
 import { userCollection } from '@/collections/user.collection';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useAuthUser } from '@/hooks/use-auth-user';
 import { useUsers } from '@/hooks/use-users';
 import { config } from '@/lib/config';
 import type { User } from '@/shared';
-import { CreateUserDialog } from './create-user-dialog';
-import { EditUserDialog } from './edit-user-dialog';
+import { UserFormSheet } from './user-form-sheet';
 
 function getInitials(name: string): string {
   return name
@@ -31,8 +30,7 @@ export function AdminUsers() {
   const me = useAuthUser();
   const { users, isLoading } = useUsers();
   const [pending, setPending] = useState<User | null>(null);
-  const [editing, setEditing] = useState<User | null>(null);
-  const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState<User | 'new' | null>(null);
 
   const columns = useMemo<Array<ColumnDef<typeof features, User>>>(
     () => [
@@ -101,26 +99,10 @@ export function AdminUsers() {
     return <p className="text-muted-foreground text-sm">{t('Admin.usersLoading')}</p>;
   }
 
-  const deleteUser = async () => {
-    if (!pending) {
-      return;
-    }
-
-    const name = pending.name || pending.email;
-    setPending(null);
-    try {
-      await userCollection.delete(pending.id).isPersisted.promise;
-      toast.success(t('Admin.userDeleted', { name }));
-    } catch (error) {
-      console.error(error);
-      toast.error(error instanceof Error ? error.message : t('Admin.userDeleteError'));
-    }
-  };
-
   return (
     <div>
       <div className="mb-4 flex justify-end">
-        <Button variant="outline" size="sm" onClick={() => setCreating(true)} aria-label={t('Admin.createUser')}>
+        <Button variant="outline" size="sm" onClick={() => setEditing('new')} aria-label={t('Admin.createUser')}>
           <UserPlus className="h-4 w-4 md:mr-2" />
           <span className="hidden md:inline">{t('Admin.createUser')}</span>
         </Button>
@@ -153,25 +135,22 @@ export function AdminUsers() {
         </Table>
       </div>
 
-      <Dialog open={!!pending} onOpenChange={(open) => !open && setPending(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t('Admin.deleteUser')}</DialogTitle>
-            <DialogDescription>{t('Admin.deleteUserDescription', { name: pending?.name || pending?.email })}</DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setPending(null)}>
-              {t('AlbumActionsMenu.cancel')}
-            </Button>
-            <Button variant="destructive" onClick={deleteUser}>
-              {t('Admin.deleteUser')}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {pending && (
+        <ConfirmDialog
+          destructive
+          title={t('Admin.deleteUser')}
+          description={t('Admin.deleteUserDescription', { name: pending.name || pending.email })}
+          label={t('Admin.deleteUser')}
+          errorMessage={t('Admin.userDeleteError')}
+          onConfirm={async () => {
+            await userCollection.delete(pending.id).isPersisted.promise;
+            toast.success(t('Admin.userDeleted', { name: pending.name || pending.email }));
+          }}
+          onClose={() => setPending(null)}
+        />
+      )}
 
-      <EditUserDialog user={editing} isSelf={editing?.id === me.id} onOpenChange={(open) => !open && setEditing(null)} />
-      <CreateUserDialog open={creating} onOpenChange={setCreating} />
+      {editing && <UserFormSheet user={editing === 'new' ? undefined : editing} onClose={() => setEditing(null)} />}
     </div>
   );
 }

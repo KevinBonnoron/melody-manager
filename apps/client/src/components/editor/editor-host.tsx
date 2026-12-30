@@ -1,4 +1,4 @@
-import { useBlocker, useLocation } from '@tanstack/react-router';
+import { useLocation } from '@tanstack/react-router';
 import { useEffect } from 'react';
 import { useAuthUser } from '@/hooks/use-auth-user';
 import { inspector } from './inspector-store';
@@ -22,17 +22,9 @@ export function EditorHost() {
     return () => document.documentElement.removeAttribute('data-can-select');
   }, [isAdmin]);
 
-  const blocker = useBlocker({ shouldBlockFn: inspector.hasChanges, enableBeforeUnload: inspector.hasChanges, withResolver: true });
-  useEffect(() => {
-    if (blocker.status === 'blocked') {
-      inspector.blockNavigation({ proceed: blocker.proceed, reset: blocker.reset });
-    }
-  }, [blocker]);
-
-  // Without the inspector nothing could answer the discard dialog, so the draft goes and any blocked navigation proceeds.
   useEffect(() => {
     if (!isAdmin) {
-      inspector.discard();
+      inspector.close();
     }
   }, [isAdmin]);
 

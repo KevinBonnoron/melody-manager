@@ -10,7 +10,7 @@ import { usePlugins } from '@/hooks/use-plugins';
 import { useUndecidedSpeakers } from '@/hooks/use-speakers';
 import { cn } from '@/lib/utils';
 import type { Provider } from '@/shared';
-import { SpeakerAddressesDialog } from '../devices/speaker-addresses-dialog';
+import { SpeakerAddressesSheet } from '../devices/speaker-addresses-sheet';
 import { getProviderInfoFromManifests, type ProviderIcon } from '../providers/provider-info';
 
 export function SidebarDevices() {
@@ -21,6 +21,8 @@ export function SidebarDevices() {
   const { speakers } = useDevices();
   const user = useAuthUser();
   const undecided = useUndecidedSpeakers();
+  const [configuring, setConfiguring] = useState<string | null>(null);
+  const configured = deviceProviders.find((p) => p.type === configuring);
   const providerInfo = useMemo(() => getProviderInfoFromManifests(t, manifests), [t, manifests]);
   const on = useMemo(() => deviceProviders.filter((p) => p.enabled), [deviceProviders]);
   const off = useMemo(() => deviceProviders.filter((p) => !p.enabled), [deviceProviders]);
@@ -55,8 +57,9 @@ export function SidebarDevices() {
         ))}
 
         {isAdmin && off.length > 0 && <div className="mx-2 my-1 h-px bg-border" />}
-        {isAdmin && off.map((provider) => <OffDeviceItem key={provider.id} provider={provider} title={providerInfo[provider.type]?.title ?? provider.type} icon={providerInfo[provider.type]?.icon ?? Speaker} />)}
+        {isAdmin && off.map((provider) => <OffDeviceItem key={provider.id} title={providerInfo[provider.type]?.title ?? provider.type} icon={providerInfo[provider.type]?.icon ?? Speaker} onConfigure={() => setConfiguring(provider.type)} />)}
       </SidebarMenu>
+      {isAdmin && configured && <SpeakerAddressesSheet provider={configured} title={providerInfo[configured.type]?.title ?? configured.type} onClose={() => setConfiguring(null)} />}
     </SidebarGroup>
   );
 }
@@ -77,20 +80,18 @@ function DeviceItem({ provider, title, icon: Icon, found, active, muted = false 
   );
 }
 
-function OffDeviceItem({ provider, title, icon: Icon }: { provider: Provider; title: string; icon: ProviderIcon }) {
+function OffDeviceItem({ title, icon: Icon, onConfigure }: { title: string; icon: ProviderIcon; onConfigure: () => void }) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
 
   return (
     <SidebarMenuItem>
-      <SidebarMenuButton tooltip={t('DevicesPage.settings', { title })} className="text-muted-foreground" onClick={() => setOpen(true)}>
+      <SidebarMenuButton tooltip={t('DevicesPage.settings', { title })} className="text-muted-foreground" onClick={onConfigure}>
         <div className="flex items-center justify-center w-[18px] h-[18px] shrink-0 rounded-[6px] border border-current opacity-40">
           <Icon className="h-2.5 w-2.5" />
         </div>
         <span className="flex-1 opacity-60">{title}</span>
         <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-foreground opacity-0 transition-opacity group-hover/menu-item:opacity-100 group-focus-within/menu-item:opacity-100" />
       </SidebarMenuButton>
-      <SpeakerAddressesDialog provider={provider} title={title} open={open} onOpenChange={setOpen} />
     </SidebarMenuItem>
   );
 }

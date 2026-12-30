@@ -10,9 +10,9 @@ import { EmptyTab } from '@/components/atoms/empty-tab';
 import { SectionTabs } from '@/components/atoms/section-tabs';
 import { SourceFilterBar } from '@/components/atoms/source-filter-bar';
 import { SelectionPageMenu } from '@/components/editor/select-menu-item';
-import { CreatePlaylistDialog } from '@/components/playlists/create-playlist-dialog';
 import { NewPlaylistCard } from '@/components/playlists/new-playlist-card';
 import { PlaylistCard } from '@/components/playlists/playlist-card';
+import { PlaylistFormSheet } from '@/components/playlists/playlist-form-sheet';
 import { TrackGrid } from '@/components/tracks/track-grid';
 import { Button } from '@/components/ui/button';
 import { useAlbumsByIds } from '@/hooks/use-album';
@@ -120,7 +120,7 @@ export function LibraryPage() {
         {emptyTab && <EmptyTab title={t(emptyTab.title)} description={t(source ? 'LibraryPage.noSourceMatches' : emptyTab.description)} action={activeTab === 'playlists' ? <Button onClick={() => setCreateOpen(true)}>{t('CreatePlaylist.create')}</Button> : undefined} />}
       </div>
 
-      <CreatePlaylistDialog open={createOpen} onOpenChange={setCreateOpen} />
+      {createOpen && <PlaylistFormSheet onClose={() => setCreateOpen(false)} />}
     </div>
   );
 }

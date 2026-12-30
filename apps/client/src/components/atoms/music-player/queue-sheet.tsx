@@ -3,7 +3,7 @@ import { SortableContext, sortableKeyboardCoordinates, verticalListSortingStrate
 import { ListMusic, ListPlus, ListX, Music2 } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { CreatePlaylistDialog } from '@/components/playlists/create-playlist-dialog';
+import { PlaylistFormSheet } from '@/components/playlists/playlist-form-sheet';
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { useMusicPlayer } from '@/contexts/music-player-context';
@@ -109,7 +109,7 @@ export function QueueSheet({ open, onOpenChange, elevated }: QueueSheetProps) {
           )}
         </div>
 
-        <CreatePlaylistDialog open={saveOpen} onOpenChange={setSaveOpen} trackIds={ids} title={t('QueueSheet.saveTitle')} description={t('QueueSheet.saveDescription', { count: ids.length })} />
+        {saveOpen && <PlaylistFormSheet elevated={elevated} onClose={() => setSaveOpen(false)} trackIds={ids} title={t('QueueSheet.saveTitle')} description={t('QueueSheet.saveDescription', { count: ids.length })} />}
       </SheetContent>
     </Sheet>
   );

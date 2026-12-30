@@ -13,7 +13,7 @@ import { EmptyTab } from '@/components/atoms/empty-tab';
 import { SectionTabs } from '@/components/atoms/section-tabs';
 import { SelectionPageMenu } from '@/components/editor/select-menu-item';
 import { usePageHeader } from '@/components/layout/page-header';
-import { ProviderConnectDialog } from '@/components/providers/provider-connect-dialog';
+import { ProviderConnectionSheet } from '@/components/providers/provider-form-sheet';
 import { getProviderInfoFromManifests } from '@/components/providers/provider-info';
 import { TrackGrid } from '@/components/tracks/track-grid';
 import { Button } from '@/components/ui/button';
@@ -120,7 +120,7 @@ export function SourcePage({ type }: Props) {
         )}
       </div>
 
-      <ProviderConnectDialog providerId={provider.id} open={connectOpen} onOpenChange={setConnectOpen} />
+      {connectOpen && <ProviderConnectionSheet type={type} onClose={() => setConnectOpen(false)} />}
     </div>
   );
 }
