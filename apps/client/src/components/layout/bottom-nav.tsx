@@ -1,4 +1,4 @@
-import { Link, useLocation } from '@tanstack/react-router';
+import { Link } from '@tanstack/react-router';
 import { History, Home, Library, MonitorSpeaker, Search } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { PlaybackControls } from '@/components/atoms/music-player/playback-controlts';
@@ -8,22 +8,15 @@ import { artistNames, useAlbumsById, useArtistsById } from '@/hooks/use-library-
 import { useNowPlaying } from '@/hooks/use-now-playing';
 import { getAlbumCoverUrl } from '@/lib/cover-url';
 import { cn } from '@/lib/utils';
+import { useActiveNavItem } from './activity-tabs';
 
 export function BottomNav({ onExpand }: { onExpand: () => void }) {
   const { t } = useTranslation();
-  const location = useLocation();
+  const isActive = useActiveNavItem();
   const { currentTime, activeDevice } = useMusicPlayer();
   const { track: currentTrack, isPlaying, isRemote } = useNowPlaying();
   const albumsById = useAlbumsById();
   const artistsById = useArtistsById();
-
-  const isActive = (href: string) => {
-    if (href === '/') {
-      return location.pathname === '/';
-    }
-
-    return location.pathname.startsWith(href);
-  };
 
   const tabs = [
     { href: '/', icon: Home, label: t('AppSidebar.home') },

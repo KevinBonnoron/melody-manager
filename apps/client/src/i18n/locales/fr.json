@@ -320,7 +320,7 @@
     "providers": "Connexions",
     "shares": "Partages",
     "history": "Historique",
-    "stats": "Stats",
+    "activity": "Activité",
     "search": "Rechercher",
     "platforms": "Plateformes",
     "platformsActive_one": "{{count}} active",

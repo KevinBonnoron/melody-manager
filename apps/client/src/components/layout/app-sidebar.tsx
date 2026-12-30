@@ -1,5 +1,5 @@
-import { Link, useLocation } from '@tanstack/react-router';
-import { AudioLines, ChartNoAxesColumn, Disc3, History, Home, Library, PanelLeft, Search, Share2, SlidersHorizontal, UserCircle, Users } from 'lucide-react';
+import { Link } from '@tanstack/react-router';
+import { Activity, AudioLines, Disc3, Home, Library, PanelLeft, Search, Share2, SlidersHorizontal, UserCircle, Users } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { NewBadge, useNewFeature } from '@/components/atoms/new-feature';
@@ -10,6 +10,7 @@ import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupConte
 import { useAuthUser } from '@/hooks/use-auth-user';
 import { cn, getModifierKey } from '@/lib/utils';
 import { useTheme } from '@/providers/ThemeProvider';
+import { useActiveNavItem } from './activity-tabs';
 import { ChangeServerFallbackDialog, ChangeServerMenuItem } from './change-server-menu-item';
 import { SidebarDevices } from './sidebar-devices';
 import { SidebarPlatforms } from './sidebar-platforms';
@@ -17,31 +18,21 @@ import { SignOutDropdownMenuItem } from './sign-out-dropdown-menu-item';
 
 export function AppSidebar() {
   const { t } = useTranslation();
-  const { toggleSidebar } = useSidebar();
-  const location = useLocation();
+  const { toggleSidebar, setOpenMobile } = useSidebar();
+  const isActive = useActiveNavItem();
   const user = useAuthUser();
   const { isNew } = useNewFeature('profileThemes');
   const [confirmLocalServerSwitch, setConfirmLocalServerSwitch] = useState(false);
   const navItems = [
     { title: t('AppSidebar.home'), href: '/', icon: Home },
     { title: t('AppSidebar.library'), href: '/library', icon: Library },
-    { title: t('AppSidebar.history'), href: '/history', icon: History },
-    { title: t('AppSidebar.stats'), href: '/stats', icon: ChartNoAxesColumn },
-  ];
-
-  const userNavItems = [{ title: t('AppSidebar.shares'), href: '/shares', icon: Share2 }];
+    { title: t('AppSidebar.search'), href: '/search', icon: Search },
+    { title: t('AppSidebar.activity'), href: '/history', icon: Activity },
+  ] as const;
   const adminNavItems = [
     { title: t('Admin.usersTitle'), href: '/admin/users', icon: Users },
     { title: t('AdminSettings.title'), href: '/admin/settings', icon: SlidersHorizontal },
   ];
-
-  const isActive = (href: string) => {
-    if (href === '/') {
-      return location.pathname === '/';
-    }
-
-    return location.pathname.startsWith(href);
-  };
 
   const { skin } = useTheme();
   const Mark = skin === 'vinyl' ? Disc3 : AudioLines;
@@ -62,38 +53,15 @@ export function AppSidebar() {
           <SidebarGroupLabel>{t('AppSidebar.browse')}</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
-              {navItems.slice(0, 2).map((item) => {
-                const Icon = item.icon;
-                const active = isActive(item.href);
+              {navItems.map(({ title, href, icon: Icon }) => {
+                const active = isActive(href);
                 return (
-                  <SidebarMenuItem key={item.href}>
-                    <SidebarMenuButton asChild isActive={active} tooltip={item.title}>
-                      <Link to={item.href}>
+                  <SidebarMenuItem key={href}>
+                    <SidebarMenuButton asChild isActive={active} tooltip={title}>
+                      <Link to={href} onClick={() => setOpenMobile(false)}>
                         <Icon className={cn(active && 'text-primary')} />
-                        <span className={cn(active && 'text-primary')}>{item.title}</span>
-                      </Link>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                );
-              })}
-              <SidebarMenuItem>
-                <SidebarMenuButton asChild isActive={isActive('/search')} tooltip={t('AppSidebar.search')}>
-                  <Link to="/search">
-                    <Search className={cn(isActive('/search') && 'text-primary')} />
-                    <span className={cn('flex-1', isActive('/search') && 'text-primary')}>{t('AppSidebar.search')}</span>
-                    <kbd className="ml-auto text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground font-mono border border-border">{getModifierKey('k')}</kbd>
-                  </Link>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-              {navItems.slice(2).map((item) => {
-                const Icon = item.icon;
-                const active = isActive(item.href);
-                return (
-                  <SidebarMenuItem key={item.href}>
-                    <SidebarMenuButton asChild isActive={active} tooltip={item.title}>
-                      <Link to={item.href}>
-                        <Icon className={cn(active && 'text-primary')} />
-                        <span className={cn(active && 'text-primary')}>{item.title}</span>
+                        <span className={cn('flex-1', active && 'text-primary')}>{title}</span>
+                        {href === '/search' && <kbd className="ml-auto text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground font-mono border border-border">{getModifierKey('k')}</kbd>}
                       </Link>
                     </SidebarMenuButton>
                   </SidebarMenuItem>
@@ -133,27 +101,6 @@ export function AppSidebar() {
             <PanelLeft className="h-4 w-4" />
           </Button>
         </div>
-
-        <SidebarGroup className="border-t pt-2">
-          <SidebarGroupContent>
-            <SidebarMenu>
-              {userNavItems.map((item) => {
-                const Icon = item.icon;
-                const active = isActive(item.href);
-                return (
-                  <SidebarMenuItem key={item.href}>
-                    <SidebarMenuButton asChild isActive={active} tooltip={item.title}>
-                      <Link to={item.href}>
-                        <Icon className={cn(active && 'text-primary')} />
-                        <span className={cn(active && 'text-primary')}>{item.title}</span>
-                      </Link>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                );
-              })}
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
       </SidebarContent>
 
       <SidebarFooter className="border-t">
@@ -177,13 +124,19 @@ export function AppSidebar() {
                   </div>
                 </DropdownMenuLabel>
                 <DropdownMenuSeparator />
-                <Link to="/profile">
-                  <DropdownMenuItem>
-                    <UserCircle className="mr-2 h-4 w-4" />
+                <DropdownMenuItem asChild onSelect={() => setOpenMobile(false)}>
+                  <Link to="/profile">
+                    <UserCircle />
                     <span>{t('ProfilePage.title')}</span>
                     {isNew && <NewBadge />}
-                  </DropdownMenuItem>
-                </Link>
+                  </Link>
+                </DropdownMenuItem>
+                <DropdownMenuItem asChild onSelect={() => setOpenMobile(false)}>
+                  <Link to="/shares">
+                    <Share2 />
+                    {t('AppSidebar.shares')}
+                  </Link>
+                </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <ChangeServerMenuItem onRevocationFailed={() => setConfirmLocalServerSwitch(true)} />
                 <SignOutDropdownMenuItem />

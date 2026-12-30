@@ -14,6 +14,7 @@ import { useNowPlaying } from '@/hooks/use-now-playing';
 import { cn } from '@/lib/utils';
 import { TaskNotifications } from '../atoms/task-notifications';
 import { EditorHost } from '../editor/editor-host';
+import { ActivityTabs } from './activity-tabs';
 import { AppSidebar } from './app-sidebar';
 import { BottomNav } from './bottom-nav';
 import { PageHeaderProvider, usePageHeaderValue } from './page-header';
@@ -26,8 +27,8 @@ const routeTitles: Record<string, { titleKey: string; descriptionKey: string }> 
   '/': { titleKey: 'HomePage.title', descriptionKey: 'HomePage.description' },
   '/library': { titleKey: 'LibraryPage.title', descriptionKey: 'LibraryPage.description' },
   '/shares': { titleKey: 'SharesPage.title', descriptionKey: 'SharesPage.description' },
-  '/history': { titleKey: 'HistoryPage.title', descriptionKey: 'HistoryPage.description' },
-  '/stats': { titleKey: 'StatsPage.title', descriptionKey: 'StatsPage.description' },
+  '/history': { titleKey: 'AppSidebar.activity', descriptionKey: 'HistoryPage.description' },
+  '/stats': { titleKey: 'AppSidebar.activity', descriptionKey: 'StatsPage.description' },
   '/admin/users': { titleKey: 'Admin.usersTitle', descriptionKey: 'Admin.usersDescription' },
   '/admin/settings': { titleKey: 'AdminSettings.title', descriptionKey: 'AdminSettings.description' },
   '/profile': { titleKey: 'ProfilePage.title', descriptionKey: 'ProfilePage.description' },
@@ -47,7 +48,10 @@ export function AppLayout({ children }: AppLayoutProps) {
             <AppSidebar />
             <SidebarInset className="min-w-0 px-3 md:px-4">
               <AppHeader />
-              <div className={cn('flex-1 pt-3 md:pt-4', currentTrack || isRemote ? 'pb-36 md:pb-36' : 'pb-20 md:pb-8')}>{children}</div>
+              <div className={cn('flex-1 pt-3 md:pt-4', currentTrack || isRemote ? 'pb-36 md:pb-36' : 'pb-20 md:pb-8')}>
+                <ActivityTabs />
+                {children}
+              </div>
             </SidebarInset>
             <BottomNav onExpand={() => setNowPlayingOpen(true)} />
             <MusicPlayer onExpand={() => setNowPlayingOpen(true)} />
