@@ -287,6 +287,10 @@ var (
 func mapSearchResults(entries []ytdlp.TrackInfo, source string) []domain.SearchResult {
 	out := make([]domain.SearchResult, 0, len(entries))
 	for _, e := range entries {
+		// Flat YouTube results also contain channels and playlists (YoutubeTab).
+		if source == "youtube" && e.IEKey != "Youtube" {
+			continue
+		}
 		out = append(out, domain.SearchResult{
 			Type:     domain.ResultTrack,
 			Title:    e.Title,

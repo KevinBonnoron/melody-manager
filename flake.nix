@@ -7,10 +7,23 @@
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
-      # nixpkgs lags upstream yt-dlp, and YouTube breaks older versions
-      # (bot detection). Pin a recent release. To bump: set version, then
-      # `nix store prefetch-file <pypi-sdist-url>` for the hash.
-      yt-dlp-latest = pkgs.yt-dlp.overrideAttrs (old: rec {
+      # yt-dlp pins an exact EJS version in pyproject.toml. The wheel includes
+      # the built scripts; the source distribution needs a separate pnpm build.
+      yt-dlp-ejs = pkgs.python3Packages.buildPythonPackage rec {
+        pname = "yt_dlp_ejs";
+        version = "0.9.0";
+        format = "wheel";
+        src = pkgs.fetchPypi {
+          inherit pname version format;
+          dist = "py3";
+          python = "py3";
+          hash = "sha256-JmRePG74z5/h7Nmfu8VsTiVx7gDQ5AW/BCuM7u1VZZs=";
+        };
+        pythonImportsCheck = [ "yt_dlp_ejs" ];
+      };
+      yt-dlp-latest = (pkgs.yt-dlp.override {
+        python3Packages = pkgs.python3Packages // { inherit yt-dlp-ejs; };
+      }).overrideAttrs (_: rec {
         version = "2026.12.12";
         src = pkgs.fetchPypi {
           pname = "yt_dlp";
