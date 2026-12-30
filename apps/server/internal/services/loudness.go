@@ -2,6 +2,8 @@ package services
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -73,18 +75,57 @@ func NormalizationTarget(app core.App, userID string) (float64, bool) {
 
 var measureLoudness = ffmpeg.MeasureLoudness
 
-func storeLoudness(app core.App, trackID string, level ffmpeg.Loudness) error {
-	track, err := app.FindRecordById("tracks", trackID)
-	if err != nil {
-		return err
+var (
+	errAudioReplaced = errors.New("the audio changed while it was measured")
+	errUnmeasured    = errors.New("the loudness could not be measured")
+)
+
+// audioIdentity names the audio a track is played from. A measurement takes a
+// while, and it is only worth keeping if the track still plays the same audio.
+func audioIdentity(app core.App, track *core.Record) (string, error) {
+	var meta domain.TrackMetadata
+	_ = track.UnmarshalJSONField("metadata", &meta)
+	version := ""
+	if input := localFile(app, track, localRoots(app)); input != "" {
+		var err error
+		if version, err = localAudioVersion(input); err != nil {
+			return "", err
+		}
 	}
-	integrated := level.Integrated
-	if integrated == 0 {
-		integrated = -0.01
-	}
-	track.Set("loudness", integrated)
-	track.Set("loudnessPeak", level.TruePeak)
-	return app.Save(track)
+	identity, err := json.Marshal([]any{track.GetString("origin"), meta.StartTime, meta.EndTime, meta.CutStart, meta.CutEnd, meta.MeasuredFrom, version})
+	return string(identity), err
+}
+
+// storeLoudness keeps what was measured on the audio named by identity, unless
+// the track has moved on to other audio since.
+func storeLoudness(app core.App, trackID, identity string, level ffmpeg.Loudness) error {
+	return app.RunInTransaction(func(tx core.App) error {
+		track, err := tx.FindRecordById("tracks", trackID)
+		if err != nil {
+			return err
+		}
+		current, err := audioIdentity(tx, track)
+		if err != nil {
+			return err
+		}
+		if current != identity {
+			return errAudioReplaced
+		}
+		integrated := level.Integrated
+		if integrated == 0 {
+			integrated = -0.01
+		}
+		track.Set("loudness", integrated)
+		track.Set("loudnessPeak", level.TruePeak)
+		return tx.Save(track)
+	})
+}
+
+// normalizationWanted says whether any account wants playback evened out.
+// Nothing is measured otherwise.
+func normalizationWanted(app core.App) bool {
+	accounts, err := app.CountRecords("users", dbx.HashExp{"normalizeLoudness": true})
+	return err == nil && accounts > 0
 }
 
 // normalization is a stream asked to come out at an even level. A track not
@@ -107,10 +148,15 @@ func streamNormalization(app core.App, track *core.Record, param string) *normal
 	n := &normalization{target: LoudnessTarget(target)}
 	if level, ok := TrackLoudness(track); ok {
 		n.level = &level
+		return n
 	}
 	trackID := track.Id
+	identity, err := audioIdentity(app, track)
+	if err != nil {
+		return n
+	}
 	n.store = func(level ffmpeg.Loudness) {
-		if err := storeLoudness(app, trackID, level); err != nil {
+		if err := storeLoudness(app, trackID, identity, level); err != nil {
 			slog.Warn("a track's loudness could not be kept", "track", trackID, "error", err)
 		}
 	}
@@ -124,20 +170,19 @@ func (n *normalization) key() string {
 	return fmt.Sprintf("#normalize:%g", n.target)
 }
 
-func (n *normalization) gain(ctx context.Context, input string) float64 {
+func (n *normalization) gain(ctx context.Context, input string) (float64, error) {
 	level := n.level
 	if level == nil {
 		measured, err := measureLoudness(ctx, input)
 		if err != nil {
-			slog.Warn("a track's loudness could not be measured", "error", err)
-			return 0
+			return 0, fmt.Errorf("%w: %w", errUnmeasured, err)
 		}
 		if n.store != nil {
 			n.store(measured)
 		}
 		level = &measured
 	}
-	return NormalizationGain(*level, n.target)
+	return NormalizationGain(*level, n.target), nil
 }
 
 const (
@@ -187,6 +232,7 @@ func newLoudnessMeter(app core.App, reg *providers.Registry, audio *cache.Cache)
 func bindLoudnessHooks(app core.App, m *loudnessMeter) {
 	app.OnRecordUpdate("tracks").BindFunc(func(e *core.RecordEvent) error {
 		if audioChanged(e.Record) {
+			m.retry(e.Record.Id)
 			e.Record.Set("loudness", 0)
 			e.Record.Set("loudnessPeak", 0)
 		}
@@ -203,6 +249,15 @@ func bindLoudnessHooks(app core.App, m *loudnessMeter) {
 	}
 	app.OnRecordAfterCreateSuccess("tracks").BindFunc(unmeasured)
 	app.OnRecordAfterUpdateSuccess("tracks").BindFunc(unmeasured)
+
+	wanted := func(e *core.RecordEvent) error {
+		if e.Record.GetBool("normalizeLoudness") {
+			m.poke()
+		}
+		return e.Next()
+	}
+	app.OnRecordAfterCreateSuccess("users").BindFunc(wanted)
+	app.OnRecordAfterUpdateSuccess("users").BindFunc(wanted)
 }
 
 // audioChanged says whether an edit points a track at other audio than what was measured.
@@ -215,10 +270,11 @@ func audioChanged(track *core.Record) bool {
 	_ = track.UnmarshalJSONField("metadata", &now)
 	_ = original.UnmarshalJSONField("metadata", &was)
 	return !sameBound(now.StartTime, was.StartTime) || !sameBound(now.EndTime, was.EndTime) ||
-		!sameBound(now.CutStart, was.CutStart) || !sameBound(now.CutEnd, was.CutEnd)
+		!sameBound(now.CutStart, was.CutStart) || !sameBound(now.CutEnd, was.CutEnd) ||
+		!sameBound(now.MeasuredFrom, was.MeasuredFrom)
 }
 
-func sameBound(a, b *float64) bool {
+func sameBound[T comparable](a, b *T) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
@@ -240,6 +296,20 @@ func (m *loudnessMeter) queue(trackID, userID string) {
 	}
 	m.mu.Unlock()
 	m.poke()
+}
+
+func (m *loudnessMeter) retry(trackID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.failed, trackID)
+}
+
+// rest forgets what was waiting, and leaves the library to be swept again once
+// an account wants playback evened out.
+func (m *loudnessMeter) rest() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.played, m.pending, m.dirty = nil, nil, true
 }
 
 func (m *loudnessMeter) failedRecently(trackID string) bool {
@@ -289,15 +359,7 @@ func (m *loudnessMeter) run(ctx context.Context) {
 	timer := time.NewTimer(loudnessSweepEvery)
 	defer timer.Stop()
 	for ctx.Err() == nil {
-		m.mu.Lock()
-		dirty := m.dirty
-		m.mu.Unlock()
-		if dirty {
-			m.sweep()
-		}
-
-		if r, ok := m.next(); ok {
-			m.measure(ctx, r)
+		if m.step(ctx) {
 			continue
 		}
 
@@ -312,6 +374,26 @@ func (m *loudnessMeter) run(ctx context.Context) {
 			timer.Reset(loudnessSweepEvery)
 		}
 	}
+}
+
+// step measures one track, and says false when there is none to measure.
+func (m *loudnessMeter) step(ctx context.Context) bool {
+	if !normalizationWanted(m.app) {
+		m.rest()
+		return false
+	}
+
+	m.mu.Lock()
+	dirty := m.dirty
+	m.mu.Unlock()
+	if dirty {
+		m.sweep()
+	}
+	r, ok := m.next()
+	if ok {
+		m.measure(ctx, r)
+	}
+	return ok
 }
 
 func (m *loudnessMeter) measure(ctx context.Context, r meterRequest) {
@@ -329,26 +411,35 @@ func (m *loudnessMeter) measure(ctx context.Context, r meterRequest) {
 
 // measureTrack measures the audio a track is played from: its own file when it
 // has one, otherwise what its source hands back, cut the way it is streamed.
+// Audio replaced in the meantime is measured again.
 func measureTrack(ctx context.Context, app core.App, reg *providers.Registry, audio *cache.Cache, trackID, userID string) error {
-	track, err := app.FindRecordById("tracks", trackID)
-	if err != nil {
-		return err
-	}
-	if _, ok := TrackLoudness(track); ok {
-		return nil
-	}
+	for range inputAttempts {
+		track, err := app.FindRecordById("tracks", trackID)
+		if err != nil {
+			return err
+		}
+		if _, ok := TrackLoudness(track); ok {
+			return nil
+		}
+		identity, err := audioIdentity(app, track)
+		if err != nil {
+			return err
+		}
 
-	input, cleanup, err := loudnessInput(ctx, app, reg, audio, track, userID)
-	if err != nil {
-		return err
+		input, cleanup, err := loudnessInput(ctx, app, reg, audio, track, userID)
+		if err != nil {
+			return err
+		}
+		level, err := measureLoudness(ctx, input)
+		cleanup()
+		if err != nil {
+			return err
+		}
+		if err := storeLoudness(app, trackID, identity, level); !errors.Is(err, errAudioReplaced) {
+			return err
+		}
 	}
-	defer cleanup()
-
-	level, err := measureLoudness(ctx, input)
-	if err != nil {
-		return err
-	}
-	return storeLoudness(app, trackID, level)
+	return errAudioReplaced
 }
 
 func loudnessInput(ctx context.Context, app core.App, reg *providers.Registry, audio *cache.Cache, track *core.Record, userID string) (string, func(), error) {

@@ -36,7 +36,8 @@ func StreamTrack(ctx context.Context, app core.App, reg *providers.Registry, aud
 	if err != nil {
 		return e.NotFoundError("track not found", err)
 	}
-	norm := streamNormalization(app, track, e.Request.URL.Query().Get("normalize"))
+	normalize := e.Request.URL.Query().Get("normalize")
+	norm := streamNormalization(app, track, normalize)
 	if norm != nil && transcode == "" {
 		transcode = "mp3"
 	}
@@ -53,6 +54,7 @@ func StreamTrack(ctx context.Context, app core.App, reg *providers.Registry, aud
 		if errors.Is(err, fs.ErrNotExist) && !retried {
 			if fresh, findErr := app.FindRecordById("tracks", trackID); findErr == nil {
 				track = fresh
+				norm = streamNormalization(app, track, normalize)
 				continue
 			}
 		}
@@ -667,7 +669,11 @@ func transcodeFile(ctx context.Context, audio *cache.Cache, sourceURL, input, fo
 		_ = tmp.Close()
 		save := saveTranscode
 		if norm != nil {
-			gain := norm.gain(ctx, src)
+			gain, err := norm.gain(ctx, src)
+			if err != nil {
+				_ = os.Remove(path)
+				return "", err
+			}
 			save = func(ctx context.Context, src, format, path string) error {
 				return saveTranscodeGain(ctx, src, format, path, gain)
 			}
@@ -696,8 +702,18 @@ func transcodeFile(ctx context.Context, audio *cache.Cache, sourceURL, input, fo
 	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), extractionTimeout)
 	defer cancel()
 
+	// Audio that could not be measured is served at its own level, under the
+	// plain key, so that the normalized one is still made once it can be.
+	plain := func(err error) (string, func(), error) {
+		slog.Warn("a track is served without being normalized", "error", err)
+		return transcodeFile(ctx, audio, sourceURL, input, format, nil)
+	}
+
 	if audio == nil {
 		path, err := produce(work, "")
+		if errors.Is(err, errUnmeasured) {
+			return plain(err)
+		}
 		return path, func() { _ = os.Remove(path) }, err
 	}
 	for range inputAttempts {
@@ -709,6 +725,9 @@ func transcodeFile(ctx context.Context, audio *cache.Cache, sourceURL, input, fo
 		path, err := audio.Fetch(work, key, func(ctx context.Context) (string, error) { return produce(ctx, key) })
 		if errors.Is(err, errInputChanged) {
 			continue
+		}
+		if errors.Is(err, errUnmeasured) {
+			return plain(err)
 		}
 		return path, func() {}, err
 	}

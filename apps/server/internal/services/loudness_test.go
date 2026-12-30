@@ -15,6 +15,7 @@ import (
 
 	"github.com/KevinBonnoron/melody-manager/api/internal/cache"
 	"github.com/KevinBonnoron/melody-manager/api/internal/ffmpeg"
+	"github.com/KevinBonnoron/melody-manager/api/internal/providers"
 )
 
 func TestNormalizationGain(t *testing.T) {
@@ -84,8 +85,8 @@ func saveTrack(t *testing.T, app core.App, tracks *core.Collection, fields map[s
 	return record
 }
 
-func TestNormalizationTargetFollowsTheAccount(t *testing.T) {
-	app, _ := loudnessApp(t)
+func listener(t *testing.T, app core.App) *core.Record {
+	t.Helper()
 	users, err := app.FindCollectionByNameOrId("users")
 	if err != nil {
 		t.Fatal(err)
@@ -100,6 +101,12 @@ func TestNormalizationTargetFollowsTheAccount(t *testing.T) {
 	if err := app.Save(user); err != nil {
 		t.Fatal(err)
 	}
+	return user
+}
+
+func TestNormalizationTargetFollowsTheAccount(t *testing.T) {
+	app, _ := loudnessApp(t)
+	user := listener(t, app)
 
 	if _, on := NormalizationTarget(app, user.Id); on {
 		t.Fatal("an account that never turned it on is evened out")
@@ -160,6 +167,20 @@ func TestAnEditThatChangesTheAudioForgetsItsLoudness(t *testing.T) {
 	}
 	if level, ok := TrackLoudness(reload()); ok {
 		t.Fatalf("a recut kept the loudness of the old cut: %+v", level)
+	}
+
+	scanned := reload()
+	scanned.Set("loudness", -12)
+	if err := app.Save(scanned); err != nil {
+		t.Fatal(err)
+	}
+	replaced := reload()
+	replaced.Set("metadata", map[string]any{"startTime": 12, "endTime": 200, "measuredFrom": 1700000000})
+	if err := app.Save(replaced); err != nil {
+		t.Fatal(err)
+	}
+	if level, ok := TrackLoudness(reload()); ok {
+		t.Fatalf("a file replaced at the same path kept the loudness of the old one: %+v", level)
 	}
 
 	measured := reload()
@@ -273,14 +294,177 @@ func TestANormalizedTranscodeMeasuresAndAppliesTheGain(t *testing.T) {
 	}
 }
 
-func TestAFailedMeasurementLeavesTheLevelAlone(t *testing.T) {
-	was := measureLoudness
-	t.Cleanup(func() { measureLoudness = was })
+func TestAFailedMeasurementIsNotKeptAsTheNormalizedVersion(t *testing.T) {
+	audio, err := cache.New(t.TempDir(), 10, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := filepath.Join(t.TempDir(), "track.flac")
+	if err := os.WriteFile(input, []byte("audio"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wasMeasure, wasGain, wasSave := measureLoudness, saveTranscodeGain, saveTranscode
+	t.Cleanup(func() { measureLoudness, saveTranscodeGain, saveTranscode = wasMeasure, wasGain, wasSave })
 	measureLoudness = func(context.Context, string) (ffmpeg.Loudness, error) {
 		return ffmpeg.Loudness{}, errors.New("no audio")
 	}
-	norm := &normalization{target: -14, store: func(ffmpeg.Loudness) { t.Fatal("a failed measurement was kept") }}
-	if gain := norm.gain(context.Background(), "input"); gain != 0 {
-		t.Fatalf("gain %v, want none", gain)
+	saveTranscodeGain = func(_ context.Context, _, _, out string, _ float64) error {
+		return os.WriteFile(out, []byte("normalized"), 0o644)
+	}
+	saveTranscode = func(_ context.Context, _, _, out string) error {
+		return os.WriteFile(out, []byte("plain"), 0o644)
+	}
+	served := func(norm *normalization) string {
+		t.Helper()
+		path, cleanup, err := transcodeFile(context.Background(), audio, "source", input, "mp3", norm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cleanup()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+
+	unmeasured := &normalization{target: -14, store: func(ffmpeg.Loudness) { t.Fatal("a failed measurement was kept") }}
+	if got := served(unmeasured); got != "plain" {
+		t.Fatalf("served %q while the level is unknown, want the track as it is", got)
+	}
+	if got := served(&normalization{target: -14, level: &ffmpeg.Loudness{Integrated: -8}}); got != "normalized" {
+		t.Fatalf("served %q once the level is known", got)
+	}
+}
+
+// measuredFixture is a library whose tracks have files and can hold a loudness.
+func measuredFixture(t *testing.T) (*regroupFixture, *core.Record) {
+	t.Helper()
+	f := newRegroupFixture(t)
+	tracks, err := f.app.FindCollectionByNameOrId("tracks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracks.Fields.Add(&core.NumberField{Name: "loudness"}, &core.NumberField{Name: "loudnessPeak"})
+	if err := f.app.Save(tracks); err != nil {
+		t.Fatal(err)
+	}
+	return f, f.track(f.album("Album"), "Song", nil)
+}
+
+func measureWith(t *testing.T, measure func(input string) ffmpeg.Loudness) {
+	t.Helper()
+	was := measureLoudness
+	t.Cleanup(func() { measureLoudness = was })
+	measureLoudness = func(_ context.Context, input string) (ffmpeg.Loudness, error) {
+		return measure(input), nil
+	}
+}
+
+func loudnessOf(t *testing.T, app core.App, trackID string) float64 {
+	t.Helper()
+	track, err := app.FindRecordById("tracks", trackID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return track.GetFloat("loudness")
+}
+
+func TestAudioReplacedWhileItIsMeasuredIsMeasuredAgain(t *testing.T) {
+	for name, replace := range map[string]func(t *testing.T, app core.App, trackID, input string){
+		"other bounds": func(t *testing.T, app core.App, trackID, _ string) {
+			track, err := app.FindRecordById("tracks", trackID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			track.Set("metadata", map[string]any{"cutStart": 5, "cutEnd": 60})
+			if err := app.Save(track); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"another file at the same path": func(t *testing.T, _ core.App, _, input string) {
+			if err := os.WriteFile(input, []byte("a longer recording"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, track := measuredFixture(t)
+			runs := 0
+			measureWith(t, func(input string) ffmpeg.Loudness {
+				runs++
+				if runs == 1 {
+					replace(t, f.app, track.Id, input)
+					return ffmpeg.Loudness{Integrated: -23.7}
+				}
+				return ffmpeg.Loudness{Integrated: -37.7}
+			})
+
+			if err := measureTrack(context.Background(), f.app, providers.NewRegistry(), nil, track.Id, ""); err != nil {
+				t.Fatal(err)
+			}
+			if got := loudnessOf(t, f.app, track.Id); got != -37.7 {
+				t.Fatalf("kept %v, want the level of the audio now played", got)
+			}
+		})
+	}
+}
+
+func TestAStreamKeepsNoLevelForAudioTheTrackNoLongerPlays(t *testing.T) {
+	f, track := measuredFixture(t)
+	norm := streamNormalization(f.app, track, "-14")
+
+	fresh, err := f.app.FindRecordById("tracks", track.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := fresh.GetString("origin")
+	fresh.Set("origin", "https://example.com/other")
+	if err := f.app.Save(fresh); err != nil {
+		t.Fatal(err)
+	}
+	norm.store(ffmpeg.Loudness{Integrated: -9})
+	if got := loudnessOf(t, f.app, track.Id); got != 0 {
+		t.Fatalf("kept %v for a track that moved to another origin", got)
+	}
+
+	fresh.Set("origin", origin)
+	if err := f.app.Save(fresh); err != nil {
+		t.Fatal(err)
+	}
+	norm.store(ffmpeg.Loudness{Integrated: -9})
+	if got := loudnessOf(t, f.app, track.Id); got != -9 {
+		t.Fatalf("got %v, want the level measured on the audio it plays", got)
+	}
+}
+
+func TestNothingIsMeasuredUntilAnAccountWantsIt(t *testing.T) {
+	app, tracks := loudnessApp(t)
+	user := listener(t, app)
+	m := newLoudnessMeter(app, nil, nil)
+	bindLoudnessHooks(app, m)
+	saveTrack(t, app, tracks, map[string]any{"title": "a", "availability": AvailabilityFile})
+	m.queue("played", user.Id)
+	select {
+	case <-m.wake:
+	default:
+	}
+
+	if m.step(context.Background()) || len(m.failed) != 0 {
+		t.Fatal("a track was measured while no account wants playback evened out")
+	}
+
+	user.Set("normalizeLoudness", true)
+	if err := app.Save(user); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-m.wake:
+	default:
+		t.Fatal("turning it on did not wake the meter")
+	}
+	m.reg = providers.NewRegistry()
+	if !m.step(context.Background()) || len(m.failed) != 1 {
+		t.Fatal("turning it on did not sweep the library")
 	}
 }
