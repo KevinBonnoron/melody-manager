@@ -46,9 +46,7 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          # Only the exact version: the tags that float, X.Y, X and latest, are
-          # moved once the image is pushed, by the last step. latest=false, or a
-          # semver tag would bring latest along on its own.
+          # release.yml moves floating tags only after the downloads are published.
           flavor: latest=false
           tags: type=semver,pattern={{version}}
       # A released image is known by its tag, and a pull request's by the commit
@@ -79,27 +77,6 @@ jobs:
           cache-from: type=gha
           # Written by pull requests only: none can read a cache written on a tag.
           cache-to: ${{ !inputs.release && 'type=gha,mode=max' || '' }}
-      # Asked again now, not when the run started: two releases built at once
-      # finish in any order, and a rebuild of an older one must not take the
-      # floating tags back. Before 1.0 a minor version may break, so there is
-      # no bare X tag that would promise what 0.x does not.
-      - name: Move the floating tags
-        if: inputs.release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          latest="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
-          if [ "$latest" != "$GITHUB_REF_NAME" ]; then
-            echo "$GITHUB_REF_NAME is not the latest release ($latest): only its exact version is tagged."
-            exit 0
-          fi
-          image="$REGISTRY/${IMAGE_NAME,,}"
-          version="${GITHUB_REF_NAME#v}"
-          IFS=. read -r major minor _ <<< "$version"
-          tags=(-t "$image:$major.$minor" -t "$image:latest")
-          if [ "$major" != 0 ]; then tags+=(-t "$image:$major"); fi
-          docker buildx imagetools create "${tags[@]}" "$image:$version"
 
   # The server, for anyone installing it without Docker. One file: the client is
   # compiled into it.
@@ -350,10 +327,8 @@ jobs:
             exit
           fi
           name="${GITHUB_REF_NAME#v}"
-          IFS=. read -r major minor patch <<< "${name%%-*}"
-          # Ten thousand a major, a hundred a minor: monotonic for as long as a
-          # minor or a patch stays under a hundred, and readable when it is not.
-          code=$(( major * 10000 + minor * 100 + patch ))
+          source "$GITHUB_WORKSPACE/.github/scripts/release.sh"
+          code=$(android_code "$name")
           echo "Building $name as versionCode $code"
           ./gradlew assembleRelease bundleRelease -PappVersionCode="$code" -PappVersionName="$name"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -69,11 +69,17 @@ anything you do not mount yourself. Anonymous volumes are easy to lose track of;
 
 | Tag | What it points at |
 |---|---|
-| `latest` | The latest release |
+| `latest` | The latest stable release |
+| `rc`, `0.4.0-rc.2` | Follow release candidates or pin one test build |
 | `1.2.3`, `1.2`, `1` | A release, at three levels of pinning; `1` only from 1.0 on, since before it a minor version may break |
 
 Built for `linux/amd64` and `linux/arm64`, so an x86 server and a Raspberry Pi 4
 or newer both work.
+
+To try a candidate, replace `:latest` with `:rc`, then run `docker compose pull
+melody-manager` and `docker compose up -d`. Use a separate data volume or back
+up `/app/pb_data` first. A database migration may require restoring the backup
+before switching back to stable.
 
 Only a revision that reached `main` is ever released: the workflow refuses a tag
 whose commit is not an ancestor of it.

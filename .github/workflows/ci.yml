@@ -91,7 +91,9 @@ jobs:
       - name: Syntax
         run: bash -n install.sh
       - name: Shellcheck
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck && shellcheck install.sh
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck && shellcheck -x install.sh .github/scripts/*.sh .github/scripts/tests/*.sh
+      - name: Release channels and Android upgrades
+        run: bash .github/scripts/tests/release.sh
       - name: Build local client release fixtures
         run: |
           mkdir -p /tmp/melody-release /tmp/melody-stub
@@ -275,3 +277,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: test "${{ needs.build.result }}" = success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Validate release candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [[ $GITHUB_HEAD_REF == release-please--branches--main ]] || ! git diff --quiet "$BASE" HEAD -- VERSION .release-please-manifest.json; then
+            source .github/scripts/release.sh
+            validate_candidate HEAD
+          fi

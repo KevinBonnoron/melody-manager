@@ -15,7 +15,7 @@ permissions:
 
 concurrency:
   group: release-please
-  cancel-in-progress: false
+  queue: max
 
 jobs:
   release-please:
@@ -25,14 +25,42 @@ jobs:
       pull-requests: write
       actions: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Verify any merged release awaiting publication
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source .github/scripts/release.sh
+          commit=$(validated_release_commit origin/main)
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
       - id: release
         uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+          skip-github-release: ${{ steps.gate.outputs.commit == '' }}
       - name: Start the release build
         if: steps.release.outputs.release_created == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.release.outputs.tag_name }}
         run: gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"
+      - name: Tag and build a release candidate
+        if: steps.gate.outputs.commit != github.sha
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          source .github/scripts/release.sh
+          tag=$(candidate_for_push "$BEFORE" "$GITHUB_SHA")
+          if [[ -z $tag ]]; then
+            echo "No eligible merge with a pending release."
+            exit 0
+          fi
+          git push origin "$GITHUB_SHA:refs/tags/$tag"
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$tag"
