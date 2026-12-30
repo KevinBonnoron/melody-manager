@@ -11,11 +11,11 @@
       # (bot detection). Pin a recent release. To bump: set version, then
       # `nix store prefetch-file <pypi-sdist-url>` for the hash.
       yt-dlp-latest = pkgs.yt-dlp.overrideAttrs (old: rec {
-        version = "2026.8.19";
+        version = "2026.12.12";
         src = pkgs.fetchPypi {
           pname = "yt_dlp";
           inherit version;
-          hash = "sha256-niE+SM6jXGazeOREeQPxGPY5Kl+jgKK21wcOyG9OCvE=";
+          hash = "sha256-lyZnvnWL3OzFOkW9jK3Ra5DzasyNjjZ4vaPtu3/kSwo=";
         };
         # nixpkgs' postPatch rewrites version.py (UPDATE_HINT) which moved in
         # newer upstream; drop it for the bump.
@@ -35,6 +35,7 @@
           mailpit
           ffmpeg
           yt-dlp-latest
+          deno
           nodejs
           jdk21
           gradle

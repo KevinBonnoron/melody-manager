@@ -319,9 +319,26 @@ func TestLastError(t *testing.T) {
 func TestExtraArgs(t *testing.T) {
 	args := strings.Join(extraArgs, " ")
 
-	for _, want := range []string{"--js-runtimes bun", "--remote-components ejs:github"} {
-		if !strings.Contains(args, want) {
-			t.Errorf("every yt-dlp run should carry %q, got %q", want, args)
+	if want := "--remote-components ejs:github"; !strings.Contains(args, want) {
+		t.Errorf("every yt-dlp run should carry %q, got %q", want, args)
+	}
+}
+
+func TestParseStream(t *testing.T) {
+	cases := []struct {
+		name string
+		out  string
+		url  string
+		at   int64
+	}{
+		{"served later", "1798619431 https://example.com/a?expire=5\n", "https://example.com/a?expire=5", 1798619431},
+		{"served partway through a second", "1798619431.5 https://example.com/a\n", "https://example.com/a", 1798619432},
+		{"no wait announced", "0 https://example.com/a\n", "https://example.com/a", 0},
+	}
+	for _, c := range cases {
+		url, at := parseStream(c.out)
+		if url != c.url || at.Unix() != c.at {
+			t.Errorf("%s: parseStream = %q at %d, want %q at %d", c.name, url, at.Unix(), c.url, c.at)
 		}
 	}
 }

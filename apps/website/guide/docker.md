@@ -5,7 +5,7 @@ application: PocketBase for the database, the authentication, the realtime
 channel and an admin UI, the melody-specific `/api` endpoints, and the built
 client compiled in. No reverse proxy, no process manager, no separate database
 and no client bundle to keep beside it. What else the image carries is what that
-binary shells out to: ffmpeg, yt-dlp and a JavaScript runtime for it.
+binary shells out to: ffmpeg, yt-dlp and Deno, which yt-dlp needs for YouTube.
 
 ```
 ┌──────────────────────────────────────────┐
@@ -20,7 +20,7 @@ binary shells out to: ffmpeg, yt-dlp and a JavaScript runtime for it.
 │   │            into the binary   │       │
 │   └──────────────────────────────┘       │
 │                                          │
-│   ffmpeg · yt-dlp on PATH                │
+│   ffmpeg · yt-dlp · deno on PATH         │
 └──────────────────────────────────────────┘
 ```
 
@@ -151,5 +151,5 @@ docker compose up -d
 
 The build runs in stages: the client with Bun, the Go binary with
 `CGO_ENABLED=0` so it needs no libc and with the client compiled into it, and a
-standalone yt-dlp for the target architecture. The final image is
+standalone yt-dlp and Deno for the target architecture. The final image is
 `debian:bookworm-slim` with ffmpeg, ca-certificates and curl.

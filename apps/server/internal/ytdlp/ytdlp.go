@@ -73,9 +73,9 @@ type held struct {
 // A JS runtime alone does not solve YouTube's challenges: yt-dlp also needs a solver script
 // of the version it was built against, and a distribution that ships an older one fails the n
 // challenge, which costs formats and, on some videos, the whole extraction. Letting yt-dlp
-// fetch the matching script keeps that out of the packager's hands. Needs yt-dlp >= 2026.08.19,
-// the release pinned by flake.nix and docker/Dockerfile.
-var extraArgs = []string{"--js-runtimes", "bun", "--remote-components", "ejs:github"}
+// fetch the matching script keeps that out of the packager's hands. The runtime is Deno, the
+// one yt-dlp enables by default.
+var extraArgs = []string{"--remote-components", "ejs:github"}
 
 func cookieArgs(cookiesFile string) []string {
 	if cookiesFile == "" {
@@ -248,22 +248,44 @@ func StreamURL(ctx context.Context, sourceURL, cookiesFile string) (string, erro
 	}
 
 	format := proxyAudio
+	var clients []string
 	switch {
 	case strings.Contains(sourceURL, "youtube.com"), strings.Contains(sourceURL, "youtu.be"):
 		format = proxyAudio + "[ext=m4a]/" + proxyAudio + "[ext=webm]/" + proxyAudio
+		if cookiesFile == "" {
+			clients = immediateClient
+		}
 	case !strings.Contains(sourceURL, "soundcloud.com"):
 		format = directAudio + "/" + proxyAudio
 	}
 
-	args := append([]string{"-f", format, "-g"}, cookieArgs(cookiesFile)...)
+	args := append([]string{"-f", format, "--print", "%(available_at|0)s %(url)s"}, cookieArgs(cookiesFile)...)
 	args = append(args, "--", sourceURL)
-	out, err := run(ctx, args...)
+	out, err := run(ctx, append(clients, args...)...)
+	if err != nil && clients != nil {
+		out, err = run(ctx, args...)
+	}
 	if err != nil {
 		return "", err
 	}
-	url := strings.TrimSpace(string(out))
+	url, availableAt := parseStream(string(out))
+	select {
+	case <-time.After(time.Until(availableAt)):
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
 	streamURLCache.Add(key, held{url: url, until: goodUntil(url, time.Now())})
 	return url, nil
+}
+
+// visionos needs no challenge solved, and YouTube serves its addresses at once where it refuses
+// those of the default clients for the first few seconds.
+var immediateClient = []string{"--extractor-args", "youtube:player_client=visionos"}
+
+func parseStream(out string) (string, time.Time) {
+	at, url, _ := strings.Cut(strings.TrimSpace(out), " ")
+	secs, _ := strconv.ParseFloat(at, 64)
+	return url, time.Unix(int64(math.Ceil(secs)), 0)
 }
 
 // InvalidateStreamURL drops the address held for these credentials, so that the
