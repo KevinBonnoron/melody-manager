@@ -1,32 +1,24 @@
 import { type ColumnDef, columnSizingFeature, tableFeatures, useTable } from '@tanstack/react-table';
-import { Pencil, Trash2, User as UserIcon, UserPlus } from 'lucide-react';
+import { Pencil, Trash2, UserPlus } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { userCollection } from '@/collections/user.collection';
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
+import { UserAvatar } from '@/components/atoms/user-avatar';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useAuthUser } from '@/hooks/use-auth-user';
+import { useDateFormatter } from '@/hooks/use-date-formatter';
 import { useUsers } from '@/hooks/use-users';
-import { config } from '@/lib/config';
 import type { User } from '@/shared';
 import { UserFormSheet } from './user-form-sheet';
-
-function getInitials(name: string): string {
-  return name
-    .split(' ')
-    .map((part) => part[0])
-    .join('')
-    .toUpperCase()
-    .slice(0, 2);
-}
 
 const features = tableFeatures({ columnSizingFeature });
 
 export function AdminUsers() {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
+  const formatDate = useDateFormatter();
   const me = useAuthUser();
   const { users, isLoading } = useUsers();
   const [pending, setPending] = useState<User | null>(null);
@@ -41,10 +33,7 @@ export function AdminUsers() {
           const user = row.original;
           return (
             <div className="flex min-w-0 items-center gap-3">
-              <Avatar className="h-8 w-8 shrink-0">
-                {user.avatar && <AvatarImage src={`${config.pb.url}/api/files/_pb_users_auth_/${user.id}/${user.avatar}`} alt={user.name || user.email} />}
-                <AvatarFallback className="bg-gradient-to-br from-primary to-accent text-primary-foreground text-xs">{user.name ? getInitials(user.name) : <UserIcon className="h-4 w-4" />}</AvatarFallback>
-              </Avatar>
+              <UserAvatar user={user} className="text-xs" />
               <div className="min-w-0">
                 <div className="truncate text-sm font-medium">
                   {user.name || user.email}
@@ -69,7 +58,7 @@ export function AdminUsers() {
         id: 'created',
         header: () => t('Admin.memberSince'),
         size: 140,
-        cell: ({ row }) => <span className="text-xs tabular-nums text-muted-foreground">{new Date(row.original.created).toLocaleDateString(i18n.language, { day: '2-digit', month: 'short', year: 'numeric' })}</span>,
+        cell: ({ row }) => <span className="text-xs tabular-nums text-muted-foreground">{formatDate(row.original.created)}</span>,
       },
       {
         id: 'actions',
@@ -90,7 +79,7 @@ export function AdminUsers() {
         },
       },
     ],
-    [t, i18n.language, me.id],
+    [t, formatDate, me.id],
   );
 
   const table = useTable({ features, data: users, columns });

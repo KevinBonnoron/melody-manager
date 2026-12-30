@@ -21,15 +21,15 @@ import { useManualPlaylists } from '@/hooks/use-playlists';
 import { useLikedAlbumIds, useLikedArtistIds, useLikedTracks } from '@/hooks/use-ratings';
 import { useSourceScope } from '@/hooks/use-source-scope';
 import { effectiveAlbumType } from '@/lib/album-type';
-import type { LibrarySearch, LibraryTab } from '@/routes/library/index';
+import { type LibraryTab, useTheme } from '@/providers/ThemeProvider';
+import type { LibrarySearch } from '@/routes/library/index';
 
 const PREVIEW_LIMIT = 6;
-const ARTIST_GRID = 'grid-cols-[repeat(auto-fill,minmax(110px,1fr))] gap-3 sm:gap-4';
-const CARD_GRID = 'grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2 sm:gap-3';
 
 export function LibraryPage() {
   const { t } = useTranslation();
-  const { source, tab } = useSearch({ from: '/library/' });
+  const { source, tab }: LibrarySearch = useSearch({ from: '/library/' });
+  const { libraryTab } = useTheme();
   const navigate = useNavigate({ from: '/library/' });
   const { albumIds, artistIds } = useSourceScope(source);
   const { data: playlists = [] } = useManualPlaylists();
@@ -53,7 +53,7 @@ export function LibraryPage() {
     return <LibraryEmptyState />;
   }
 
-  const activeTab: LibraryTab = tab ?? 'all';
+  const activeTab = tab ?? libraryTab;
   const isAll = activeTab === 'all';
   const effectiveKind = kind === 'all' || kinds.has(kind) ? kind : 'all';
   const shownAlbums = isAll || effectiveKind === 'all' ? albums : albums.filter((album) => effectiveAlbumType(album) === effectiveKind);
@@ -79,12 +79,12 @@ export function LibraryPage() {
       <div className="mb-[18px]">
         <SourceFilterBar value={source ?? 'all'} onChange={(next) => navigate({ search: (prev: LibrarySearch) => ({ ...prev, source: next === 'all' ? undefined : next }) })} />
       </div>
-      <SectionTabs tabs={tabs} active={activeTab} onChange={(id) => navigate({ search: (prev: LibrarySearch) => ({ ...prev, tab: id === 'all' ? undefined : id }) })} trailing={activeTab === 'tracks' || activeTab === 'playlists' ? undefined : <SelectionPageMenu />} />
+      <SectionTabs tabs={tabs} active={activeTab} onChange={(id) => navigate({ search: (prev: LibrarySearch) => ({ ...prev, tab: id }) })} trailing={activeTab === 'tracks' || activeTab === 'playlists' ? undefined : <SelectionPageMenu />} />
 
-      <div className="space-y-10">
+      <div className="media-sections">
         {shows('artists') && artists.length > 0 && (
           <Section title={t('LibraryPage.artists')} count={artists.length} bare={!isAll} action={isAll && artists.length > PREVIEW_LIMIT ? <SeeAllButton onClick={() => navigate({ search: (prev: LibrarySearch) => ({ ...prev, tab: 'artists' }) })} /> : undefined}>
-            <CardGrid items={isAll ? artists.slice(0, PREVIEW_LIMIT) : artists} getKey={(artist) => artist.id} className={ARTIST_GRID} fallbackHeight={170} selectKind="artist">
+            <CardGrid items={isAll ? artists.slice(0, PREVIEW_LIMIT) : artists} getKey={(artist) => artist.id} fallbackHeight={170} selectKind="artist">
               {(artist) => <ArtistCard artist={artist} albumIds={albumIds} />}
             </CardGrid>
           </Section>
@@ -97,7 +97,7 @@ export function LibraryPage() {
                 <AlbumTypeFilterBar value={effectiveKind} onChange={setKind} available={kinds} />
               </div>
             )}
-            <CardGrid items={isAll ? shownAlbums.slice(0, PREVIEW_LIMIT) : shownAlbums} getKey={(album) => album.id} className={CARD_GRID} fallbackHeight={246} selectKind="album">
+            <CardGrid items={isAll ? shownAlbums.slice(0, PREVIEW_LIMIT) : shownAlbums} getKey={(album) => album.id} fallbackHeight={246} selectKind="album">
               {(album) => <AlbumCard album={album} />}
             </CardGrid>
           </Section>
@@ -105,7 +105,7 @@ export function LibraryPage() {
 
         {shows('playlists') && (playlists.length > 0 || isAll) && (
           <Section title={t('LibraryPage.playlists')} count={playlists.length} bare={!isAll}>
-            <CardGrid items={playlists} getKey={(playlist) => playlist.id} className={CARD_GRID} fallbackHeight={246} trailing={<NewPlaylistCard onClick={() => setCreateOpen(true)} />}>
+            <CardGrid items={playlists} getKey={(playlist) => playlist.id} fallbackHeight={246} trailing={<NewPlaylistCard onClick={() => setCreateOpen(true)} />}>
               {(playlist) => <PlaylistCard playlist={playlist} />}
             </CardGrid>
           </Section>
@@ -148,7 +148,7 @@ function Section({ title, count, children, bare, action }: { title: string; coun
   return (
     <section>
       <div className="mb-3.5 flex items-baseline justify-between gap-3">
-        <h3 className="text-base font-semibold tracking-[-0.01em]">
+        <h3 className="media-heading text-base font-semibold tracking-[-0.01em]">
           {title}
           <span className="ml-1.5 text-xs font-medium text-muted-foreground">{count}</span>
         </h3>

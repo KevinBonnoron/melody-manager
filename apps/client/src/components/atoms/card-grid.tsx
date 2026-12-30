@@ -7,18 +7,17 @@ interface Props<T> {
   items: readonly T[];
   getKey: (item: T) => string;
   children: (item: T) => ReactNode;
-  className?: string;
   fallbackHeight: number;
   trailing?: ReactNode;
   selectKind?: SelectionKind;
 }
 
-export function CardGrid<T>({ items, getKey, children, className, fallbackHeight, trailing, selectKind }: Props<T>) {
+export function CardGrid<T>({ items, getKey, children, fallbackHeight, trailing, selectKind }: Props<T>) {
   const [cardHeight, measureCard] = useCardHeight(fallbackHeight);
   const reserve = { containIntrinsicSize: `auto ${cardHeight}px` };
 
   const grid = (
-    <div className={cn('grid', className)}>
+    <div className={cn('media-grid', selectKind === 'artist' && 'media-grid-artists')}>
       {items.map((item, index) => (
         <div key={getKey(item)} ref={index === 0 ? measureCard : undefined} className="offscreen-skip" style={reserve}>
           {children(item)}

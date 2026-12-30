@@ -4,11 +4,15 @@ function account() {
   return pb.authStore.isValid ? pb.authStore.record?.id : undefined;
 }
 
-export function readPreference(key: string) {
+export function readPreference(key: string, legacyDefault?: string) {
   try {
     const id = account();
     const owner = localStorage.getItem(`${key}:owner`);
-    return id && owner && owner !== id ? null : localStorage.getItem(key);
+    if (id && owner && owner !== id) {
+      return null;
+    }
+    const value = localStorage.getItem(key);
+    return !owner && value === legacyDefault ? null : value;
   } catch {
     return null;
   }

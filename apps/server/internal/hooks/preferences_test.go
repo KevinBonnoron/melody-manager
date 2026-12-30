@@ -32,6 +32,7 @@ func TestRejectInvalidPreferences(t *testing.T) {
 		`{"regional":{"language":null}}`, `{"regional":{"dateFormat":"us"}}`,
 		`{"playback":{"progressCursor":"off"}}`, `{"playback":{"progressCursor":0}}`,
 		`{"library":{"showMetadata":"false"}}`, `{"library":{"defaultTab":["all"]}}`,
+		`{"seen":{"profileThemes":0}}`, `{"seen":{"profileThemes":"true"}}`,
 	} {
 		if _, err := parsePreferenceRequest(t, `{"preferences":`+value+`}`); err == nil {
 			t.Errorf("accepted preferences %s", value)

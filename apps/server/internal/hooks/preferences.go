@@ -31,6 +31,9 @@ var preferenceChoices = map[string]map[string][]any{
 		"language":   {"en", "fr", "browser"},
 		"dateFormat": {"auto", "dmy", "mdy", "iso"},
 	},
+	"seen": {
+		"profileThemes": {true, false},
+	},
 }
 
 func readPreferencePatch(e *core.RequestEvent, info *core.RequestInfo) (preferences, error) {

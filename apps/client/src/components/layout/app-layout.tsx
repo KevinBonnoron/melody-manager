@@ -1,17 +1,16 @@
 import { Link, useLocation } from '@tanstack/react-router';
-import { User } from 'lucide-react';
 import { type ReactNode, Suspense, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { GlobalSearchButton } from '@/components/atoms/global-search-button';
 import { MusicPlayer } from '@/components/atoms/music-player';
 import { NowPlaying } from '@/components/atoms/music-player/now-playing';
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
+import { NewBadge, useNewFeature } from '@/components/atoms/new-feature';
+import { UserAvatar } from '@/components/atoms/user-avatar';
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar';
 import { ThemeToggle } from '@/components/ui/theme-toggle';
 import { useAuthUser } from '@/hooks/use-auth-user';
 import { LibraryIndexProvider } from '@/hooks/use-library-index';
 import { useNowPlaying } from '@/hooks/use-now-playing';
-import { config } from '@/lib/config';
 import { cn } from '@/lib/utils';
 import { TaskNotifications } from '../atoms/task-notifications';
 import { EditorHost } from '../editor/editor-host';
@@ -93,22 +92,12 @@ function AppHeader() {
 function ProfileAvatarLink() {
   const { t } = useTranslation();
   const user = useAuthUser();
-  const avatarUrl = user?.avatar ? `${config.pb.url}/api/files/_pb_users_auth_/${user.id}/${user.avatar}` : undefined;
-  const initials = user?.name
-    ? user.name
-        .split(' ')
-        .map((part) => part[0])
-        .join('')
-        .toUpperCase()
-        .slice(0, 2)
-    : null;
+  const { isNew } = useNewFeature('profileThemes');
 
   return (
-    <Link to="/profile" className="md:hidden" aria-label={user?.name || t('ProfilePage.title')}>
-      <Avatar className="h-7 w-7">
-        {avatarUrl && <AvatarImage src={avatarUrl} alt={user?.name || ''} />}
-        <AvatarFallback className="bg-gradient-to-br from-primary to-accent text-primary-foreground text-[10px]">{initials ?? <User className="h-3.5 w-3.5" />}</AvatarFallback>
-      </Avatar>
+    <Link to="/profile" className="relative md:hidden" aria-label={user?.name || t('ProfilePage.title')} aria-description={isNew ? t('common.new') : undefined}>
+      <UserAvatar user={user} className="size-7 text-[10px]" />
+      {isNew && <NewBadge dot />}
     </Link>
   );
 }

@@ -91,7 +91,7 @@ export function SourcePage({ type }: Props) {
       <div className="space-y-8">
         {shows('artists') && artists.length > 0 && (
           <Section title={t('LibraryPage.artists')} count={artists.length} bare={!isAll} onSeeAll={isAll && artists.length > PREVIEW_LIMIT ? () => navigate({ search: (prev: SourceSearch) => ({ ...prev, tab: 'artists' }) }) : undefined}>
-            <CardGrid items={isAll ? artists.slice(0, PREVIEW_LIMIT) : artists} getKey={(artist) => artist.id} className="grid-cols-[repeat(auto-fill,minmax(110px,1fr))] gap-3 sm:gap-4" fallbackHeight={170} selectKind="artist">
+            <CardGrid items={isAll ? artists.slice(0, PREVIEW_LIMIT) : artists} getKey={(artist) => artist.id} fallbackHeight={170} selectKind="artist">
               {(artist) => <ArtistCard artist={artist} albumIds={albumIds} />}
             </CardGrid>
           </Section>
@@ -99,7 +99,7 @@ export function SourcePage({ type }: Props) {
 
         {shows('albums') && albums.length > 0 && (
           <Section title={t('LibraryPage.albums')} count={albums.length} bare={!isAll} onSeeAll={isAll && albums.length > PREVIEW_LIMIT ? () => navigate({ search: (prev: SourceSearch) => ({ ...prev, tab: 'albums' }) }) : undefined}>
-            <CardGrid items={isAll ? albums.slice(0, PREVIEW_LIMIT) : albums} getKey={(album) => album.id} className="grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2 sm:gap-3" fallbackHeight={246} selectKind="album">
+            <CardGrid items={isAll ? albums.slice(0, PREVIEW_LIMIT) : albums} getKey={(album) => album.id} fallbackHeight={246} selectKind="album">
               {(album) => <AlbumCard album={album} />}
             </CardGrid>
           </Section>

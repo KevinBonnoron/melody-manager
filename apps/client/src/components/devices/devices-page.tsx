@@ -2,6 +2,7 @@ import { Speaker } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { usePageHeader } from '@/components/layout/page-header';
+import { AvailableProviderCard, ProviderMetric, ProviderSection, ProviderSummary } from '@/components/providers/provider-cards';
 import { getProviderInfoFromManifests } from '@/components/providers/provider-info';
 import { ProviderMark } from '@/components/providers/provider-mark';
 import { useAuthUser } from '@/hooks/use-auth-user';
@@ -11,7 +12,6 @@ import { usePlugins } from '@/hooks/use-plugins';
 import { useUndecidedSpeakers } from '@/hooks/use-speakers';
 import { DeviceCard } from './device-card';
 import { DiscoveredSpeakersBanner } from './discovered-speakers-banner';
-import { OffDeviceCard } from './off-device-card';
 import { SpeakerAddressesSheet } from './speaker-addresses-sheet';
 
 export function DevicesPage() {
@@ -49,50 +49,38 @@ export function DevicesPage() {
         <DiscoveredSpeakersBanner key={provider.id} type={provider.type} title={providerInfo[provider.type]?.title ?? provider.type} found={found} onConfigure={() => setConfiguring(provider.type)} />
       ))}
 
-      <div className="mb-7 flex flex-wrap items-center gap-x-8 gap-y-4 rounded-[20px] border bg-card px-6 py-[22px]">
-        <SummaryStat value={on.length} label={t('DevicesPage.activeKinds')} />
-        <SummaryStat value={speakers.length} label={t('DevicesPage.foundDevices')} />
-        <div className="ml-auto flex gap-2">
-          {on.map((provider) => {
-            const Icon = providerInfo[provider.type]?.icon ?? Speaker;
-            return <ProviderMark key={provider.id} provider={provider.type} size="md" icon={Icon} label={providerInfo[provider.type]?.title ?? provider.type} />;
-          })}
-        </div>
-      </div>
+      <ProviderSummary
+        metrics={
+          <>
+            <ProviderMetric value={on.length} label={t('DevicesPage.activeKinds')} />
+            <ProviderMetric value={speakers.length} label={t('DevicesPage.foundDevices')} />
+          </>
+        }
+      >
+        {on.map(({ id, type }) => (
+          <ProviderMark key={id} provider={type} size="md" icon={providerInfo[type]?.icon ?? Speaker} label={providerInfo[type]?.title ?? type} />
+        ))}
+      </ProviderSummary>
 
       {on.length > 0 && (
-        <section className="mb-7">
-          <h3 className="mb-3 text-sm font-semibold">{t('DevicesPage.activeSection')}</h3>
-          <div className="grid gap-3.5 [grid-template-columns:repeat(auto-fill,minmax(340px,1fr))]">
-            {on.map((provider) => (
-              <DeviceCard key={provider.id} provider={provider} title={providerInfo[provider.type]?.title ?? provider.type} icon={providerInfo[provider.type]?.icon ?? Speaker} found={speakers.filter((s) => s.type === provider.type).length} onConfigure={() => setConfiguring(provider.type)} />
-            ))}
-          </div>
-        </section>
+        <ProviderSection title={t('DevicesPage.activeSection')}>
+          {on.map((provider) => (
+            <DeviceCard key={provider.id} provider={provider} title={providerInfo[provider.type]?.title ?? provider.type} icon={providerInfo[provider.type]?.icon ?? Speaker} found={speakers.filter((s) => s.type === provider.type).length} onConfigure={() => setConfiguring(provider.type)} />
+          ))}
+        </ProviderSection>
       )}
 
       {off.length > 0 && (
-        <section>
-          <h3 className="text-sm font-semibold">{t('DevicesPage.addSection')}</h3>
-          <p className="mt-1 mb-3 text-[13px] text-muted-foreground">{t('DevicesPage.addSectionDescription')}</p>
-          <div className="grid gap-2.5 [grid-template-columns:repeat(auto-fill,minmax(340px,1fr))]">
-            {off.map((provider) => (
-              <OffDeviceCard key={provider.id} provider={provider} title={providerInfo[provider.type]?.title ?? provider.type} subtitle={providerInfo[provider.type]?.description} icon={providerInfo[provider.type]?.icon ?? Speaker} onConfigure={() => setConfiguring(provider.type)} />
-            ))}
-          </div>
-        </section>
+        <ProviderSection title={t('DevicesPage.addSection')} description={t('DevicesPage.addSectionDescription')}>
+          {off.map(({ id, type }) => {
+            const info = providerInfo[type];
+            const title = info?.title ?? type;
+            return <AvailableProviderCard key={id} type={type} title={title} subtitle={info?.description} icon={info?.icon ?? Speaker} label={t('DevicesPage.settings', { title })} onConfigure={user.role === 'admin' ? () => setConfiguring(type) : undefined} />;
+          })}
+        </ProviderSection>
       )}
 
       {configured && <SpeakerAddressesSheet provider={configured} title={providerInfo[configured.type]?.title ?? configured.type} onClose={() => setConfiguring(null)} />}
-    </div>
-  );
-}
-
-function SummaryStat({ value, label }: { value: number; label: string }) {
-  return (
-    <div className="flex flex-col gap-0.5">
-      <div className="text-[28px] font-semibold leading-none tabular-nums">{value.toLocaleString()}</div>
-      <div className="text-[11.5px] uppercase tracking-[0.06em] text-muted-foreground">{label}</div>
     </div>
   );
 }

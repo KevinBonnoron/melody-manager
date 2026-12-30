@@ -43,7 +43,7 @@ export function SectionTabs<T extends string>({ tabs, active, onChange, trailing
     // bar first, ends up below the screen. A scroll container would clip a
     // tab's underline drawn over a border, so the baseline is a shadow the
     // active tab paints over.
-    <div className="mb-3.5 flex items-center gap-2 shadow-[inset_0_-1px_0_var(--color-border)]">
+    <div className="section-tabs mb-3.5 flex items-center gap-2 shadow-[inset_0_-1px_0_var(--color-border)]">
       <div ref={rowRef} className="flex min-w-0 flex-1 gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {tabs.map((tab) => {
           const isActive = tab.id === active;
@@ -53,6 +53,7 @@ export function SectionTabs<T extends string>({ tabs, active, onChange, trailing
               ref={isActive ? activeRef : undefined}
               type="button"
               onClick={() => onChange(tab.id)}
+              aria-pressed={isActive}
               className={cn('flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3.5 py-2.5 text-[13px] font-medium transition-colors', isActive ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground')}
             >
               {tab.label}

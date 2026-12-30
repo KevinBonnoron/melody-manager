@@ -7,11 +7,13 @@ import { type UserSession, userSessionCollection } from '@/collections/user-sess
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { useDateFormatter } from '@/hooks/use-date-formatter';
 import { currentSessionID, revokeSession } from '@/lib/auth-session';
 import { getDeviceLabel } from '@/lib/session-device';
 
 export function SessionSecurity() {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
+  const formatDate = useDateFormatter();
   const {
     data: sessions = [],
     isLoading,
@@ -45,7 +47,7 @@ export function SessionSecurity() {
   };
 
   return (
-    <Card className="p-4">
+    <Card className="gap-1 p-5">
       <h3 className="font-semibold">{t('ProfilePage.connectedDevices')}</h3>
       <p className="mt-1 text-sm text-muted-foreground">{t('ProfilePage.connectedDevicesDescription')}</p>
 
@@ -71,7 +73,7 @@ export function SessionSecurity() {
                       {session.id === currentID && <span className="rounded-full bg-primary-soft px-2 py-0.5 text-[11px] font-medium text-primary">{t('ProfilePage.thisDevice')}</span>}
                     </div>
                     <p className="mt-0.5 text-xs text-muted-foreground">
-                      {t('ProfilePage.sessionConnectedAt', { date: new Date(session.created).toLocaleString(i18n.language, { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) })}
+                      {t('ProfilePage.sessionConnectedAt', { date: formatDate(session.created, true) })}
                       {session.ipAddress && ` · ${session.ipAddress}`}
                     </p>
                   </div>

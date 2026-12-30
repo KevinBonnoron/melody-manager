@@ -18,7 +18,7 @@ export function FilterChip({ active, onClick, children }: FilterChipProps) {
       aria-pressed={active}
       onClick={onClick}
       className={cn(
-        'inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-[12.5px] font-medium border transition-all whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+        'filter-chip inline-flex items-center gap-2 px-3 py-1.5 text-[12.5px] font-medium border transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
         active ? 'bg-muted/50 border-primary-border text-foreground' : 'bg-transparent border-transparent text-muted-foreground hover:bg-muted/30',
       )}
     >

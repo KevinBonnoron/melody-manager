@@ -1,20 +1,20 @@
 import { Link } from '@tanstack/react-router';
-import { Music2 } from 'lucide-react';
 import { useLayoutEffect, useRef, useState } from 'react';
 import MarqueeExport from 'react-fast-marquee';
-import { resolveAll, useAlbumsById, useArtistsById } from '@/hooks/use-library-index';
-import { getAlbumCoverUrl } from '@/lib/cover-url';
+import { resolveAll, useArtistsById } from '@/hooks/use-library-index';
 import type { Track } from '@/shared';
+import { TrackLike } from './playback-controlts';
+import { PlayerArtwork } from './player-artwork';
 
 const Marquee = (MarqueeExport as unknown as { default?: typeof MarqueeExport }).default ?? MarqueeExport;
 
 interface Props {
   track: Track | null;
+  coverUrl?: string;
   fallbackTitle?: string;
 }
 
-export function TrackInfo({ track, fallbackTitle }: Props) {
-  const album = useAlbumsById().get(track?.album ?? '');
+export function TrackInfo({ track, coverUrl, fallbackTitle }: Props) {
   const artists = resolveAll(track?.artists, useArtistsById());
   const title = track?.title ?? fallbackTitle ?? '';
   const trackRef = useRef<HTMLDivElement>(null);
@@ -37,20 +37,16 @@ export function TrackInfo({ track, fallbackTitle }: Props) {
   }, [title]);
 
   return (
-    <div className="flex min-w-0 flex-1 items-center gap-3">
-      <div className="h-11 w-11 @2xl:h-14 @2xl:w-14 rounded-lg overflow-hidden bg-gradient-to-br from-primary/20 to-accent/20 flex-shrink-0">
-        {album && getAlbumCoverUrl(album) ? (
-          <Link to="/albums/$albumId" params={{ albumId: album.id }}>
-            <img src={getAlbumCoverUrl(album)} alt={title} className="h-full w-full object-cover" />
-          </Link>
-        ) : (
-          <div className="h-full w-full flex items-center justify-center">
-            <Music2 className="h-6 w-6 text-primary/60" />
-          </div>
-        )}
-      </div>
+    <div className="player-track flex min-w-0 items-center gap-3">
+      {track && coverUrl ? (
+        <Link className="shrink-0" to="/albums/$albumId" params={{ albumId: track.album }}>
+          <PlayerArtwork coverUrl={coverUrl} title={title} />
+        </Link>
+      ) : (
+        <PlayerArtwork title={title} />
+      )}
       <div className="min-w-0 flex-1">
-        <div ref={trackRef} className="relative min-w-0">
+        <div ref={trackRef} className="player-title relative min-w-0 overflow-hidden" title={title}>
           <span ref={probeRef} aria-hidden className="pointer-events-none invisible absolute whitespace-nowrap text-sm font-semibold">
             {title}
           </span>
@@ -73,6 +69,7 @@ export function TrackInfo({ track, fallbackTitle }: Props) {
           ))}
         </div>
       </div>
+      {track && <TrackLike id={track.id} />}
     </div>
   );
 }

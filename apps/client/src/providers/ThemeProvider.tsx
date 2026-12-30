@@ -1,21 +1,21 @@
 import { useEffect, useState } from 'react';
-import { accents, type Preferences, progressShapes, waveStyles } from '@/lib/preferences';
+import type { Preferences, progressShapes } from '@/lib/preferences';
 import { usePreferences } from './PreferencesProvider';
 
 const DARK = '(prefers-color-scheme: dark)';
-export const ACCENTS = accents;
-export type Accent = Preferences['appearance']['accent'];
-export const PROGRESS_SHAPES = progressShapes;
-export type ProgressShape = Preferences['playback']['progressShape'];
-export const WAVE_STYLES = waveStyles;
+export type Skin = Preferences['appearance']['theme'];
+export type LibraryTab = Preferences['library']['defaultTab'];
+export type ProgressShape = (typeof progressShapes)[number];
 export type WaveStyle = Preferences['playback']['waveStyle'];
 
+const defaultProgress: Record<Skin, ProgressShape> = { melody: 'bars', studio: 'columns', vinyl: 'plain', prism: 'wave' };
+
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
+  const { preferences } = usePreferences();
   const {
-    preferences: {
-      appearance: { mode, accent },
-    },
-  } = usePreferences();
+    appearance: { mode, accent, theme, density },
+    library: { coverSize, showMetadata },
+  } = preferences;
   const [systemDark, setSystemDark] = useState(() => window.matchMedia(DARK).matches);
   useEffect(() => {
     const query = window.matchMedia(DARK);
@@ -27,8 +27,13 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
   const resolvedTheme = mode === 'system' ? (systemDark ? 'dark' : 'light') : mode;
   useEffect(() => {
-    document.documentElement.dataset.accent = accent;
-  }, [accent]);
+    const { dataset } = document.documentElement;
+    dataset.accent = accent;
+    dataset.skin = theme;
+    dataset.density = density;
+    dataset.coverSize = coverSize;
+    dataset.metadata = showMetadata ? 'show' : 'hide';
+  }, [accent, theme, density, coverSize, showMetadata]);
   useEffect(() => {
     const root = document.documentElement;
     root.classList.add('disable-transitions');
@@ -42,20 +47,15 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
 export function useTheme() {
   const {
-    preferences: {
-      appearance: { mode, accent },
-      playback,
-    },
-    update,
+    preferences: { appearance, playback, library, regional },
   } = usePreferences();
   return {
-    theme: mode,
-    setTheme: (mode: Preferences['appearance']['mode']) => update({ appearance: { mode } }),
-    accent,
-    setAccent: (accent: Accent) => update({ appearance: { accent } }),
-    ...playback,
-    setProgressShape: (progressShape: ProgressShape) => update({ playback: { progressShape } }),
-    setProgressCursor: (progressCursor: boolean) => update({ playback: { progressCursor } }),
-    setWaveStyle: (waveStyle: WaveStyle) => update({ playback: { waveStyle } }),
+    skin: appearance.theme,
+    progressCursor: playback.progressCursor,
+    waveStyle: playback.waveStyle,
+    progressShape: playback.progressShape === 'auto' ? defaultProgress[appearance.theme] : playback.progressShape,
+    libraryTab: library.defaultTab,
+    showMetadata: library.showMetadata,
+    dateFormat: regional.dateFormat,
   };
 }

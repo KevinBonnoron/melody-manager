@@ -1,5 +1,6 @@
 {
   "common": {
+    "new": "New",
     "cancel": "Cancel",
     "close": "Close",
     "signOutError": "Could not sign out. Check your connection and try again.",
@@ -897,21 +898,20 @@
     "title": "Profile",
     "description": "Manage your account settings",
     "name": "Name",
-    "save": "Save",
+    "back": "Back to profile",
+    "edit": "Edit profile",
+    "photo": "Change photo",
     "changePassword": "Change password",
     "currentPassword": "Current password",
     "newPassword": "New password",
     "confirmPassword": "Confirm new password",
     "updatePassword": "Update password",
-    "nameUpdated": "Name updated successfully",
-    "nameUpdateError": "Failed to update name",
+    "updated": "Profile updated",
+    "updateError": "Could not update your profile",
     "passwordUpdated": "Password updated successfully",
     "passwordUpdateError": "Failed to update password",
     "invalidOldPassword": "Current password is incorrect",
-    "passwordTooShort": "Password must be at least 8 characters",
     "passwordsMismatch": "Passwords do not match",
-    "avatarUpdated": "Avatar updated successfully",
-    "avatarUpdateError": "Failed to update avatar",
     "connectedDevices": "Connected devices",
     "connectedDevicesDescription": "Review your active sessions and sign out another device without interrupting this one.",
     "sessionsLoading": "Loading sessions...",
@@ -928,7 +928,10 @@
     "sections": {
       "account": "Account",
       "security": "Security",
-      "appearance": "Appearance"
+      "appearance": "Appearance",
+      "playback": "Playback",
+      "library": "Library",
+      "region": "Language and region"
     }
   },
   "PasswordField": {
@@ -1129,6 +1132,31 @@
     "unignore": "Stop ignoring"
   },
   "Appearance": {
+    "intro": "Changes are saved automatically.",
+    "names": { "melody": "Melody", "studio": "Studio", "vinyl": "Vinyl", "prism": "Prism" },
+    "about": {
+      "melody": "Rounded cards and a floating player",
+      "studio": "Compact grid and a docked console",
+      "vinyl": "Record sleeves and hi-fi controls",
+      "prism": "Frosted glass and a glow from the artwork"
+    },
+    "active": "Active",
+    "reset": "Reset style",
+    "resetHint": "Restore the theme’s accent, density, cover size and progress bar",
+    "density": "Density",
+    "auto": "Theme default",
+    "compact": "Compact",
+    "comfortable": "Comfortable",
+    "coverSize": "Cover size",
+    "small": "Small",
+    "medium": "Medium",
+    "large": "Large",
+    "defaultTab": "Default tab",
+    "metadata": "Card details",
+    "metadataAbout": "Show additional information below titles.",
+    "dateFormat": "Date format",
+    "automatic": "Language default",
+    "waveStyle": "Wave style",
     "mode": "Mode",
     "light": "Light",
     "dark": "Dark",
@@ -1172,7 +1200,7 @@
       "fr": "Français"
     },
     "languageSaveError": "Could not save your language to your account. It is kept on this device only.",
-    "saveError": "Could not save your appearance to your account. It is kept on this device only."
+    "saveError": "Could not save your preferences to your account. They are kept on this device only."
   },
   "DevicesPage": {
     "title": "Devices",

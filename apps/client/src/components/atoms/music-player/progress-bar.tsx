@@ -100,7 +100,7 @@ export function ProgressBar({ playhead, trackId, chapters = [], onSeek }: Props)
   const at = `${duration > 0 ? (position / duration) * 100 : 0}%`;
 
   return (
-    <div className="flex items-center gap-2">
+    <div className="player-seek flex min-w-0 items-center gap-2">
       <span className="w-10 shrink-0 text-right text-[10.5px] tabular-nums text-muted-foreground">{formatDuration(position)}</span>
       <div className="relative h-7 flex-1">
         <div
