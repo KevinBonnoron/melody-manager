@@ -74,10 +74,13 @@ func main() {
 		}
 
 		routes.Register(se, deps)
+		measuring, stopMeasuring := context.WithCancel(context.Background())
 		se.App.OnTerminate().BindFunc(func(e *core.TerminateEvent) error {
+			stopMeasuring()
 			ytdlp.Shutdown()
 			return e.Next()
 		})
+		services.StartLoudnessMeter(measuring, se.App, deps.Registry, deps.Cache)
 		ytdlp.Prepare()
 		go watcher.Start(se.App, deps.Tasks)
 		go func() {

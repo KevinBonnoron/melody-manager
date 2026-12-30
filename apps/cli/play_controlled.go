@@ -74,6 +74,7 @@ func playTrackControlled(ctx context.Context, c *client, trackID string, startPo
 	}()
 	defer func() { stopControls(); <-controlDone }()
 
+	gain := c.playbackGain(ctx, trackID)
 	audio, err := c.stream(ctx, trackID)
 	if err != nil {
 		return err
@@ -110,6 +111,7 @@ func playTrackControlled(ctx context.Context, c *client, trackID string, startPo
 	}
 
 	isMPV := filepath.Base(binary) == "mpv" || filepath.Base(binary) == "mpv.exe"
+	args = append(gainArguments(isMPV, gain), args...)
 	var socket string
 	if isMPV {
 		if startPosition > 0 {

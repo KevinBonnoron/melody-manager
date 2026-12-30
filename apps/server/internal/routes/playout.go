@@ -168,6 +168,16 @@ func (p *playout) holdsStream(ctx context.Context, speaker players.Player, dev d
 	return err == nil
 }
 
+// speakerFormat picks what a speaker is sent: the file as it is when it can
+// play it, otherwise a conversion. Evening the level out changes the audio, so
+// it is always a conversion.
+func speakerFormat(native string, normalize bool) (format, mime string) {
+	if native == "" || normalize {
+		return "mp3", "audio/mpeg"
+	}
+	return "", services.MimeFor(native)
+}
+
 func (p *playout) load(ctx context.Context, dev devices.Device, speaker players.Player, owner, trackID string, position float64, cycle int64) error {
 	track, err := p.app.FindRecordById("tracks", trackID)
 	if err != nil {
@@ -193,15 +203,22 @@ func (p *playout) load(ctx context.Context, dev devices.Device, speaker players.
 		artURL = p.deps.Devices.CoverURL(al.Id, al.GetString("cover"))
 	}
 
-	format, mime := "mp3", "audio/mpeg"
-	if native := services.MimeFor(services.LocalFormat(p.app, track)); native != "" && speaker.Accepts(ctx, dev.IPAddress, native) {
+	native := ""
+	local := services.LocalFormat(p.app, track)
+	if mime := services.MimeFor(local); mime != "" && speaker.Accepts(ctx, dev.IPAddress, mime) {
 		if audio, err := services.LocalAudio(ctx, p.app, track); err == nil && speaker.Decodes(audio.SampleRate, audio.BitDepth) {
-			format, mime = "", native
+			native = local
 		}
+	}
+	target, normalize := services.NormalizationTarget(p.app, owner)
+	format, mime := speakerFormat(native, normalize)
+	stream := p.deps.Devices.StreamURL(trackID, token, format)
+	if normalize {
+		stream += "&normalize=" + strconv.FormatFloat(target, 'f', -1, 64)
 	}
 
 	if err := speaker.PlayURL(ctx, dev.IPAddress, players.Track{
-		URL:      p.deps.Devices.StreamURL(trackID, token, format),
+		URL:      stream,
 		MimeType: mime,
 		Title:    track.GetString("title"),
 		Artist:   artist,

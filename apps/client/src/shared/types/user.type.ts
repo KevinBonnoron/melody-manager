@@ -10,4 +10,6 @@ export interface User extends PocketBaseRecord {
   emailVisibility: boolean;
   onboardingDone?: boolean;
   preferences?: PreferencePatch | null;
+  normalizeLoudness?: boolean;
+  loudnessTarget?: number;
 }

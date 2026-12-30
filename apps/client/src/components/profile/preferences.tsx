@@ -6,6 +6,7 @@ import { LANGUAGES } from '@/i18n';
 import { coverSizes, dateFormats, libraryTabs, progressShapes, waveStyles } from '@/lib/preferences';
 import { usePreferences } from '@/providers/PreferencesProvider';
 import { useTheme } from '@/providers/ThemeProvider';
+import { LoudnessSettings } from './playback-settings';
 import { ProgressShapePreview } from './progress-shape-preview';
 
 export function Setting({ label, children, description }: { label: string; children: ReactNode; description?: string }) {
@@ -46,6 +47,7 @@ export function PlaybackSettings() {
   const { preferences, update } = usePreferences();
   return (
     <Card className="gap-0 divide-y py-0">
+      <LoudnessSettings />
       <div className="p-4">
         <h3 className="mb-3 text-sm font-medium">{t('Appearance.progress')}</h3>
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5">
