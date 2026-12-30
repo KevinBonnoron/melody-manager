@@ -28,21 +28,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: Verify the merged release before creating its stable tag
+      - name: Verify any merged release awaiting publication
+        id: gate
         env:
           GH_TOKEN: ${{ github.token }}
-          BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          if ! git diff --quiet "$BEFORE" "$GITHUB_SHA" -- VERSION .release-please-manifest.json; then
-            source .github/scripts/release.sh
-            validate_candidate "$GITHUB_SHA"
-          fi
+          source .github/scripts/release.sh
+          commit=$(validated_release_commit origin/main)
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
       - id: release
         uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+          skip-github-release: ${{ steps.gate.outputs.commit == '' }}
       - name: Start the release build
         if: steps.release.outputs.release_created == 'true'
         env:
@@ -50,7 +50,7 @@ jobs:
           TAG: ${{ steps.release.outputs.tag_name }}
         run: gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"
       - name: Tag and build a release candidate
-        if: steps.release.outputs.release_created != 'true'
+        if: steps.gate.outputs.commit != github.sha
         env:
           GH_TOKEN: ${{ github.token }}
           BEFORE: ${{ github.event.before }}

@@ -53,8 +53,12 @@ revision apps/server/README.md help >/dev/null
 revision apps/website/guide/docker.md help >/dev/null
 release=$(revision VERSION 0.4.0 -p "$base")
 
-# Only rc.1 has completed publication.
+pending_commits=''
 gh() {
+  if [[ $1 == api && $2 == graphql ]]; then
+    echo "$pending_commits"
+    return
+  fi
   [[ $1 == release && $2 == download && $3 == v0.4.0-rc.1 ]] || return 1
   echo "$published_hash"
 }
@@ -72,5 +76,20 @@ other=$(revision VERSION 0.5.0 -p "$release")
 if validate_candidate "$other" 2>/dev/null; then exit 1; fi
 other=$(revision .release-please-manifest.json '{".":"0.5.0"}' -p "$other")
 if validate_candidate "$other" 2>/dev/null; then exit 1; fi
+
+git read-tree "$release"
+docs=$(revision README.md update -p "$release")
+no_release=$(validated_release_commit "$docs")
+[[ -z $no_release ]]
+pending_commits=$release
+[[ $(validated_release_commit "$docs") == "$release" ]]
+later=$(revision apps/server/main.go next -p "$docs")
+[[ $(validated_release_commit "$later") == "$release" ]]
+pending_commits="$release"$'\n'"$later"
+if validated_release_commit "$later" 2>/dev/null; then exit 1; fi
+
+pending_commits=$release
 git tag v0.4.0-rc.2 "$release"
 if validate_candidate "$release" 2>/dev/null; then exit 1; fi
+if validated_release_commit "$release" 2>/dev/null; then exit 1; fi
+if validated_release_commit "$docs" 2>/dev/null; then exit 1; fi

@@ -95,6 +95,29 @@ validate_candidate() {
   echo "Release inputs match $tag ($fingerprint)."
 }
 
+# Release-please can publish any merged PR still labelled pending, not just this push.
+validated_release_commit() {
+  local pending
+  pending=$(gh api graphql -f owner="${GITHUB_REPOSITORY%/*}" -f repo="${GITHUB_REPOSITORY#*/}" \
+    --jq '.data.repository.pullRequests.nodes[].mergeCommit.oid' -F query=@- <<'GRAPHQL'
+    query($owner: String!, $repo: String!) {
+      repository(owner: $owner, name: $repo) {
+        pullRequests(first: 2, baseRefName: "main", states: MERGED, labels: ["autorelease: pending"]) {
+          nodes { mergeCommit { oid } }
+        }
+      }
+    }
+GRAPHQL
+  ) || return 1
+  [[ -n $pending ]] || return 0
+  if [[ $pending == *$'\n'* ]] || ! git merge-base --is-ancestor "$pending" "$1"; then
+    echo "::error::Expected a single pending release commit on main" >&2
+    return 1
+  fi
+  validate_candidate "$pending" >&2 || return 1
+  echo "$pending"
+}
+
 floating_tags() {
   [[ $1 == "$2" ]] || return 0
   local version=${1#v}
