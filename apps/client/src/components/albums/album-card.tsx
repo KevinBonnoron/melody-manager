@@ -58,7 +58,7 @@ export function AlbumCard({ album }: Props) {
                 {album.year ? ` · ${album.year}` : ''}
               </span>
               {kind && <span className="media-tag">{t(albumTypeLabelKey(kind))}</span>}
-              {providerType === 'youtube' && getAlbumDownloadStatus(tracks).status !== 'none' && <Download className="size-3 shrink-0" />}
+              {providerType === 'youtube' && getAlbumDownloadStatus(tracks).status !== 'none' && <Download className="size-3 shrink-0 -translate-y-px" />}
             </>
           )
         }
