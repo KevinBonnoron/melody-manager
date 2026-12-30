@@ -35,6 +35,7 @@ type Chapter struct {
 // TrackInfo is the subset of yt-dlp's JSON we use.
 type TrackInfo struct {
 	ID          string    `json:"id"`
+	IEKey       string    `json:"ie_key"`
 	Title       string    `json:"title"`
 	Duration    float64   `json:"duration"`
 	WebpageURL  string    `json:"webpage_url"`
