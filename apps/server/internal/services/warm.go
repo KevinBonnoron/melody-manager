@@ -15,8 +15,9 @@ import (
 // WarmTrack does ahead of time the slow part of streaming a track from its
 // source: resolving its address, and cutting or converting it when it is
 // served cut or converted. The stream that follows then finds both held. A
-// track with its own file starts at once and is left alone.
+// track with its own file starts at once and is left alone. It stops with ctx.
 func WarmTrack(ctx context.Context, app core.App, reg *providers.Registry, audio *cache.Cache, trackID, userID, transcode string) error {
+	ctx = abandonable(ctx)
 	track, err := app.FindRecordById("tracks", trackID)
 	if err != nil {
 		return err

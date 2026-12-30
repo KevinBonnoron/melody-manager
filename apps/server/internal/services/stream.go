@@ -559,6 +559,22 @@ func fetchAudio(ctx context.Context, audio *cache.Cache, sourceURL string, downl
 	return audio.Fetch(ctx, sourceURL, download)
 }
 
+type abandonableKey struct{}
+
+// abandonable marks work nobody is listening to yet, which stops with ctx.
+func abandonable(ctx context.Context) context.Context {
+	return context.WithValue(ctx, abandonableKey{}, true)
+}
+
+// extraction bounds the making of a file others may be waiting for: it outlives
+// the request that asked for it, unless that was only ahead of time.
+func extraction(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx.Value(abandonableKey{}) == nil {
+		ctx = context.WithoutCancel(ctx)
+	}
+	return context.WithTimeout(ctx, extractionTimeout)
+}
+
 func segmentFile(ctx context.Context, audio *cache.Cache, sourceURL, input string, start, end float64) (string, func(), error) {
 	produce := func(ctx context.Context) (string, error) {
 		src := input
@@ -583,7 +599,7 @@ func segmentFile(ctx context.Context, audio *cache.Cache, sourceURL, input strin
 		return path, nil
 	}
 
-	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), extractionTimeout)
+	work, cancel := extraction(ctx)
 	defer cancel()
 
 	if audio == nil {
@@ -699,7 +715,7 @@ func transcodeFile(ctx context.Context, audio *cache.Cache, sourceURL, input, fo
 		return path, nil
 	}
 
-	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), extractionTimeout)
+	work, cancel := extraction(ctx)
 	defer cancel()
 
 	// Audio that could not be measured is served at its own level, under the

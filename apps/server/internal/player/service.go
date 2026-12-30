@@ -61,9 +61,10 @@ type Continuation interface {
 }
 
 // Warmer gets a track ready before playback reaches it, so that the devices
-// are not left waiting on its source when it starts. It must not block.
+// are not left waiting on its source when it starts. An empty track is nothing
+// to prepare, and drops what was asked for before. It must not block.
 type Warmer interface {
-	Warm(owner string, devices []string, trackID string)
+	Warm(owner string, devices []string, playing, trackID string)
 }
 
 // Service owns what each user is playing.
@@ -558,10 +559,12 @@ func (s *Service) ahead(h *owned, owner string, state State) {
 	if key == h.warmed {
 		return
 	}
+	first := h.warmed == ""
 	h.warmed = key
-	if track != "" {
-		s.warm.Warm(owner, state.Devices, track)
+	if track == "" && first {
+		return
 	}
+	s.warm.Warm(owner, state.Devices, state.Track, track)
 }
 
 // hold serialises the orders of one user, so that two arriving together do not

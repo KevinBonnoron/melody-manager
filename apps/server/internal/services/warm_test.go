@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -45,6 +46,9 @@ func TestWarmingConvertsAheadWhatTheStreamWillAskFor(t *testing.T) {
 
 	if err := prepareSource(context.Background(), audio, "https://source/track", st, "mp3", nil); err != nil {
 		t.Fatal(err)
+	}
+	if fetched != 1 || *runs != 1 {
+		t.Fatalf("warming downloaded %d times and converted %d times", fetched, *runs)
 	}
 
 	input, err := fetchAudio(context.Background(), audio, "https://source/track", st.Download)
@@ -114,5 +118,33 @@ func TestWarmingATrackWithItsOwnFileAsksTheSourceNothing(t *testing.T) {
 
 	if err := WarmTrack(context.Background(), f.app, providers.NewRegistry(), nil, track.Id, "", "mp3"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAConversionMadeAheadStopsWhenItIsNoLongerWanted(t *testing.T) {
+	audio, err := cache.New(t.TempDir(), 10, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := filepath.Join(t.TempDir(), "audio.m4a")
+	if err := os.WriteFile(input, []byte("audio"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	was := saveTranscode
+	t.Cleanup(func() { saveTranscode = was })
+	saveTranscode = func(ctx context.Context, _, _, out string) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return os.WriteFile(out, []byte("converted"), 0o644)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := transcodeFile(abandonable(ctx), audio, "source", input, "mp3"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want the conversion stopped", err)
+	}
+	if _, _, err := transcodeFile(ctx, audio, "source", input, "mp3"); err != nil {
+		t.Fatalf("a stream whose listener left stopped the conversion: %v", err)
 	}
 }

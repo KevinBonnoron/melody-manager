@@ -182,7 +182,7 @@ type warmed struct {
 	asked []string
 }
 
-func (w *warmed) Warm(_ string, devices []string, trackID string) {
+func (w *warmed) Warm(_ string, devices []string, _, trackID string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.asked = append(w.asked, trackID+"@"+fmt.Sprint(devices))
@@ -256,6 +256,25 @@ func TestMovingToASpeakerWarmsTheNextTrackAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := warm.seen(); !reflect.DeepEqual(got, []string{"b@[phone]", "b@[sonos]"}) {
+		t.Fatalf("warmed %v", got)
+	}
+}
+
+func TestPausingDropsWhatWasBeingWarmed(t *testing.T) {
+	svc, _, _, _ := service(State{Devices: []string{"phone"}})
+	warm := &warmed{}
+	svc.WarmWith(warm)
+	ctx := context.Background()
+	if _, err := svc.Start(ctx, "u1", []string{"a", "b"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Pause(ctx, "u1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Resume(ctx, "u1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := warm.seen(); !reflect.DeepEqual(got, []string{"b@[phone]", "@[phone]", "b@[phone]"}) {
 		t.Fatalf("warmed %v", got)
 	}
 }
