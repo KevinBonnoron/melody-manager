@@ -152,11 +152,17 @@ server, CLI, desktop and Android downloads.
 Use a separate data volume or back up `/app/pb_data` first. A candidate may
 migrate the database. Returning to `:latest` may require restoring that backup.
 
-Once release-please proposes a version, each PR merged into `main` with a
-`feat`, `fix`, `perf`, `revert` or breaking `!` commit affecting a shipped
-component gets a candidate. Numbering starts at `rc.1` for each proposed
-version. Documentation, routine maintenance and direct pushes don't publish
-candidates. Merging the release PR publishes the stable version.
+Once release-please proposes a version, each PR merged into `main` that changes
+a shipped component, its dependencies or its build gets a candidate. Numbering
+starts at `rc.1` for each proposed version. Documentation-only changes and
+direct pushes don't publish candidates.
+
+The release PR's required `builds` check compares its inputs with
+`source-fingerprint.txt` from the newest candidate for that version. If the
+candidate is still building, rerun the failed check after publication. If the
+inputs differ, publish a new candidate before merging. Stable releases rebuild
+from the same sources with the final version and a higher Android version code;
+the binaries are not byte-for-byte copies.
 
 ## First run
 

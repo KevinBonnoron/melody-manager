@@ -2,9 +2,8 @@ name: Dependabot
 
 # A Dependabot pull request that stays within its major versions and moves only
 # to stable releases merges itself, once every check the ruleset requires is
-# green. Merging it publishes nothing: an update reaches users only in a
-# release, and a release is merged by hand. Anything else, a major version or a
-# beta, a nightly, a release candidate, waits for review.
+# green. It can produce a candidate, but stable releases are merged by hand.
+# Major versions and prereleases wait for review.
 on: pull_request
 
 permissions:

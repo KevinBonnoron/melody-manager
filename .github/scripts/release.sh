@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 
-releasable() {
-  grep -Eq '^((feat|fix|perf|revert)(\([^)]+\))?|[a-z]+(\([^)]+\))?!): ' <<< "$1"
+source_fingerprint() {
+  git ls-tree -rz "$1" -- apps/{server,client,cli,desktop,android} apps/website/package.json \
+    docker .dockerignore package.json bun.lock patches .github/workflows/build.yml .github/scripts/release.sh |
+    LC_ALL=C grep -zvE '\.md$' | sha256sum | cut -d' ' -f1
 }
 
 # Slots 1–999 precede the signed stable build of the same version.
@@ -40,9 +42,10 @@ next_candidate() {
 }
 
 candidate_for_push() {
-  local subjects merged tag head version
-  subjects=$(git log --format=%s "$1..$2" -- apps/{server,client,cli,desktop,android} docker .dockerignore package.json bun.lock patches ':!*.md') || return 1
-  releasable "$subjects" || return 0
+  local before after merged tag head version
+  before=$(source_fingerprint "$1") || return 1
+  after=$(source_fingerprint "$2") || return 1
+  [[ $before != "$after" ]] || return 0
   merged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$2/pulls" --jq '.[] | select(.base.ref == "main" and .merged_at) | .number') || return 1
   [[ -n $merged ]] || return 0
 
@@ -57,6 +60,39 @@ candidate_for_push() {
   fi
   release_channel "$tag" "$(git show "$2:VERSION")" >/dev/null || return 1
   echo "$tag"
+}
+
+validate_candidate() {
+  local version tag fingerprint published
+  version=$(git show "$1:VERSION") || return 1
+  release_channel "v$version" "$version" >/dev/null || return 1
+  if ! git show "$1:.release-please-manifest.json" | jq -e --arg version "$version" '.["."] == $version' >/dev/null; then
+    echo "::error::VERSION does not match the release-please manifest" >&2
+    return 1
+  fi
+  tag=$(latest_candidate "$(git tag -l "v$version-rc.*")")
+  if [[ -z $tag ]]; then
+    echo "::error::No release candidate for $version" >&2
+    return 1
+  fi
+  git merge-base --is-ancestor "$tag" "$1" || {
+    echo "::error::$tag is not part of this release" >&2
+    return 1
+  }
+  fingerprint=$(source_fingerprint "$1") || return 1
+  published=$(gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern source-fingerprint.txt --output -) || {
+    echo "::error::No successful publication for $tag. Retry after its Release workflow succeeds." >&2
+    return 1
+  }
+  if [[ $published != "$(source_fingerprint "$tag")" ]]; then
+    echo "::error::$tag does not match its published fingerprint" >&2
+    return 1
+  fi
+  if [[ $published != "$fingerprint" ]]; then
+    echo "::error::Release inputs differ from $tag. Build a new candidate before releasing." >&2
+    return 1
+  fi
+  echo "Release inputs match $tag ($fingerprint)."
 }
 
 floating_tags() {
