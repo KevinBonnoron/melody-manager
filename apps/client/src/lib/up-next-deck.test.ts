@@ -55,21 +55,28 @@ function setup(over: Partial<UpNextSettings> = {}) {
   const created: FakeAudio[] = [];
   const cues: number[] = [];
   let time = 0;
-  let step: (() => void) | null = null;
+  const steps = new Set<() => void>();
+  let refusals = 0;
+  let asked = 0;
   const deck = new UpNextDeck({
     create: () => {
       const audio = new FakeAudio();
       created.push(audio);
       return element(audio);
     },
-    source: async (trackId, format) => `/tracks/${trackId}/stream?format=${format}`,
+    source: async (trackId, format) => {
+      asked++;
+      if (refusals > 0) {
+        refusals--;
+        throw new Error('refused');
+      }
+      return `/tracks/${trackId}/stream?format=${format}`;
+    },
     onCue: () => cues.push(time),
     now: () => time,
     every: (run) => {
-      step = run;
-      return () => {
-        step = null;
-      };
+      steps.add(run);
+      return () => steps.delete(run);
     },
   });
 
@@ -79,7 +86,7 @@ function setup(over: Partial<UpNextSettings> = {}) {
   main.volume = 0.8;
   void main.play();
 
-  let settings: UpNextSettings = { upcoming: 'b', current: 'a', format: 'source', alone: true, volume: 0.8, crossfade: 0, trackDuration: 200, ...over };
+  let settings: UpNextSettings = { upcoming: 'b', current: 'a', format: 'source', alone: true, volume: 0.8, crossfade: 0, trackDuration: 200, upcomingDuration: 200, ...over };
   deck.update(settings);
   deck.watch(element(main));
 
@@ -94,8 +101,15 @@ function setup(over: Partial<UpNextSettings> = {}) {
     },
     advance: (ms: number) => {
       time += ms;
-      step?.();
+      for (const step of [...steps]) {
+        step();
+      }
     },
+    timers: () => steps.size,
+    refuse: (times: number) => {
+      refusals = times;
+    },
+    asked: () => asked,
     preload: async () => {
       main.reach(180);
       await settle();
@@ -185,6 +199,39 @@ describe('preloading', () => {
     await settle();
 
     expect(created).toHaveLength(0);
+  });
+});
+
+describe('when the address is refused', () => {
+  it('asks again after a while rather than every time the time moves', async () => {
+    const { main, created, advance, refuse, asked } = setup();
+    refuse(1);
+    main.reach(171);
+    await settle();
+    main.reach(171.25);
+    main.reach(171.5);
+    await settle();
+    expect(asked()).toBe(1);
+
+    advance(3_000);
+    main.reach(174);
+    await settle();
+    expect(asked()).toBe(2);
+    expect(created).toHaveLength(1);
+  });
+
+  it('leaves a newer request alone when an older one is refused', async () => {
+    const { main, created, change, refuse, asked } = setup();
+    refuse(1);
+    main.reach(180);
+    change({ upcoming: 'c' });
+    main.reach(180.25);
+    await settle();
+    main.reach(180.5);
+    await settle();
+
+    expect(asked()).toBe(2);
+    expect(created).toHaveLength(1);
   });
 });
 
@@ -384,5 +431,66 @@ describe('with a crossfade', () => {
 
     expect(next.plays).toBe(0);
     expect(context.cues).toHaveLength(0);
+  });
+
+  it('keeps the fade to half of a short track that follows', async () => {
+    const context = setup({ crossfade: 12, upcomingDuration: 10 });
+    const next = await ready(context);
+    context.main.reach(190);
+    expect(next.plays).toBe(0);
+
+    context.main.reach(195);
+    expect(next.plays).toBe(1);
+  });
+
+  it('finishes the running fade before starting another', async () => {
+    const context = setup({ crossfade: 12 });
+    const second = await ready(context);
+    context.main.reach(190);
+    context.deck.take('b');
+    context.deck.release(element(context.main));
+    context.change({ upcoming: 'c', current: 'b' });
+    context.deck.watch(element(second));
+
+    second.duration = 10;
+    second.reach(1);
+    await settle();
+    const third = context.created[1];
+    third.readyState = 4;
+    context.advance(5_000);
+    expect(context.main.paused).toBe(false);
+    second.reach(5);
+
+    expect(third.plays).toBe(1);
+    expect(context.main.paused).toBe(true);
+    expect(context.main.src).toBe('');
+    expect(context.timers()).toBe(1);
+
+    second.pause();
+    expect(third.paused).toBe(true);
+    expect(context.timers()).toBe(0);
+  });
+});
+
+describe('halt', () => {
+  it('stops the next track started after the playing one ended', async () => {
+    const { deck, main, preload } = setup();
+    const next = await preload();
+    main.end();
+    deck.watch(null);
+    main.pause();
+    expect(next.paused).toBe(false);
+
+    deck.halt();
+    expect(next.paused).toBe(true);
+    expect(next.src).toBe('');
+  });
+
+  it('keeps what is loaded but not started', async () => {
+    const { deck, preload } = setup();
+    const next = await preload();
+    deck.halt();
+
+    expect(deck.take('b')).toBe(element(next));
   });
 });

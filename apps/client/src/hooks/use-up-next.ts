@@ -25,7 +25,7 @@ interface UpNextOptions extends Omit<UpNextSettings, 'crossfade'> {
 }
 
 /** useUpNext keeps the next track loaded beside the playing one and blends into it. */
-export function useUpNext({ media, onCue, upcoming, current, format, alone, volume, trackDuration }: UpNextOptions): UpNextDeck {
+export function useUpNext({ media, onCue, upcoming, current, format, alone, volume, trackDuration, upcomingDuration }: UpNextOptions): UpNextDeck {
   const [crossfade] = useCrossfade();
   const cueRef = useRef(onCue);
   const [deck] = useState(() => new UpNextDeck({ create: () => new Audio(), source: streamSource, onCue: () => cueRef.current() }));
@@ -35,8 +35,8 @@ export function useUpNext({ media, onCue, upcoming, current, format, alone, volu
   }, [onCue]);
 
   useEffect(() => {
-    deck.update({ upcoming, current, format, alone, volume, crossfade, trackDuration });
-  }, [deck, upcoming, current, format, alone, volume, crossfade, trackDuration]);
+    deck.update({ upcoming, current, format, alone, volume, crossfade, trackDuration, upcomingDuration });
+  }, [deck, upcoming, current, format, alone, volume, crossfade, trackDuration, upcomingDuration]);
 
   useEffect(() => {
     deck.watch(media);

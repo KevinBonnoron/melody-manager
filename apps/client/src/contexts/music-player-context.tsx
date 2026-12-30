@@ -27,7 +27,7 @@ import { moved, type QueuePlacement } from '@/lib/queue-order';
 import { serverNow, whenMeasured } from '@/lib/server-clock';
 import { startsIn } from '@/lib/start-at';
 import { getStreamToken } from '@/lib/stream-token';
-import { upcomingTrack } from '@/lib/up-next';
+import { heardThrough, upcomingTrack } from '@/lib/up-next';
 import { rememberVolume, storedVolume } from '@/lib/volume';
 import type { Album, Artist, Device, PlayerState, RepeatMode, Track, TrackPlay } from '@/shared';
 import { nativeAudioService } from '../services';
@@ -75,8 +75,6 @@ interface MusicPlayerContextValue {
   setAudioFormat: (format: AudioFormat) => void;
   audioElement: HTMLAudioElement | null;
 }
-
-const COMPLETED_AT = 0.9;
 
 async function reasonFor(src: string): Promise<string | null> {
   if (!src) {
@@ -235,6 +233,55 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
   const currentTime = usePlayheadTime(playhead);
   const holdLevel = useLoudnessNormalization(audioElement, tracksById);
 
+  const countIfHeard = useCallback((audio: HTMLAudioElement, fading = 0) => {
+    const trackId = loadedRef.current;
+    const playId = currentPlayIdRef.current;
+    if (!trackId || !playId || trackId === completedForRef.current || !heardThrough(listenedRef.current, audio.duration, fading)) {
+      return;
+    }
+
+    const play = trackPlaysRef.current.find((p) => p.id === playId) ?? trackPlaysRef.current.find((p) => p.track === trackId && p.user === userIdRef.current && !p.completed);
+    if (play) {
+      trackPlayCollection.update(play.id, (draft) => {
+        draft.completed = true;
+      });
+      completedForRef.current = trackId;
+    }
+  }, []);
+
+  const reportEnd = useCallback(() => {
+    const ended = loadedRef.current;
+    if (!ended) {
+      return;
+    }
+
+    playerClient
+      .ended(ended, cycleRef.current)
+      .then(apply)
+      .catch((error) => console.error('the end of a track was not reported', error));
+  }, []);
+
+  const fadeOut = useCallback(() => {
+    const audio = audioRef.current;
+    if (audio) {
+      countIfHeard(audio, audio.duration - audio.currentTime);
+    }
+    reportEnd();
+  }, [countIfHeard, reportEnd]);
+
+  const upcoming = playsHere ? upcomingTrack(state) : null;
+  const upNext = useUpNext({
+    media,
+    onCue: fadeOut,
+    upcoming,
+    current: state.track,
+    format: audioFormat,
+    alone: playsHere && state.devices.length === 1,
+    volume: localVolume,
+    trackDuration: currentTrack?.duration ?? 0,
+    upcomingDuration: (upcoming && tracksById.get(upcoming)?.duration) || 0,
+  });
+
   const stateRef = useRef<PlayerState>(state);
   useEffect(() => {
     stateRef.current = state;
@@ -299,7 +346,8 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
     if (audio && !audio.paused) {
       audio.pause();
     }
-  }, [stateRead, playsHere]);
+    upNext.halt();
+  }, [stateRead, playsHere, upNext]);
 
   // Coming back to a tab that was away. Both connections it listens on, the
   // record's and this device's orders, can have been dropped while nothing was
@@ -511,60 +559,45 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
   }, []);
 
   /** stopHere lets the sound out until the moment they were all told to stop. */
-  const stopHere = useCallback((audio: HTMLAudioElement, stopAt: number, current: () => boolean) => {
-    if (!stopAt) {
-      audio.pause();
-      return;
-    }
-
-    void whenMeasured().then(() => {
-      if (!current()) {
-        return;
-      }
-
-      const when = startsIn(stopAt, serverNow());
-      if ('late' in when) {
+  const stopHere = useCallback(
+    (audio: HTMLAudioElement, stopAt: number, current: () => boolean) => {
+      const silence = () => {
         audio.pause();
+        upNext.halt();
+      };
+
+      if (!stopAt) {
+        silence();
         return;
       }
 
-      if (waitingRef.current) {
-        clearTimeout(waitingRef.current);
-      }
-      // Asked again when the moment comes, the way a start is. Clearing the
-      // timer is not enough on its own: an order that supersedes this one may
-      // never touch the element, and this would then stop what that order had
-      // just got playing again.
-      waitingRef.current = setTimeout(() => {
-        if (current()) {
-          audio.pause();
+      void whenMeasured().then(() => {
+        if (!current()) {
+          return;
         }
-      }, when.wait);
-    });
-  }, []);
 
-  const reportEnd = useCallback(() => {
-    const ended = loadedRef.current;
-    if (!ended) {
-      return;
-    }
+        const when = startsIn(stopAt, serverNow());
+        if ('late' in when) {
+          silence();
+          return;
+        }
 
-    playerClient
-      .ended(ended, cycleRef.current)
-      .then(apply)
-      .catch((error) => console.error('the end of a track was not reported', error));
-  }, []);
-
-  const upNext = useUpNext({
-    media,
-    onCue: reportEnd,
-    upcoming: playsHere ? upcomingTrack(state) : null,
-    current: state.track,
-    format: audioFormat,
-    alone: playsHere && state.devices.length === 1,
-    volume: localVolume,
-    trackDuration: currentTrack?.duration ?? 0,
-  });
+        if (waitingRef.current) {
+          clearTimeout(waitingRef.current);
+        }
+        // Asked again when the moment comes, the way a start is. Clearing the
+        // timer is not enough on its own: an order that supersedes this one may
+        // never touch the element, and this would then stop what that order had
+        // just got playing again.
+        waitingRef.current = setTimeout(() => {
+          if (current()) {
+            silence();
+          }
+        }, when.wait);
+      });
+    },
+    [upNext],
+  );
 
   const handOver = useCallback(
     (next: HTMLAudioElement) => {
@@ -756,6 +789,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 
     if (!record.playing || !record.track) {
       audio.pause();
+      upNext.halt();
       // Where it stopped still matters: the element is what the playhead reads
       // while it holds the track, so one left behind by a seek it never heard
       // shows the wrong place for as long as it stays paused.
@@ -780,7 +814,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
     if (audio.paused) {
       startHere(audio, at, 0, current);
     }
-  }, [loadHere, startHere]);
+  }, [loadHere, startHere, upNext]);
 
   useEffect(() => {
     reconcileRef.current = () => void reconcile();
@@ -818,19 +852,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
         });
       }
 
-      const trackId = loadedRef.current;
-      const playId = currentPlayIdRef.current;
-      if (!trackId || !playId || trackId === completedForRef.current || !(audio.duration > 0) || listenedRef.current < audio.duration * COMPLETED_AT) {
-        return;
-      }
-
-      const play = trackPlaysRef.current.find((p) => p.id === playId) ?? trackPlaysRef.current.find((p) => p.track === trackId && p.user === userIdRef.current && !p.completed);
-      if (play) {
-        trackPlayCollection.update(play.id, (draft) => {
-          draft.completed = true;
-        });
-        completedForRef.current = trackId;
-      }
+      countIfHeard(audio);
     };
 
     const onEnded = () => reportEnd();
@@ -999,7 +1021,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
   // saying so, and then it runs away: a track of four minutes was found seven
   // minutes in, with nothing left to resume from.
   useEffect(() => {
-    const audio = audioRef.current;
+    const audio = audioElement;
     if (!audio || !playsHere || !state.playing || holding !== state.track || !state.track) {
       return;
     }
@@ -1013,7 +1035,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
     }, SAY_WHERE_MS);
 
     return () => clearInterval(timer);
-  }, [playsHere, state.playing, state.track, holding]);
+  }, [audioElement, playsHere, state.playing, state.track, holding]);
 
   // Devices told to start together still walk apart, because no two decoders
   // run at quite the same speed. Each one watches its own distance from the

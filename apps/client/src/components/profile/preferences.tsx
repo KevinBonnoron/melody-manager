@@ -1,8 +1,11 @@
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Card } from '@/components/ui/card';
+import { Slider } from '@/components/ui/slider';
 import { Switch } from '@/components/ui/switch';
+import { useCrossfade } from '@/hooks/use-up-next';
 import { LANGUAGES } from '@/i18n';
+import { CROSSFADE_MAX } from '@/lib/crossfade';
 import { coverSizes, dateFormats, libraryTabs, progressShapes, waveStyles } from '@/lib/preferences';
 import { usePreferences } from '@/providers/PreferencesProvider';
 import { useTheme } from '@/providers/ThemeProvider';
@@ -37,6 +40,20 @@ export function Choices<T extends string>({ label, options, value, onChange, ren
           </button>
         ))}
       </fieldset>
+    </Setting>
+  );
+}
+
+function CrossfadeSetting() {
+  const { t } = useTranslation();
+  const [crossfade, setCrossfade] = useCrossfade();
+  const length = crossfade > 0 ? t('Crossfade.seconds', { count: crossfade }) : t('Crossfade.off');
+  return (
+    <Setting label={t('Crossfade.title')} description={t('Crossfade.about')}>
+      <div className="flex w-full items-center gap-3 sm:w-72">
+        <Slider aria-label={t('Crossfade.title')} aria-valuetext={length} value={[crossfade]} min={0} max={CROSSFADE_MAX} step={1} onValueChange={([value]) => setCrossfade(value)} className="min-h-8" />
+        <span className="w-24 shrink-0 text-right text-xs tabular-nums text-muted-foreground">{length}</span>
+      </div>
     </Setting>
   );
 }
@@ -76,6 +93,7 @@ export function PlaybackSettings() {
       <Setting label={t('Appearance.progressCursor')} description={t(progressShape === 'plain' ? 'Appearance.progressCursorPlain' : 'Appearance.progressCursorAbout')}>
         <Switch aria-label={t('Appearance.progressCursor')} checked={progressShape !== 'plain' && progressCursor} disabled={progressShape === 'plain'} onCheckedChange={(progressCursor) => update({ playback: { progressCursor } })} />
       </Setting>
+      <CrossfadeSetting />
     </Card>
   );
 }

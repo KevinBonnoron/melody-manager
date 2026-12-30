@@ -1,5 +1,5 @@
 import type { PlayerState } from '@/shared';
-import { cueDue, durationOf, fadeGains, fadeLength, PRELOAD_AHEAD, preloadDue, upcomingTrack } from './up-next';
+import { cueDue, durationOf, fadeGains, fadeLength, heardThrough, PRELOAD_AHEAD, preloadDue, upcomingTrack } from './up-next';
 import { describe, expect, it } from 'bun:test';
 
 type Walk = Pick<PlayerState, 'track' | 'list' | 'order' | 'index' | 'repeat'>;
@@ -72,6 +72,11 @@ describe('fadeLength', () => {
     expect(fadeLength(12, 10)).toBe(5);
   });
 
+  it('is never more than half the track that follows', () => {
+    expect(fadeLength(12, 200, 10)).toBe(5);
+    expect(fadeLength(12, 200, 0)).toBe(12);
+  });
+
   it('is nothing when no crossfade is set', () => {
     expect(fadeLength(0, 200)).toBe(0);
   });
@@ -85,6 +90,22 @@ describe('cueDue', () => {
 
   it('never cues without a fade', () => {
     expect(cueDue(0, 0)).toBe(false);
+  });
+});
+
+describe('heardThrough', () => {
+  it('counts a track played up to nine tenths', () => {
+    expect(heardThrough(53, 60)).toBe(false);
+    expect(heardThrough(54, 60)).toBe(true);
+  });
+
+  it('counts a track played through to its fade', () => {
+    expect(heardThrough(48, 60, 12)).toBe(true);
+  });
+
+  it('does not count one skipped into, nor one of unknown length', () => {
+    expect(heardThrough(5, 60, 12)).toBe(false);
+    expect(heardThrough(48, Number.NaN, Number.NaN)).toBe(false);
   });
 });
 

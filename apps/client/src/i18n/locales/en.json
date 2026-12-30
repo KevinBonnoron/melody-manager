@@ -624,11 +624,7 @@
     "mp3": "MP3 320kbps",
     "aac": "AAC 256kbps",
     "flac": "FLAC (lossless)",
-    "wav": "WAV (uncompressed)",
-    "crossfade": "Crossfade",
-    "crossfadeOff": "Off",
-    "crossfadeSeconds_one": "{{count}} second",
-    "crossfadeSeconds_other": "{{count}} seconds"
+    "wav": "WAV (uncompressed)"
   },
   "QueueSheet": {
     "title": "Playback queue",
@@ -1134,6 +1130,13 @@
     "remove": "Remove",
     "ignored": "Ignored",
     "unignore": "Stop ignoring"
+  },
+  "Crossfade": {
+    "title": "Crossfade",
+    "about": "Blends the end of a track into the next one. Saved on this device.",
+    "off": "Off",
+    "seconds_one": "{{count}} second",
+    "seconds_other": "{{count}} seconds"
   },
   "Appearance": {
     "intro": "Changes are saved automatically.",

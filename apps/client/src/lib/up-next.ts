@@ -46,13 +46,28 @@ export function preloadDue(remaining: number, crossfade: number): boolean {
   return remaining <= PRELOAD_AHEAD + crossfade;
 }
 
-/** fadeLength keeps a crossfade to half a track, so a short one is still heard. */
-export function fadeLength(crossfade: number, duration: number): number {
-  return Math.max(0, Math.min(crossfade, duration / 2));
+/**
+ * fadeLength keeps a crossfade to half of either track, so a short one is still
+ * heard and has finished fading in before it fades out. A length of zero is one
+ * that is not known.
+ */
+export function fadeLength(crossfade: number, duration: number, next = 0): number {
+  const shortest = next > 0 ? Math.min(duration, next) : duration;
+  return Math.max(0, Math.min(crossfade, shortest / 2));
 }
 
 export function cueDue(remaining: number, length: number): boolean {
   return length > 0 && remaining <= length;
+}
+
+const COMPLETED_AT = 0.9;
+
+/**
+ * heardThrough says whether a track counts as finished. What a fade still has
+ * to play counts as heard, since nothing follows it past that point.
+ */
+export function heardThrough(listened: number, duration: number, fading = 0): boolean {
+  return duration > 0 && listened + fading >= duration * COMPLETED_AT;
 }
 
 /** fadeGains is an equal-power curve, which keeps the loudness even through the middle of the fade. */

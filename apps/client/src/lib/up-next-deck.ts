@@ -8,6 +8,10 @@ const FADE_STEP_MS = 50;
 // than this is loaded the usual way.
 const FROM_THE_TOP = 1;
 
+// How long a track whose address was refused is left before it is asked for
+// again: the time moves several times a second.
+const RETRY_MS = 3_000;
+
 export interface UpNextSettings {
   /** The track that follows the one playing here, null when nothing does or this device is not playing. */
   upcoming: string | null;
@@ -19,6 +23,7 @@ export interface UpNextSettings {
   volume: number;
   crossfade: number;
   trackDuration: number;
+  upcomingDuration: number;
 }
 
 export interface UpNextDeckOptions {
@@ -55,9 +60,10 @@ export class UpNextDeck {
   private readonly options: UpNextDeckOptions;
   private readonly now: () => number;
   private readonly every: (run: () => void, ms: number) => () => void;
-  private settings: UpNextSettings = { upcoming: null, current: '', format: 'source', alone: false, volume: 1, crossfade: 0, trackDuration: 0 };
+  private settings: UpNextSettings = { upcoming: null, current: '', format: 'source', alone: false, volume: 1, crossfade: 0, trackDuration: 0, upcomingDuration: 0 };
   private prepared: Prepared | null = null;
   private preparing: { trackId: string; format: string } | null = null;
+  private refused: { trackId: string; format: string; until: number } | null = null;
   private request = 0;
   private spare: HTMLAudioElement | null = null;
   private fade: Fade | null = null;
@@ -138,6 +144,14 @@ export class UpNextDeck {
     this.recycle(element);
   }
 
+  /**
+   * halt stops everything started here. The element the player knows about may
+   * have ended already, and pausing it then says nothing about the next one.
+   */
+  public halt(): void {
+    this.cut();
+  }
+
   public dispose(): void {
     this.watch(null);
     this.cut();
@@ -179,9 +193,14 @@ export class UpNextDeck {
     return (prepared !== null && prepared.trackId === trackId && prepared.format === format) || (preparing !== null && preparing.trackId === trackId && preparing.format === format);
   }
 
+  private refusedLately(trackId: string): boolean {
+    const refused = this.refused;
+    return refused !== null && refused.trackId === trackId && refused.format === this.settings.format && this.now() < refused.until;
+  }
+
   private tick(): void {
     const media = this.main;
-    const { upcoming, crossfade, trackDuration, alone } = this.settings;
+    const { upcoming, crossfade, trackDuration, upcomingDuration, alone } = this.settings;
     if (!media || media.paused || !upcoming) {
       return;
     }
@@ -191,7 +210,7 @@ export class UpNextDeck {
     }
 
     const remaining = duration - media.currentTime;
-    if (preloadDue(remaining, crossfade) && !this.holds(upcoming)) {
+    if (preloadDue(remaining, crossfade) && !this.holds(upcoming) && !this.refusedLately(upcoming)) {
       void this.prepare(upcoming, this.settings.format);
     }
 
@@ -199,7 +218,7 @@ export class UpNextDeck {
     if (!alone || !prepared || prepared.started || prepared.trackId !== upcoming || prepared.element.error || prepared.element.readyState < HAVE_FUTURE_DATA) {
       return;
     }
-    if (cueDue(remaining, fadeLength(crossfade, duration))) {
+    if (cueDue(remaining, fadeLength(crossfade, duration, durationOf(prepared.element.duration, upcomingDuration)))) {
       this.cue(media, prepared, remaining);
     }
   }
@@ -216,6 +235,10 @@ export class UpNextDeck {
     try {
       url = await this.options.source(trackId, format);
     } catch {
+      if (request === this.request) {
+        this.preparing = null;
+        this.refused = { trackId, format, until: this.now() + RETRY_MS };
+      }
       return;
     }
     if (request !== this.request || this.prepared?.started) {
@@ -231,6 +254,9 @@ export class UpNextDeck {
   }
 
   private cue(from: HTMLAudioElement, prepared: Prepared, seconds: number): void {
+    if (this.fade) {
+      this.finish(this.fade);
+    }
     prepared.started = true;
     const to = prepared.element;
     to.volume = 0;
@@ -250,10 +276,12 @@ export class UpNextDeck {
     const { outgoing, incoming } = fadeGains(progress);
     fade.from.volume = this.settings.volume * outgoing;
     fade.to.volume = this.settings.volume * incoming;
-    if (progress < 1) {
-      return;
+    if (progress >= 1) {
+      this.finish(fade);
     }
+  }
 
+  private finish(fade: Fade): void {
     fade.stop();
     this.fade = null;
     fade.to.volume = this.settings.volume;

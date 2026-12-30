@@ -76,8 +76,32 @@ test('a crossfade moves on to the next track before the playing one ends', async
     const after = Date.parse(moved.beganAt) - Date.parse(started.beganAt);
     expect(after).toBeGreaterThan(3_000);
     expect(after).toBeLessThan(7_000);
+
+    // Played through to its fade, the first track counts as finished.
+    const headers = await authorization(page);
+    const filter = encodeURIComponent(`track = "${first}"`);
+    await expect
+      .poll(async () => {
+        const plays = await page.request.get(`/api/collections/track_plays/records?sort=-created&perPage=1&filter=${filter}`, { headers });
+        return ((await plays.json()) as { items: { completed: boolean }[] }).items[0]?.completed;
+      })
+      .toBe(true);
     await expect.poll(() => playerState(page).then((state) => state.playing && !state.waiting), { timeout: 1_500 }).toBe(true);
   } finally {
     await restore();
   }
 });
+
+for (const width of [390, 1280]) {
+  test(`the crossfade can be set from the profile at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto('/profile');
+    await page.getByRole('button', { name: 'Playback', exact: true }).click();
+    const slider = page.getByRole('slider', { name: 'Crossfade' });
+    await slider.focus();
+    await slider.press('ArrowRight');
+    await slider.press('ArrowRight');
+    await expect(page.getByText('2 seconds')).toBeVisible();
+    expect(await page.evaluate(() => localStorage.getItem('melody-manager-crossfade'))).toBe('2');
+  });
+}
