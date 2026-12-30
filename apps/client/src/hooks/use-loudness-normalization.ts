@@ -1,17 +1,13 @@
 import { useAuth } from 'pocketbase-react-hooks';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { playbackGain } from '@/lib/loudness';
+import { LoudnessLevel } from '@/lib/loudness-level';
 import type { Track, User } from '@/shared';
 
 interface Graph {
   context: AudioContext;
   gain: GainNode;
 }
-
-// A new track takes its level at once; a measurement arriving while it plays
-// eases in rather than jumping.
-const NEW_TRACK_S = 0.02;
-const SAME_TRACK_S = 1;
 
 // An element can only ever be given one source node.
 const graphs = new WeakMap<HTMLAudioElement, Graph>();
@@ -46,32 +42,32 @@ function graphFor(audio: HTMLAudioElement): Graph {
  * Evens out how loud tracks sound by passing the element through a gain set
  * from the loudness the server measured. The element is only routed through
  * Web Audio once an account asks for it, since it cannot be routed back.
+ *
+ * It returns what to call as the element is given a track, so that the level
+ * changes with the sound and not with the record, which moves on before it.
  */
-export function useLoudnessNormalization(audio: HTMLAudioElement | null, track: Track | null) {
+export function useLoudnessNormalization(audio: HTMLAudioElement | null, tracksById: ReadonlyMap<string, Track>): (trackId: string) => void {
   const { user } = useAuth<User>();
   const enabled = user?.normalizeLoudness === true;
-  const [graph, setGraph] = useState<Graph | null>(null);
-  const trackRef = useRef<string | null>(null);
+  const target = user?.loudnessTarget;
+  const gainOf = useCallback((trackId: string) => playbackGain(tracksById.get(trackId) ?? null, { normalizeLoudness: enabled, loudnessTarget: target }), [tracksById, enabled, target]);
+  const [level] = useState(() => new LoudnessLevel(gainOf));
+
+  useEffect(() => {
+    level.follow(gainOf);
+  }, [level, gainOf]);
 
   useEffect(() => {
     if (!audio || !enabled) {
       return;
     }
     try {
-      setGraph(graphFor(audio));
+      const { gain, context } = graphFor(audio);
+      level.route(gain.gain, () => context.currentTime);
     } catch (error) {
       console.error('loudness normalization is unavailable', error);
     }
-  }, [audio, enabled]);
+  }, [level, audio, enabled]);
 
-  const gain = playbackGain(track, user);
-  useEffect(() => {
-    if (!graph) {
-      return;
-    }
-    const id = track?.id ?? null;
-    const settle = trackRef.current === id ? SAME_TRACK_S : NEW_TRACK_S;
-    trackRef.current = id;
-    graph.gain.gain.setTargetAtTime(gain, graph.context.currentTime, settle);
-  }, [graph, gain, track?.id]);
+  return useCallback((trackId: string) => level.hold(trackId), [level]);
 }
