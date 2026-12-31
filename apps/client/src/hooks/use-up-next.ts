@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { createAudio } from '@/lib/audio-element';
 import { config } from '@/lib/config';
 import { rememberCrossfade, storedCrossfade, subscribeCrossfade } from '@/lib/crossfade';
 import { getStreamToken } from '@/lib/stream-token';
@@ -22,13 +23,14 @@ export function useCrossfade(): [number, (seconds: number) => void] {
 interface UpNextOptions extends Omit<UpNextSettings, 'crossfade'> {
   media: HTMLAudioElement | null;
   onCue: () => void;
+  onLoad: (element: HTMLAudioElement, trackId: string) => void;
 }
 
 /** useUpNext keeps the next track loaded beside the playing one and blends into it. */
-export function useUpNext({ media, onCue, upcoming, current, format, alone, volume, trackDuration, upcomingDuration }: UpNextOptions): UpNextDeck {
+export function useUpNext({ media, onCue, onLoad, upcoming, current, format, alone, volume, trackDuration, upcomingDuration }: UpNextOptions): UpNextDeck {
   const [crossfade] = useCrossfade();
   const cueRef = useRef(onCue);
-  const [deck] = useState(() => new UpNextDeck({ create: () => new Audio(), source: streamSource, onCue: () => cueRef.current() }));
+  const [deck] = useState(() => new UpNextDeck({ create: createAudio, source: streamSource, onLoad, onCue: () => cueRef.current() }));
 
   useEffect(() => {
     cueRef.current = onCue;

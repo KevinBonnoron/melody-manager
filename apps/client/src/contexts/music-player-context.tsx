@@ -15,6 +15,7 @@ import { usePlayerQueue, usePlayerRead, usePlayerState } from '@/hooks/use-playe
 import { usePlayheadTime } from '@/hooks/use-playhead';
 import { useUpNext } from '@/hooks/use-up-next';
 import i18n from '@/i18n';
+import { createAudio } from '@/lib/audio-element';
 import { reached, runOf } from '@/lib/clock';
 import { config } from '@/lib/config';
 import { getAlbumCoverUrl } from '@/lib/cover-url';
@@ -231,7 +232,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
   const loading = (playsHere && isLoading) || loadingElsewhere;
   const playhead = useMemo(() => playheadOf({ position: state.position, positionAt: state.positionAt, duration: currentTrack?.duration ?? 0, advancing, loading, media }), [state.position, state.positionAt, currentTrack?.duration, advancing, loading, media]);
   const currentTime = usePlayheadTime(playhead);
-  const holdLevel = useLoudnessNormalization(audioElement, tracksById);
+  const holdLevel = useLoudnessNormalization(tracksById);
 
   const countIfHeard = useCallback((audio: HTMLAudioElement, fading = 0) => {
     const trackId = loadedRef.current;
@@ -273,6 +274,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
   const upNext = useUpNext({
     media,
     onCue: fadeOut,
+    onLoad: holdLevel,
     upcoming,
     current: state.track,
     format: audioFormat,
@@ -671,8 +673,8 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
       const audio = prepared ? handOver(prepared) : held;
       if (!prepared) {
         audio.src = `${config.server.url}/tracks/${trackId}/stream?${params.toString()}`;
+        holdLevel(audio, trackId);
       }
-      holdLevel(trackId);
 
       // An element can sit on a source forever without ever saying anything is
       // wrong: no error, nothing buffered, nothing playing, while the audio it
@@ -822,9 +824,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: the audio element must only be created once
   useEffect(() => {
-    let audio = new Audio();
-    // Web Audio hears a stream from another origin only when it was fetched with CORS.
-    audio.crossOrigin = 'anonymous';
+    let audio = createAudio();
     audio.volume = localVolume;
     audioRef.current = audio;
     setAudioElement(audio);

@@ -58,6 +58,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 function setup(over: Partial<UpNextSettings> = {}) {
   const created: FakeAudio[] = [];
   const cues: number[] = [];
+  const loads: [HTMLAudioElement, string][] = [];
   let time = 0;
   const steps = new Set<() => void>();
   let refusals = 0;
@@ -76,6 +77,7 @@ function setup(over: Partial<UpNextSettings> = {}) {
       }
       return `/tracks/${trackId}/stream?format=${format}`;
     },
+    onLoad: (audio, trackId) => loads.push([audio, trackId]),
     onCue: () => cues.push(time),
     now: () => time,
     every: (run) => {
@@ -99,6 +101,7 @@ function setup(over: Partial<UpNextSettings> = {}) {
     main,
     created,
     cues,
+    loads,
     change: (next: Partial<UpNextSettings>) => {
       settings = { ...settings, ...next };
       deck.update(settings);
@@ -137,6 +140,14 @@ describe('preloading', () => {
 
     expect(next.src).toBe('/tracks/b/stream?format=source');
     expect(next.preload).toBe('auto');
+    expect(next.plays).toBe(0);
+  });
+
+  it('says which element holds the next track before it plays', async () => {
+    const { loads, preload } = setup();
+    const next = await preload();
+
+    expect(loads).toEqual([[element(next), 'b']]);
     expect(next.plays).toBe(0);
   });
 

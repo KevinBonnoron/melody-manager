@@ -29,6 +29,8 @@ export interface UpNextSettings {
 export interface UpNextDeckOptions {
   create: () => HTMLAudioElement;
   source: (trackId: string, format: string) => Promise<string>;
+  /** An element has just been given a track, and is not playing it yet. */
+  onLoad?: (element: HTMLAudioElement, trackId: string) => void;
   /** The playing track is fading out: its end is reported now rather than when it falls silent. */
   onCue: () => void;
   now?: () => number;
@@ -65,7 +67,7 @@ export class UpNextDeck {
   private preparing: { trackId: string; format: string } | null = null;
   private refused: { trackId: string; format: string; until: number } | null = null;
   private request = 0;
-  private spare: HTMLAudioElement | null = null;
+  private readonly spares: HTMLAudioElement[] = [];
   private fade: Fade | null = null;
   private main: HTMLAudioElement | null = null;
   private watched: HTMLAudioElement | null = null;
@@ -247,10 +249,10 @@ export class UpNextDeck {
     }
 
     this.preparing = null;
-    const element = this.spare ?? this.options.create();
-    this.spare = null;
+    const element = this.spares.pop() ?? this.options.create();
     element.preload = 'auto';
     element.src = url;
+    this.options.onLoad?.(element, trackId);
     this.prepared = { trackId, format, element, started: false };
   }
 
@@ -368,8 +370,8 @@ export class UpNextDeck {
   private recycle(element: HTMLAudioElement): void {
     element.removeAttribute('src');
     element.load();
-    if (!this.spare && element !== this.main) {
-      this.spare = element;
+    if (element !== this.main && !this.spares.includes(element)) {
+      this.spares.push(element);
     }
   }
 }
