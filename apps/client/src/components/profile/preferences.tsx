@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Card } from '@/components/ui/card';
 import { Slider } from '@/components/ui/slider';
 import { Switch } from '@/components/ui/switch';
-import { useCrossfade } from '@/hooks/use-up-next';
+import { useCanCrossfade, useCrossfade } from '@/hooks/use-up-next';
 import { LANGUAGES } from '@/i18n';
 import { CROSSFADE_MAX } from '@/lib/crossfade';
 import { coverSizes, dateFormats, libraryTabs, progressShapes, waveStyles } from '@/lib/preferences';
@@ -60,6 +60,7 @@ function CrossfadeSetting() {
 
 export function PlaybackSettings() {
   const { t } = useTranslation();
+  const canCrossfade = useCanCrossfade();
   const { progressShape, waveStyle, progressCursor } = useTheme();
   const { preferences, update } = usePreferences();
   return (
@@ -93,7 +94,7 @@ export function PlaybackSettings() {
       <Setting label={t('Appearance.progressCursor')} description={t(progressShape === 'plain' ? 'Appearance.progressCursorPlain' : 'Appearance.progressCursorAbout')}>
         <Switch aria-label={t('Appearance.progressCursor')} checked={progressShape !== 'plain' && progressCursor} disabled={progressShape === 'plain'} onCheckedChange={(progressCursor) => update({ playback: { progressCursor } })} />
       </Setting>
-      <CrossfadeSetting />
+      {canCrossfade && <CrossfadeSetting />}
     </Card>
   );
 }

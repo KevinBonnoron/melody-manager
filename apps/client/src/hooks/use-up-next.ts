@@ -4,6 +4,7 @@ import { config } from '@/lib/config';
 import { rememberCrossfade, storedCrossfade, subscribeCrossfade } from '@/lib/crossfade';
 import { getStreamToken } from '@/lib/stream-token';
 import { UpNextDeck, type UpNextSettings } from '@/lib/up-next-deck';
+import { subscribeVolumeSettable, volumeSettable } from '@/lib/volume-control';
 
 async function streamSource(trackId: string, format: string): Promise<string> {
   const params = new URLSearchParams();
@@ -20,6 +21,11 @@ export function useCrossfade(): [number, (seconds: number) => void] {
   return [seconds, rememberCrossfade];
 }
 
+/** useCanCrossfade is whether this device lets the page set how loud each track is, which a fade needs. */
+export function useCanCrossfade(): boolean {
+  return useSyncExternalStore(subscribeVolumeSettable, volumeSettable, () => false);
+}
+
 interface UpNextOptions extends Omit<UpNextSettings, 'crossfade'> {
   media: HTMLAudioElement | null;
   onCue: () => void;
@@ -28,7 +34,8 @@ interface UpNextOptions extends Omit<UpNextSettings, 'crossfade'> {
 
 /** useUpNext keeps the next track loaded beside the playing one and blends into it. */
 export function useUpNext({ media, onCue, onLoad, upcoming, current, format, alone, volume, trackDuration, upcomingDuration }: UpNextOptions): UpNextDeck {
-  const [crossfade] = useCrossfade();
+  const [chosen] = useCrossfade();
+  const crossfade = useCanCrossfade() ? chosen : 0;
   const cueRef = useRef(onCue);
   const [deck] = useState(() => new UpNextDeck({ create: createAudio, source: streamSource, onLoad, onCue: () => cueRef.current() }));
 

@@ -1,4 +1,6 @@
 import type { Page } from '@playwright/test';
+import { account } from '../playwright.config';
+import { AdminApi } from './support/api';
 import { authorization, playerState, silence } from './support/playback';
 import { expect, test } from './support/test';
 
@@ -105,3 +107,73 @@ for (const width of [390, 1280]) {
     expect(await page.evaluate(() => localStorage.getItem('melody-manager-crossfade'))).toBe('2');
   });
 }
+
+// iOS takes a level and puts it back a moment later.
+const LOCK_VOLUME = `
+  const volume = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'volume');
+  Object.defineProperty(HTMLMediaElement.prototype, 'volume', {
+    ...volume,
+    set(value) {
+      volume.set.call(this, value);
+      setTimeout(() => volume.set.call(this, 1), 0);
+    },
+  });
+`;
+
+test('the crossfade is not offered where the page cannot set the volume', async ({ page }) => {
+  await page.addInitScript(LOCK_VOLUME);
+  await page.goto('/profile');
+  await page.getByRole('button', { name: 'Playback', exact: true }).click();
+  await expect(page.getByRole('switch').first()).toBeVisible();
+  await page.waitForTimeout(500);
+  await expect(page.getByRole('slider', { name: 'Crossfade' })).toHaveCount(0);
+});
+
+const WATCH_ROUTING = `
+  const session = JSON.parse(localStorage.getItem('pb_auth_melody-manager') ?? '{}');
+  if (session.record) {
+    session.record.normalizeLoudness = true;
+    localStorage.setItem('pb_auth_melody-manager', JSON.stringify(session));
+  }
+  const routed = new Map();
+  window.starts = [];
+  const source = AudioContext.prototype.createMediaElementSource;
+  AudioContext.prototype.createMediaElementSource = function (element) {
+    routed.set(element, this);
+    return source.call(this, element);
+  };
+  const play = HTMLMediaElement.prototype.play;
+  HTMLMediaElement.prototype.play = function () {
+    const elements = [...routed.keys()];
+    window.starts.push({ element: elements.indexOf(this), context: [...new Set(routed.values())].indexOf(routed.get(this)), cors: this.crossOrigin });
+    return play.call(this);
+  };
+`;
+
+test('each element goes through its own gain before it plays', async ({ page, baseURL, library }) => {
+  test.setTimeout(90_000);
+
+  const api = new AdminApi(baseURL as string);
+  await api.signIn();
+  const user = (await api.first('users', `email = "${account.email}"`)).id as string;
+  await api.update('users', user, { normalizeLoudness: true });
+
+  await page.addInitScript(() => localStorage.setItem('melody-manager-crossfade', '3'));
+  await page.addInitScript(WATCH_ROUTING);
+  const audio = silence(8);
+  await page.route('**/api/tracks/*/stream?**', (route) => route.fulfill({ body: audio, contentType: 'audio/wav' }));
+
+  await page.goto(`/albums/${library.albums.Stellar}`);
+  const { second, restore } = await stellar(page, library.albums.Stellar, library.albums.Matsuri);
+  try {
+    await page.getByRole('row').filter({ hasText: 'Stella Magica' }).getByText('Stella Magica', { exact: true }).click();
+    await expect.poll(() => playerState(page).then((state) => state.track), { timeout: 30_000 }).toBe(second);
+
+    const starts = await page.evaluate<{ element: number; context: number; cors: string }[]>('window.starts');
+    expect(new Set(starts.map((start) => start.element))).toEqual(new Set([0, 1]));
+    expect(starts.every((start) => start.context === 0 && start.cors === 'anonymous')).toBe(true);
+  } finally {
+    await restore();
+    await api.update('users', user, { normalizeLoudness: false });
+  }
+});
