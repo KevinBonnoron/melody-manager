@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"fmt"
+	"strconv"
 
 	"github.com/pocketbase/pocketbase/core"
 
@@ -15,15 +16,22 @@ import (
 // WarmTrack does ahead of time the slow part of streaming a track from its
 // source: resolving its address, and cutting or converting it when it is
 // served cut or converted. The stream that follows then finds both held. A
-// track with its own file starts at once and is left alone. It stops with ctx.
+// track with its own file starts at once and is left alone, unless its level
+// is evened out, which is a conversion as well. It stops with ctx.
 func WarmTrack(ctx context.Context, app core.App, reg *providers.Registry, audio *cache.Cache, trackID, userID, transcode string) error {
 	ctx = abandonable(ctx)
 	track, err := app.FindRecordById("tracks", trackID)
 	if err != nil {
 		return err
 	}
-	if localFile(app, track, localRoots(app)) != "" {
-		return nil
+	norm := warmNormalization(app, track, userID, transcode)
+	sourceURL := track.GetString("origin")
+	if input := localFile(app, track, localRoots(app)); input != "" {
+		if audio == nil || norm == nil {
+			return nil
+		}
+		_, _, err := transcodeFile(ctx, audio, sourceURL, input, transcode, norm)
+		return err
 	}
 
 	source := track.GetString("source")
@@ -39,15 +47,27 @@ func WarmTrack(ctx context.Context, app core.App, reg *providers.Registry, audio
 		segment = &[2]float64{*meta.StartTime, *meta.EndTime}
 	}
 
-	sourceURL := track.GetString("origin")
 	return onceMore(ctx, sr, sourceURL, pbx.EffectiveConfig(app, userID, source), func(st *providers.Stream) error {
-		return prepareSource(ctx, audio, sourceURL, st, transcode, segment)
+		return prepareSource(ctx, audio, sourceURL, st, transcode, segment, norm)
 	})
+}
+
+// warmNormalization is the level a speaker is sent the track at. A browser
+// evens the level out itself, and is never sent a conversion for it.
+func warmNormalization(app core.App, track *core.Record, userID, transcode string) *normalization {
+	if transcode == "" {
+		return nil
+	}
+	target, wanted := NormalizationTarget(app, userID)
+	if !wanted {
+		return nil
+	}
+	return streamNormalization(app, track, strconv.FormatFloat(target, 'f', -1, 64))
 }
 
 // prepareSource fills the cache the way fromSource reads it, without serving
 // anything.
-func prepareSource(ctx context.Context, audio *cache.Cache, sourceURL string, st *providers.Stream, transcode string, segment *[2]float64) error {
+func prepareSource(ctx context.Context, audio *cache.Cache, sourceURL string, st *providers.Stream, transcode string, segment *[2]float64, norm *normalization) error {
 	if audio == nil || (segment == nil && transcode == "") {
 		return nil
 	}
@@ -65,12 +85,15 @@ func prepareSource(ctx context.Context, audio *cache.Cache, sourceURL string, st
 	}
 
 	if segment != nil {
-		_, _, err := segmentFile(ctx, audio, sourceURL, input, segment[0], segment[1])
-		return err
+		path, _, err := segmentFile(ctx, audio, sourceURL, input, segment[0], segment[1])
+		if err != nil || norm == nil {
+			return err
+		}
+		sourceURL, input = segmentKey(sourceURL, segment[0], segment[1]), path
 	}
-	if sameFormat(input, transcode) {
+	if norm == nil && sameFormat(input, transcode) {
 		return nil
 	}
-	_, _, err := transcodeFile(ctx, audio, sourceURL, input, transcode)
+	_, _, err := transcodeFile(ctx, audio, sourceURL, input, transcode, norm)
 	return err
 }
