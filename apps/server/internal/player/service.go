@@ -548,14 +548,15 @@ func (s *Service) stock(ctx context.Context, owner string, state State) State {
 	return state.Extend(found, short)
 }
 
-// ahead asks for the track that follows to be warmed when it, or where it is
-// going to play, is not what was last asked for.
+// ahead asks for the track that follows to be warmed when it, the one playing
+// or where they play is not what was last asked for. The one playing counts
+// because its own preparation is only worth finishing while it plays.
 func (s *Service) ahead(h *owned, owner string, state State) {
 	if s.warm == nil {
 		return
 	}
 	track := state.Upcoming()
-	key := track + "\x00" + strings.Join(state.Devices, ",")
+	key := state.Track + "\x00" + track + "\x00" + strings.Join(state.Devices, ",")
 	if key == h.warmed {
 		return
 	}

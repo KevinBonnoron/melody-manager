@@ -225,6 +225,32 @@ func TestATrackIsWarmedOnceWhileItStaysNext(t *testing.T) {
 	}
 }
 
+// playings keeps what was playing each time something was asked to be warmed.
+type playings struct{ seen []string }
+
+func (p *playings) Warm(_ string, _ []string, playing, trackID string) {
+	p.seen = append(p.seen, playing+">"+trackID)
+}
+
+func TestReplacingOnlyTheCurrentTrackIsHeardByTheWarmer(t *testing.T) {
+	svc, _, _, _ := service(State{Devices: []string{"phone"}})
+	warm := &playings{}
+	svc.WarmWith(warm)
+	ctx := context.Background()
+	if _, err := svc.Start(ctx, "u1", []string{"a", "b", "c"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Next(ctx, "u1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Start(ctx, "u1", []string{"d", "c"}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"a>b", "b>c", "d>c"}; !reflect.DeepEqual(warm.seen, want) {
+		t.Fatalf("warmed %v, want %v", warm.seen, want)
+	}
+}
+
 func TestAQueueEditWarmsWhatNowFollows(t *testing.T) {
 	svc, _, _, _ := service(State{Devices: []string{"phone"}})
 	warm := &warmed{}

@@ -135,6 +135,26 @@ func TestThePreparationOfWhatNowPlaysIsLeftToFinish(t *testing.T) {
 	}
 }
 
+func TestReplacingWhatPlaysStopsItsPreparationAndKeepsTheNext(t *testing.T) {
+	w, begun, stopped := slowWarmer(t)
+	w.Warm("u1", nil, "a", "b")
+	signalled(t, begun)
+	w.Warm("u1", nil, "b", "c")
+	signalled(t, begun)
+	w.Warm("u1", nil, "d", "c")
+
+	if track := signalled(t, stopped); track != "b" {
+		t.Fatalf("stopped %q", track)
+	}
+	select {
+	case track := <-begun:
+		t.Fatalf("prepared %q again", track)
+	case track := <-stopped:
+		t.Fatalf("also stopped %q", track)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
 func TestNothingToFollowDropsWhatWasWaiting(t *testing.T) {
 	w, runs := testWarmer()
 	w.Warm("u1", nil, "a", "b")
