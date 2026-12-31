@@ -12,11 +12,15 @@ class FakeAudio extends EventTarget {
   public readyState = 0;
   public error: MediaError | null = null;
   public plays = 0;
+  public start: () => Promise<void> = () => Promise.resolve();
 
   public play(): Promise<void> {
     this.paused = false;
     this.plays++;
-    return Promise.resolve();
+    return this.start().catch((error) => {
+      this.paused = true;
+      throw error;
+    });
   }
 
   public pause(): void {
@@ -331,6 +335,7 @@ describe('with a crossfade', () => {
     const context = setup({ crossfade: 6 });
     const next = await ready(context);
     context.main.reach(195);
+    await settle();
 
     expect(next.plays).toBe(1);
     expect(next.volume).toBe(0);
@@ -345,6 +350,7 @@ describe('with a crossfade', () => {
     const context = setup({ crossfade: 6 });
     const next = await ready(context);
     context.main.reach(195);
+    await settle();
     context.advance(2500);
 
     expect(context.main.volume).toBeCloseTo(0.8 * Math.SQRT1_2);
@@ -355,6 +361,7 @@ describe('with a crossfade', () => {
     const context = setup({ crossfade: 6 });
     const next = await ready(context);
     context.main.reach(195);
+    await settle();
     expect(context.deck.take('b')).toBe(element(next));
     context.deck.release(element(context.main));
 
@@ -370,6 +377,7 @@ describe('with a crossfade', () => {
     const context = setup({ crossfade: 6 });
     const next = await ready(context);
     context.main.reach(195);
+    await settle();
     context.change({ volume: 0.4 });
     context.advance(5000);
 
@@ -380,6 +388,7 @@ describe('with a crossfade', () => {
     const context = setup({ crossfade: 6 });
     const next = await context.preload();
     context.main.reach(195);
+    await settle();
 
     expect(next.plays).toBe(0);
     expect(context.cues).toHaveLength(0);
@@ -393,6 +402,7 @@ describe('with a crossfade', () => {
     const context = setup({ crossfade: 6 });
     const next = await ready(context);
     context.main.reach(195);
+    await settle();
     context.advance(2500);
     context.main.pause();
 
@@ -405,6 +415,7 @@ describe('with a crossfade', () => {
     const context = setup({ crossfade: 6 });
     const next = await ready(context);
     context.main.reach(195);
+    await settle();
     context.deck.take('b');
     context.deck.release(element(context.main));
     context.deck.watch(element(next));
@@ -418,6 +429,7 @@ describe('with a crossfade', () => {
     const context = setup({ crossfade: 6 });
     const next = await ready(context);
     context.main.reach(195);
+    await settle();
 
     expect(context.deck.take('c')).toBeNull();
     expect(next.paused).toBe(true);
@@ -428,6 +440,7 @@ describe('with a crossfade', () => {
     const context = setup({ crossfade: 6, alone: false });
     const next = await ready(context);
     context.main.reach(195);
+    await settle();
 
     expect(next.plays).toBe(0);
     expect(context.cues).toHaveLength(0);
@@ -440,6 +453,7 @@ describe('with a crossfade', () => {
     expect(next.plays).toBe(0);
 
     context.main.reach(195);
+    await settle();
     expect(next.plays).toBe(1);
   });
 
@@ -447,6 +461,7 @@ describe('with a crossfade', () => {
     const context = setup({ crossfade: 12 });
     const second = await ready(context);
     context.main.reach(190);
+    await settle();
     context.deck.take('b');
     context.deck.release(element(context.main));
     context.change({ upcoming: 'c', current: 'b' });
@@ -460,6 +475,7 @@ describe('with a crossfade', () => {
     context.advance(5_000);
     expect(context.main.paused).toBe(false);
     second.reach(5);
+    await settle();
 
     expect(third.plays).toBe(1);
     expect(context.main.paused).toBe(true);
@@ -469,6 +485,119 @@ describe('with a crossfade', () => {
     second.pause();
     expect(third.paused).toBe(true);
     expect(context.timers()).toBe(0);
+  });
+});
+
+describe('when the next track cannot start', () => {
+  const refused = () => Promise.reject(new DOMException('no user gesture', 'NotAllowedError'));
+
+  it('keeps the playing one at its level and leaves its end to be reported as usual', async () => {
+    const { deck, main, created, cues, advance, timers, preload } = setup({ crossfade: 6 });
+    const next = await preload();
+    next.readyState = 4;
+    next.start = refused;
+    main.reach(195);
+    await settle();
+    advance(2_500);
+
+    expect(main.paused).toBe(false);
+    expect(main.volume).toBe(0.8);
+    expect(cues).toHaveLength(0);
+    expect(timers()).toBe(0);
+    expect(next.src).toBe('');
+
+    main.reach(198);
+    await settle();
+    expect(next.plays).toBe(1);
+    expect(next.src).toBe('');
+    expect(created).toHaveLength(1);
+
+    main.end();
+    expect(deck.take('b')).toBeNull();
+  });
+
+  it('hands over nothing when it was refused at the very end', async () => {
+    const { deck, main, preload } = setup();
+    const next = await preload();
+    next.start = refused;
+    main.end();
+    await settle();
+
+    expect(deck.take('b')).toBeNull();
+    expect(next.src).toBe('');
+  });
+
+  it('tries again for the track after', async () => {
+    const { deck, main, change, preload } = setup();
+    const next = await preload();
+    next.start = refused;
+    main.end();
+    await settle();
+    deck.take('b');
+
+    change({ upcoming: 'b', current: 'b' });
+    main.ended = false;
+    main.paused = false;
+    main.reach(180);
+    await settle();
+    expect(next.src).toBe('/tracks/b/stream?format=source');
+  });
+});
+
+describe('while the next track is still starting', () => {
+  const slow = async () => {
+    const context = setup({ crossfade: 6 });
+    const next = await context.preload();
+    next.readyState = 4;
+    let started: () => void = () => undefined;
+    next.start = () => new Promise((resolve) => (started = resolve));
+    context.main.reach(195);
+    await settle();
+    return { ...context, next, started: () => started() };
+  };
+
+  it('fades only once it is heard, over what is left by then', async () => {
+    const { main, next, cues, advance, started } = await slow();
+    advance(1_000);
+    expect(main.volume).toBe(0.8);
+    expect(cues).toHaveLength(0);
+
+    main.currentTime = 196;
+    started();
+    await settle();
+    expect(cues).toHaveLength(1);
+    advance(2_000);
+    expect(main.volume).toBeCloseTo(0.8 * Math.SQRT1_2);
+    expect(next.volume).toBeCloseTo(0.8 * Math.SQRT1_2);
+  });
+
+  it('is at its level when the playing one ends first', async () => {
+    const { deck, main, next, cues, timers, started } = await slow();
+    main.end();
+    started();
+    await settle();
+
+    expect(next.volume).toBe(0.8);
+    expect(cues).toHaveLength(0);
+    expect(timers()).toBe(0);
+    expect(deck.take('b')).toBe(element(next));
+  });
+
+  it('is dropped when the player is paused or something else comes next', async () => {
+    const paused = await slow();
+    paused.main.pause();
+    paused.started();
+    await settle();
+    expect(paused.next.paused).toBe(true);
+    expect(paused.cues).toHaveLength(0);
+
+    const requeued = await slow();
+    requeued.change({ upcoming: 'c' });
+    requeued.started();
+    await settle();
+    expect(requeued.next.paused).toBe(true);
+    expect(requeued.main.volume).toBe(0.8);
+    expect(requeued.cues).toHaveLength(0);
   });
 });
 

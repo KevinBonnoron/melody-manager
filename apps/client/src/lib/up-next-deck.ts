@@ -119,6 +119,7 @@ export class UpNextDeck {
    */
   public take(trackId: string, from = 0): HTMLAudioElement | null {
     const prepared = this.prepared;
+    this.refused = null;
     if (!prepared || prepared.trackId !== trackId || prepared.format !== this.settings.format || from > FROM_THE_TOP || prepared.element.error) {
       this.cut();
       return null;
@@ -128,7 +129,7 @@ export class UpNextDeck {
     if (this.fade && this.fade.to !== prepared.element) {
       this.cut();
     }
-    if (!prepared.started) {
+    if (!this.fade) {
       prepared.element.volume = this.settings.volume;
     }
     this.main = prepared.element;
@@ -219,7 +220,7 @@ export class UpNextDeck {
       return;
     }
     if (cueDue(remaining, fadeLength(crossfade, duration, durationOf(prepared.element.duration, upcomingDuration)))) {
-      this.cue(media, prepared, remaining);
+      void this.cue(media, prepared);
     }
   }
 
@@ -253,16 +254,27 @@ export class UpNextDeck {
     this.prepared = { trackId, format, element, started: false };
   }
 
-  private cue(from: HTMLAudioElement, prepared: Prepared, seconds: number): void {
+  /**
+   * cue starts the next track silently and fades into it once it is really
+   * playing. A browser can refuse to start it, and the playing track then goes
+   * on to its end as if nothing had been prepared.
+   */
+  private async cue(from: HTMLAudioElement, prepared: Prepared): Promise<void> {
     if (this.fade) {
       this.finish(this.fade);
     }
-    prepared.started = true;
     const to = prepared.element;
     to.volume = 0;
-    this.begin(to);
+    if (!(await this.begin(prepared)) || this.main !== from || from.ended) {
+      return;
+    }
+    if (prepared.trackId !== this.settings.upcoming) {
+      this.discard();
+      return;
+    }
 
-    const fade: Fade = { from, to, begun: this.now(), length: seconds * 1000, stop: () => undefined };
+    const left = durationOf(from.duration, this.settings.trackDuration) - from.currentTime;
+    const fade: Fade = { from, to, begun: this.now(), length: left * 1000, stop: () => undefined };
     fade.stop = this.every(() => this.step(fade), FADE_STEP_MS);
     this.fade = fade;
     this.options.onCue();
@@ -295,16 +307,33 @@ export class UpNextDeck {
   private carryOn(): void {
     const { alone, upcoming, volume } = this.settings;
     const prepared = this.prepared;
-    if (!alone || !prepared || prepared.started || prepared.trackId !== upcoming || prepared.element.error) {
+    if (!alone || !prepared || prepared.trackId !== upcoming || prepared.element.error) {
       return;
     }
-    prepared.started = true;
-    prepared.element.volume = volume;
-    this.begin(prepared.element);
+    if (!this.fade) {
+      prepared.element.volume = volume;
+    }
+    if (!prepared.started) {
+      void this.begin(prepared);
+    }
   }
 
-  private begin(element: HTMLAudioElement): void {
-    element.play().catch(() => undefined);
+  /**
+   * begin says whether the prepared track is playing and still the one held.
+   * A refused one is let go and not prepared again before the next order.
+   */
+  private async begin(prepared: Prepared): Promise<boolean> {
+    prepared.started = true;
+    try {
+      await prepared.element.play();
+    } catch {
+      if (this.prepared === prepared) {
+        this.refused = { trackId: prepared.trackId, format: prepared.format, until: Number.POSITIVE_INFINITY };
+        this.discard();
+      }
+      return false;
+    }
+    return this.prepared === prepared;
   }
 
   /** cut stops whatever is moving from one track to the next and leaves the playing one at its level. */
