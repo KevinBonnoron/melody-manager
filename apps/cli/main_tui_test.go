@@ -46,15 +46,15 @@ func TestInitialSharedStateShowsPausedPositionAfterLibraryLoads(t *testing.T) {
 	if m.position != 65 {
 		t.Fatalf("renderer loading event reset the server position to %v", m.position)
 	}
-	view := ansi.Strip(m.playerView(100, newUIPalette()))
+	view := ansi.Strip(m.playerView(187, newUIPalette()))
 	if !strings.Contains(view, "PAUSED") || strings.Contains(view, "LOADING") {
 		t.Fatalf("initial paused track has wrong state: %q", view)
 	}
 	if !strings.Contains(view, "1:05 / 2:54") {
 		t.Fatalf("server position not shown before local renderer starts: %q", view)
 	}
-	if want := 65.0 / 174; m.progressTarget != want {
-		t.Fatalf("progress target = %v, want %v", m.progressTarget, want)
+	if got := strings.Count(view, "━"); got != 65 {
+		t.Fatalf("paused progress = %d out of 174, want 65: %q", got, view)
 	}
 }
 
@@ -74,8 +74,8 @@ func TestRemotePlaybackAdvancesBetweenServerUpdates(t *testing.T) {
 	if m.position < 22 {
 		t.Fatalf("remote position = %v, want at least 22", m.position)
 	}
-	if m.progressTarget < 0.22 || cmd == nil {
-		t.Fatalf("remote progress was not advanced: target=%v command=%v", m.progressTarget, cmd)
+	if view := m.playerView(113, newUIPalette()); strings.Count(view, "━") < 22 || cmd == nil {
+		t.Fatalf("remote progress was not advanced: view=%q command=%v", view, cmd)
 	}
 }
 
@@ -120,8 +120,8 @@ func TestPlayheadReanchorsTheRunItNames(t *testing.T) {
 	if m.position < 50 || m.position > 51 {
 		t.Fatalf("position after a matching playhead = %v, want about 50", m.position)
 	}
-	if m.progressTarget < 0.5 || m.progressTarget > 0.51 {
-		t.Fatalf("progress target = %v, want about 0.5", m.progressTarget)
+	if got := strings.Count(m.playerView(113, newUIPalette()), "━"); got < 50 || got > 51 {
+		t.Fatalf("visible progress = %d out of 100, want about half", got)
 	}
 	if m.shared.Position != 50 || !m.shared.Began.Equal(began.Time) || !m.shared.Playing || m.shared.Waiting {
 		t.Fatalf("playhead changed more than the anchor: %+v", m.shared)
@@ -170,6 +170,38 @@ func TestPlayheadLeavesTheLocalRendererAlone(t *testing.T) {
 	if m.shared.Position != 50 {
 		t.Fatalf("shared anchor = %v, want 50", m.shared.Position)
 	}
+}
+
+func TestTrackKeySeekKeepsProgressWhileLoading(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	m := &playerModel{
+		ctx: ctx, client: newClient(&Session{Server: "http://127.0.0.1"}), deviceID: "cli",
+		queue:  []libraryTrack{{track: track{ID: "a", Title: "Song", Duration: 120}}},
+		shared: sharedState{Track: "a", Playing: true}, playing: true, ready: true, position: 58,
+	}
+	check := func(state, clock string, filled int) {
+		t.Helper()
+		view := ansi.Strip(m.playerView(133, newUIPalette()))
+		if !strings.Contains(view, state) || !strings.Contains(view, clock+" / 2:00") || strings.Count(view, "━") != filled {
+			t.Fatalf("expected %s at %s with %d filled cells, got %q", state, clock, filled, view)
+		}
+	}
+	m.Update(tea.KeyPressMsg{Code: 'n'})
+	m.Update(tea.KeyPressMsg{Code: 'n', IsRepeat: true})
+	check("FORWARD", "1:00", 60)
+	m.Update(tea.KeyReleaseMsg{Code: 'n'})
+	check("PLAYING", "1:00", 60)
+	m.handleSharedEvent(sharedEvent{kind: sharedCommand, deviceID: "cli", action: "seek:60:2"})
+	m.workers.Wait()
+	check("LOADING", "1:00", 60)
+	m.Update(playbackUpdate{generation: m.generation, event: PlaybackEvent{Ready: false}})
+	check("LOADING", "1:00", 60)
+	m.Update(playbackUpdate{generation: m.generation, event: PlaybackEvent{Ready: true, Position: 61}})
+	check("PLAYING", "1:01", 61)
+	m.handleSharedEvent(sharedEvent{kind: sharedCommand, deviceID: "cli", action: "seek:0:3"})
+	m.workers.Wait()
+	check("LOADING", "0:00", 0)
 }
 
 func TestPlayerControlsAndProgress(t *testing.T) {

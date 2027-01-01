@@ -56,12 +56,8 @@ func (m *playerModel) keyPress(msg tea.KeyPressMsg) tea.Cmd {
 		return m.commandKey(msg)
 	case m.searching:
 		return m.searchKey(msg)
-	case m.keyReleases && (key == "n" || key == "p"):
-		if msg.IsRepeat || m.trackKey.key == key || m.shared.Track == "" {
-			return nil
-		}
-		m.trackKey = trackKey{key: key}
-		return m.trackTimer(holdDelay)
+	case key == "n" || key == "p":
+		return m.pressTrackKey(key, msg.IsRepeat)
 	default:
 		return m.action(key)
 	}

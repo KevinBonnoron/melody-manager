@@ -248,10 +248,15 @@ text cells, or `none` to hide covers. `NO_COLOR` selects monochrome text.
 Press `?` while browsing to open the complete
 keyboard shortcuts panel, and Esc to close it. During playback, Space pauses or
 resumes, `,` and `.` seek five seconds backward or forward (hold to repeat),
-and `n`/`p` skip to the next/previous track. On terminals that report key
-releases, hold `n`/`p` to fast-forward/rewind and release to commit the preview.
-Otherwise each press skips a track, including auto-repeat; hold `.` or `,`
-to seek instead. Press `s` to leave shared playback, `r` to cycle repeat
+and `n`/`p` skip to the next/previous track. Hold `n`/`p` to fast-forward
+or rewind and release to commit the preview. Terminals that report key
+releases skip immediately on release. Other terminals send repeated letters,
+so the CLI waits up to 650 ms for the first repeat and treats a rapid third
+press as a hold. Once the CLI receives a release for `n` or `p`, it allows
+up to 1.35 seconds for slower repeats, reverting to the shorter timeout if
+a release is lost. Set `MELODY_KEY_REPEAT_TIMEOUT` just above your keyboard's
+initial repeat delay to override these defaults (for example, `400ms`, up to `10s`).
+Press `s` to leave shared playback, `r` to cycle repeat
 off/all/one or `q` to quit immediately, without Enter.
 The terminal appears in the web player's device selector. Starting or resuming
 from the terminal selects only that terminal, as starting in a browser does;
