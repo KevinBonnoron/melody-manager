@@ -19,6 +19,12 @@ const (
 
 var searchKinds = []string{"track", "album", "artist", "playlist"}
 
+var themeChoices = map[string][]string{
+	"theme":  {"melody", "studio", "vinyl", "prism"},
+	"mode":   {"light", "dark", "system"},
+	"accent": {"violet", "fuchsia", "rose", "orange", "amber", "lime", "emerald", "cyan", "sky"},
+}
+
 var formats = [...]json.RawMessage{
 	libraryPrivate: buildFormat(libraryPrivate),
 	libraryAsk:     buildFormat(libraryAsk),
@@ -53,6 +59,10 @@ func buildFormat(mode libraryMode) json.RawMessage {
 		"limit": integer(1, 100), "minutes": integer(1, 480),
 		"order": schema{"enum": []string{"shuffle", "recent", "popular", "forgotten"}},
 	}, "title")
+	theme := schema{}
+	for key, choices := range themeChoices {
+		theme[key] = schema{"enum": choices}
+	}
 	item := schema{"anyOf": []schema{
 		block("Text", object(schema{"text": schema{"type": "string", "minLength": 1, "maxLength": 2000}}, "text")),
 		block("Artists", schema{"anyOf": []schema{suggestions, object(schema{"query": name}, "query")}}),
@@ -60,6 +70,7 @@ func buildFormat(mode libraryMode) json.RawMessage {
 		block("Tracks", lookup),
 		block("ExternalSearch", object(schema{"query": name, "kind": schema{"enum": searchKinds}, "source": name}, "query")),
 		block("Stats", object(schema{"focus": schema{"enum": []string{"overview", "artists", "genres", "albums", "tracks"}}}, "focus")),
+		block("Theme", object(theme)),
 		block("Playlist", playlist),
 	}}
 	reply := object(schema{"blocks": schema{"type": "array", "minItems": 1, "maxItems": 4, "items": item}}, "blocks")
@@ -101,6 +112,16 @@ func (a *answer) valid() bool {
 				return false
 			}
 			hasExternalSearch = true
+		case "Theme":
+			if block.Props == nil {
+				return false
+			}
+			for key, value := range block.Props {
+				choice, ok := value.(string)
+				if !ok || !slices.Contains(themeChoices[key], choice) {
+					return false
+				}
+			}
 		case "Stats":
 			if block.Props == nil || len(block.Props) > 1 {
 				return false

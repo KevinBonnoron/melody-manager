@@ -32,7 +32,9 @@ var preferenceChoices = map[string]map[string][]any{
 		"dateFormat": {"auto", "dmy", "mdy", "iso"},
 	},
 	"seen": {
-		"profileThemes": {true, false},
+		"profileThemes":     {true, false},
+		"askMelody":         {true, false},
+		"askMelodySettings": {true, false},
 	},
 }
 

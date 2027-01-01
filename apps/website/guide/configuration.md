@@ -131,6 +131,10 @@ library access. Nothing is imported unless you choose **Add to library**.
 For YouTube results, select **Preview the tracks** to see how a video
 will be split into tracks before you add it.
 
+Ask “Change the theme” to see the choices in the chat, or try “Switch to
+Vinyl in light mode”. Select **Apply** to save a suggestion to your profile.
+You can also change the same settings under **Appearance** without using AI.
+
 ## Sign-in with OIDC
 
 People can sign in through any OpenID Connect provider as well as with a

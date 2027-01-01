@@ -534,6 +534,9 @@ func TestAskMelodyRejectsProviderErrorsAndMalformedAnswers(t *testing.T) {
 		`{"blocks":[{"type":"Artists","props":{"names":["1","2","3","4","5","6","7"]}}]}`,
 		`{"blocks":[{"type":"Albums","props":{"names":["a"],"url":"https://example.org"}}]}`,
 		`{"blocks":[{"type":"Stats","props":{"focus":"users"}}]}`,
+		`{"blocks":[{"type":"Theme","props":{"mode":"bright"}}]}`,
+		`{"blocks":[{"type":"Theme","props":{"theme":"vinyl","language":"en"}}]}`,
+		`{"blocks":[{"type":"Theme","props":{"accent":null}}]}`,
 		`{"blocks":[{"type":"Playlist","props":{"title":"Hi","limit":101}}]}`,
 		`{"blocks":[{"type":"Playlist","props":{"title":"Hi","liked":null}}]}`,
 	} {

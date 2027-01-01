@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { HttpError } from 'universal-client';
 import { type AskSettings, askMelodyClient } from '@/clients/ask-melody.client';
+import { NewBadge, useNewFeature } from '@/components/atoms/new-feature';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
@@ -17,6 +18,7 @@ export function AskSettingsButton({ trigger = false }: { trigger?: boolean }) {
   const { t } = useTranslation();
   const [loading, setLoading] = useState(false);
   const [settings, setSettings] = useState<AskSettings>();
+  const { isNew } = useNewFeature('askMelodySettings', !!settings);
   const label = t('AskMelody.setup');
 
   async function open() {
@@ -32,8 +34,18 @@ export function AskSettingsButton({ trigger = false }: { trigger?: boolean }) {
 
   return (
     <>
-      <Button variant="outline" size={trigger ? 'icon' : 'sm'} className={trigger ? 'relative border-primary/30 bg-primary/10 text-primary hover:bg-primary/20 dark:bg-primary/10 dark:hover:bg-primary/20' : undefined} onClick={open} disabled={loading} title={label} aria-label={label}>
+      <Button
+        variant="outline"
+        size={trigger ? 'icon' : 'sm'}
+        className={trigger ? 'relative border-primary/30 bg-primary/10 text-primary hover:bg-primary/20 dark:bg-primary/10 dark:hover:bg-primary/20' : undefined}
+        onClick={open}
+        disabled={loading}
+        title={label}
+        aria-label={label}
+        aria-description={trigger && isNew ? t('common.new') : undefined}
+      >
         {loading ? <Loader2 className="animate-spin" /> : trigger ? <Sparkles /> : <Settings2 />}
+        {trigger && isNew && <NewBadge dot />}
         {!trigger && label}
       </Button>
       {settings && <SettingsForm saved={settings} onClose={() => setSettings(undefined)} />}
