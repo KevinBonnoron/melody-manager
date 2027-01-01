@@ -220,13 +220,21 @@ and remove the local copy, or `melody --help` for usage.
 If your administrator has configured [Ask Melody](apps/website/guide/configuration.md#ask-melody),
 press `a` in the player, or type `:ask Find a jazz album` and press Enter.
 You can also start the player with `melody ask "Find a jazz album"`.
-The terminal asks for consent before sending your first question. Library
+Use Tab or Shift+Tab to select a choice and Enter to confirm. After the first
+consent prompt, review your question and press Enter to send it. Library
 access is a separate choice: for this conversation, always on this device,
 or not at all. Esc returns to the player. Press `a` to resume the conversation
 and draft until you quit. Use Ctrl+N to start over, Ctrl+L to change library
 access and Ctrl+R to withdraw consent. Use Tab to select a reply action, then
-Enter to play, save a playlist or import a result. Saving and importing require
-confirmation.
+Enter to apply it. Try “Like the current track”, “Skip this song” or “Repeat
+this track”. The player shows the target before you act. Your playing track
+and your library selection are separate. Saving a playlist, importing music
+and quitting require confirmation.
+Playlist previews show up to four tracks. Choose **Show all** to expand the list.
+Use the left and right arrows to move between actions. Play and save always
+use the full selection.
+For albums in your library, choose **Play album** to start playback or
+**Open album** to browse the tracks.
 
 Wide terminals preview the selected album beside the library. Narrow terminals
 show one pane at a time. Press Tab to switch between albums and tracks.

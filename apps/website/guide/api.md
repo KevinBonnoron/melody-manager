@@ -463,7 +463,7 @@ entries per search. The optional `activity` array contains `{search, total}`
 for each lookup. Discard the context when revoking access.
 
 The final response has one to four `blocks` of type `Text`, `Artists`,
-`Albums`, `Tracks`, `ExternalSearch`, `Stats`, `Playlist` or `Theme` with their `props`.
+`Albums`, `Tracks`, `ExternalSearch`, `Stats`, `Playlist`, `Player` or `Theme` with their `props`.
 The server returns text first. Music cards include `results` with a `name`
 and an `id` for matches in the library. Playlist cards include `trackIds` and
 may offer `fallbackTrackIds` if the filters match nothing. Never start playback
@@ -473,6 +473,12 @@ An `ExternalSearch` includes `results` from compatible connected sources or
 an `error` (`unavailable` or `error`). A targeted search never falls back to
 other sources. Do not repeat searches when displaying history or import
 results without the listener's approval.
+Set `client` to `cli` for the terminal or `web` (default) for the web player.
+A `Player` block proposes an `action` such as `like`, `pause` or `next`.
+`seekTo` takes a time in seconds in `value`; web players also support
+`volume` with a percentage. Playback controls follow the live player and queue.
+For ratings, keep the track that was playing when the listener asked.
+Require the listener to choose the action. Never send the current track or ratings to the model.
 A `Theme` block can propose `theme`, `mode` and `accent` or show a chooser
 with empty `props`. Apply a preference only when the listener selects it.
 

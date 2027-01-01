@@ -4,7 +4,6 @@ import { Slider } from '@/components/ui/slider';
 import { useMusicPlayer } from '@/contexts/music-player-context';
 import { artistNames, useArtistsById } from '@/hooks/use-library-index';
 import { useNowPlaying } from '@/hooks/use-now-playing';
-import { useVolumeControl } from '@/hooks/use-volume-control';
 import { formatDuration } from '@/lib/utils';
 import { MuteButton } from './mute-button';
 import { PlaybackControls } from './playback-controlts';
@@ -12,11 +11,10 @@ import { PlayerArtwork } from './player-artwork';
 
 export function PipPlayer({ coverUrl }: { coverUrl?: string }) {
   const { t } = useTranslation();
-  const { seek, currentTime, activeDevice } = useMusicPlayer();
+  const { seek, currentTime, activeDevice, volumeControl: volume } = useMusicPlayer();
   const { track, isRemote } = useNowPlaying();
   const duration = track?.duration ?? 0;
   const artists = artistNames(track?.artists, useArtistsById());
-  const volume = useVolumeControl();
   const hostRef = useRef<HTMLDivElement>(null);
   const [scrub, setScrub] = useState<number | null>(null);
 

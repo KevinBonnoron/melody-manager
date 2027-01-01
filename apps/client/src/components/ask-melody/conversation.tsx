@@ -4,15 +4,18 @@ import { ArrowUp, ChartNoAxesColumn, Compass, ListMusic, Loader2, MessageSquareP
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { HttpError } from 'universal-client';
+import { z } from 'zod';
 import { askMelodyClient } from '@/clients/ask-melody.client';
 import { PromptField } from '@/components/atoms/prompt-field';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { snapshot } from '@/lib/player-state';
 import { MelodyAnswer, MessageBubble } from './answer';
 import { ChatSearchContext, useChatSearch } from './external-search';
 import { type LibraryAccess, LibraryAccessButton } from './library-access';
+import { PlayerTarget } from './player-action';
 import { answer } from './response';
 import { SearchActivity } from './search-activity';
 
@@ -33,7 +36,9 @@ interface Props {
 
 type RequestAccess = (signal: AbortSignal) => Promise<boolean>;
 
-async function* askMelody(revision: string, context: { current: string | undefined }, shared: boolean, requestAccess: RequestAccess | undefined, { messages, threadId, runId }: ChatFetcherInput, { signal }: ChatFetcherOptions): AsyncGenerator<StreamChunk> {
+const localAnswer = answer.extend({ playerTrack: z.string() });
+
+async function* askMelody(revision: string, context: { current: string | undefined }, playerTrack: string, shared: boolean, requestAccess: RequestAccess | undefined, { messages, threadId, runId }: ChatFetcherInput, { signal }: ChatFetcherOptions): AsyncGenerator<StreamChunk> {
   const prompt = messages[messages.length - 1]?.parts.find((part) => part.type === 'text')?.content;
   if (!prompt) {
     throw new Error('Missing prompt');
@@ -60,7 +65,7 @@ async function* askMelody(revision: string, context: { current: string | undefin
     yield { type: EventType.TOOL_CALL_RESULT, toolCallId, messageId: `${toolCallId}:result`, content: String(result.total) };
   }
   signal.throwIfAborted();
-  const object = answer.parse({ blocks: reply.blocks });
+  const object = localAnswer.parse({ blocks: reply.blocks, playerTrack });
   context.current = reply.context;
   yield { type: EventType.CUSTOM, name: 'structured-output.start', value: { messageId: runId } };
   yield { type: EventType.CUSTOM, name: 'structured-output.complete', value: { object, raw: JSON.stringify(object) } };
@@ -78,6 +83,7 @@ export default function Conversation({ open, retryStatus, revision, access, onAc
   const { t } = useTranslation();
   const [draft, setDraft] = useState('');
   const context = useRef<string | undefined>(undefined);
+  const playerTrack = useRef('');
   const [expired, setExpired] = useState(false);
   const [pending, setPending] = useState<{ resolve: (granted: boolean) => void }>();
   const declined = useRef(false);
@@ -114,8 +120,8 @@ export default function Conversation({ open, retryStatus, revision, access, onAc
 
   const { messages, sendMessage, clear, reload, error, isLoading } = useChat({
     threadId: useId(),
-    fetcher: (request, options) => askMelody(revision, context, shared.current, shared.current || declined.current ? undefined : requestAccess, request, options),
-    outputSchema: answer,
+    fetcher: (request, options) => askMelody(revision, context, playerTrack.current, shared.current, shared.current || declined.current ? undefined : requestAccess, request, options),
+    outputSchema: localAnswer,
     queue: 'drop',
     onError: (cause) => {
       setExpired(cause instanceof HttpError && cause.status === 410);
@@ -155,6 +161,7 @@ export default function Conversation({ open, retryStatus, revision, access, onAc
       if (!suggestion) {
         setDraft('');
       }
+      playerTrack.current = snapshot().track;
       void sendMessage(prompt);
     }
   }
@@ -162,7 +169,7 @@ export default function Conversation({ open, retryStatus, revision, access, onAc
   return (
     <DialogContent
       aria-describedby={undefined}
-      className="flex h-dvh max-w-full flex-col gap-0 overflow-hidden rounded-none border-0 p-0 pt-[env(safe-area-inset-top)] sm:h-[min(76dvh,680px)] sm:max-w-[min(42rem,92vw)] sm:rounded-2xl sm:border"
+      className="z-[200] flex h-dvh max-w-full flex-col gap-0 overflow-hidden rounded-none border-0 p-0 pt-[env(safe-area-inset-top)] sm:h-[min(76dvh,680px)] sm:max-w-[min(42rem,92vw)] sm:rounded-2xl sm:border"
       onOpenAutoFocus={(event) => {
         if (window.matchMedia('(pointer: fine)').matches) {
           event.preventDefault();
@@ -258,7 +265,11 @@ export default function Conversation({ open, retryStatus, revision, access, onAc
                   }
                 }
                 if (part.type === 'structured-output' && part.status === 'complete') {
-                  return <MelodyAnswer key={part.type} blocks={part.data.blocks} />;
+                  return (
+                    <PlayerTarget key={part.type} value={part.data.playerTrack}>
+                      <MelodyAnswer blocks={part.data.blocks} />
+                    </PlayerTarget>
+                  );
                 }
                 return null;
               })}

@@ -2,7 +2,6 @@ package main
 
 import (
 	"image"
-	"strings"
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
@@ -12,14 +11,21 @@ func (a *askChat) appendText(text string) {
 	if a.checking || a.mode != askCompose || text == "" {
 		return
 	}
-	a.notice, a.selected = "", nil
+	a.notice, a.selected, a.focus = "", nil, ""
 	a.draft += cleanText(text)
 }
 
 func (m *playerModel) askKey(msg tea.KeyPressMsg) tea.Cmd {
 	a := &m.ask
 	key := msg.String()
+	switch key {
+	case "ctrl+m", "ctrl+j", "kpenter":
+		key = "enter"
+	case "ctrl+i":
+		key = "tab"
+	}
 	if key == "esc" {
+		a.focus = ""
 		if a.mode == askConfirm || a.mode == askWithdraw || a.mode == askLibrary {
 			a.mode, a.selected, a.notice = askCompose, nil, ""
 		} else {
@@ -30,23 +36,25 @@ func (m *playerModel) askKey(msg tea.KeyPressMsg) tea.Cmd {
 	if a.checking {
 		return nil
 	}
+	if key == "tab" || key == "shift+tab" || key == "right" || key == "left" {
+		a.moveFocus(key == "shift+tab" || key == "left")
+		return nil
+	}
+	if key == "enter" && a.focus != "" {
+		key = a.focus
+	}
 	if a.mode != askCompose {
 		return m.askChoice(key)
 	}
+	a.focus = ""
 	switch key {
-	case "ctrl+n":
-		a.newConversation()
-	case "ctrl+l":
-		a.mode, a.selected, a.notice = askLibrary, nil, ""
-	case "ctrl+r":
-		a.mode, a.selected, a.notice = askWithdraw, nil, ""
+	case "ctrl+n", "ctrl+l", "ctrl+r":
+		a.control(key)
 	case "enter":
 		if a.selected != nil {
 			return m.activateAsk(a.selected)
 		}
 		return m.sendAsk()
-	case "tab", "shift+tab":
-		a.selectAction(key == "shift+tab")
 	case "up":
 		a.scroll(-1)
 	case "down":
@@ -74,6 +82,7 @@ func (m *playerModel) askKey(msg tea.KeyPressMsg) tea.Cmd {
 
 func (m *playerModel) askChoice(key string) tea.Cmd {
 	a := &m.ask
+	a.focus = ""
 	switch a.mode {
 	case askUnavailable:
 		if key == "enter" {
@@ -94,6 +103,9 @@ func (m *playerModel) askChoice(key string) tea.Cmd {
 			return m.askKey(tea.KeyPressMsg{Code: tea.KeyEscape})
 		case "y":
 			if a.mode == askConfirm {
+				if a.selected.command == "quit" {
+					return m.quit()
+				}
 				a.mode = askApplying
 				action := *a.selected
 				return func() tea.Msg { return askApplied{m.client.applyAskAction(m.ctx, action)} }
@@ -107,47 +119,98 @@ func (m *playerModel) askChoice(key string) tea.Cmd {
 				*a = askChat{configured: true}
 				return nil
 			}
-			a.notice = ""
+			a.notice, a.submitOnOpen = "", false
 			return m.askReady()
 		}
 	}
 	return nil
 }
 
-func (a *askChat) selectAction(backward bool) {
-	start, step := a.offset, 1
-	if backward {
-		start, step = min(len(a.rows), a.offset+a.page)-1, -1
+var askControls = []struct{ key, shortcut, label, short string }{
+	{"ctrl+l", "[Ctrl+L]", "Library access", "Library"},
+	{"ctrl+n", "[Ctrl+N]", "New chat", "New"},
+	{"ctrl+r", "[Ctrl+R]", "Withdraw consent", "Withdraw"},
+}
+
+func (a *askChat) control(key string) {
+	a.focus, a.selected, a.notice = "", nil, ""
+	switch key {
+	case "ctrl+n":
+		a.newConversation()
+	case "ctrl+l":
+		a.mode = askLibrary
+	case "ctrl+r":
+		a.mode = askWithdraw
 	}
-	if a.selected != nil {
-		for i, line := range a.rows {
-			if line.action == a.selected {
-				start = i + step
+}
+
+func (a *askChat) moveFocus(backward bool) {
+	step := 1
+	if backward {
+		step = -1
+	}
+	if a.mode != askCompose {
+		options := a.options()
+		if len(options) == 0 {
+			return
+		}
+		index := -1
+		if backward {
+			index = 0
+		}
+		for i, option := range options {
+			if option[:1] == a.focus {
+				index = i
+				break
+			}
+		}
+		a.focus = options[(index+step+len(options))%len(options)][:1]
+		return
+	}
+
+	index := -1
+	if backward {
+		index = len(a.buttons) + len(askControls)
+	}
+	if a.focus != "" {
+		for i, control := range askControls {
+			if control.key == a.focus {
+				index = len(a.buttons) + i
+				break
+			}
+		}
+	} else if a.selected != nil {
+		for i, button := range a.buttons {
+			if button.action == a.selected {
+				index = i
+				break
+			}
+		}
+	} else if !backward {
+		for i, button := range a.buttons {
+			if button.area.Min.Y < a.offset {
+				index = i
+				continue
+			}
+			if button.area.Min.Y >= a.turnRow && a.turnRow < a.offset+a.page {
+				index = i - 1
 				break
 			}
 		}
 	}
-	for i := start; i >= 0 && i < len(a.rows); i += step {
-		if action := a.rows[i].action; action != nil {
-			a.selected = action
-			a.offset = scrollOffset(a.offset, i, len(a.rows), a.page)
-			return
-		}
+	a.focus, a.selected, a.notice = "", nil, ""
+	index += step
+	if index >= 0 && index < len(a.buttons) {
+		button := a.buttons[index]
+		a.selected = button.action
+		a.offset = scrollOffset(a.offset, button.area.Min.Y, len(a.rows), a.page)
+	} else if control := index - len(a.buttons); control >= 0 && control < len(askControls) {
+		a.focus = askControls[control].key
 	}
-	a.selected = nil
 }
 
 func (m *playerModel) askClick(pt image.Point) tea.Cmd {
 	a := &m.ask
-	if pt.Y == m.height-1 {
-		for _, button := range m.mouse.buttons {
-			if pt.In(button.area) {
-				if name, ok := strings.CutPrefix(button.key, "ctrl+"); ok {
-					return m.askKey(tea.KeyPressMsg{Code: rune(name[0]), Mod: tea.ModCtrl})
-				}
-			}
-		}
-	}
 	if !pt.In(m.mouse.panel) || pt.In(m.mouse.close) {
 		return m.askKey(tea.KeyPressMsg{Code: tea.KeyEscape})
 	}
@@ -160,13 +223,19 @@ func (m *playerModel) askClick(pt image.Point) tea.Cmd {
 	}
 	for _, button := range a.choices {
 		if pt.In(button.area) {
+			if a.mode == askCompose {
+				a.control(button.key)
+				return nil
+			}
 			return m.askChoice(button.key)
 		}
 	}
 	if a.mode == askCompose && pt.Y > 0 && pt.Y <= a.page {
-		i := a.offset + pt.Y - 1
-		if i < len(a.rows) && a.rows[i].action != nil {
-			return m.activateAsk(a.rows[i].action)
+		pt.Y += a.offset - 1
+		for _, button := range a.buttons {
+			if pt.In(button.area) {
+				return m.activateAsk(button.action)
+			}
 		}
 	}
 	return nil

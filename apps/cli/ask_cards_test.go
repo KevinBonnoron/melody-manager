@@ -17,19 +17,20 @@ func renderAskCards(t *testing.T, data string, library *Library) (string, []askA
 	}
 	var text []string
 	var actions []askAction
-	for _, line := range response.lines(library) {
-		label := line.text
-		if a := line.action; a != nil {
-			label = a.label
-			actions = append(actions, *a)
-			if strings.ContainsFunc(a.title, unicode.IsControl) {
-				t.Errorf("unsafe action title %q", a.title)
+	for _, line := range response.lines(library, askTargets{}) {
+		for _, action := range line.actions {
+			actions = append(actions, action)
+			if strings.ContainsFunc(action.title, unicode.IsControl) || strings.ContainsFunc(action.label, unicode.IsControl) {
+				t.Errorf("unsafe action: %+v", action)
 			}
+			text = append(text, action.label)
 		}
-		if strings.ContainsFunc(label, unicode.IsControl) {
-			t.Errorf("unsafe terminal line %q", label)
+		if strings.ContainsFunc(line.text, unicode.IsControl) {
+			t.Errorf("unsafe terminal line %q", line.text)
 		}
-		text = append(text, label)
+		if len(line.actions) == 0 {
+			text = append(text, strings.TrimSpace(line.text))
+		}
 	}
 	return strings.Join(text, "\n"), actions
 }
@@ -85,19 +86,20 @@ func TestAskCardsUnfilteredAlternativeIsExplicit(t *testing.T) {
 }
 
 func TestAskCardsDistinguishSuggestionsFromLibraryMatches(t *testing.T) {
+	library := &Library{Albums: []LibraryAlbum{{Album: album{ID: "album1"}, Tracks: []libraryTrack{{track: track{ID: "song1"}}}}}}
 	text, actions := renderAskCards(t, `{"blocks":[
 		{"type":"Artists","props":{"names":["Unknown","Echo"],"results":[{"name":"Unknown"},{"name":"Echo","id":"artist1"}]}},
-		{"type":"Albums","props":{"query":"album","results":[{"name":"An\tAlbum","id":"album1"}]}},
+		{"type":"Albums","props":{"query":"album","results":[{"name":"An\tAlbum","id":"album1"},{"name":"Missing album","id":"missing"}]}},
 		{"type":"Tracks","props":{"artist":"Echo","results":[{"name":"Arrival","id":"song2"},{"name":"Leaving","id":"song1"}]}}
-	]}`, nil)
+	]}`, library)
 	if !strings.Contains(text, "Unknown · not in your library") || !strings.Contains(text, "Arrival") || !strings.Contains(text, "Leaving") {
 		t.Fatalf("missing music results: %q", text)
 	}
-	if len(actions) != 4 || actions[0].kind != "search" || actions[0].title != "Echo" || actions[1].kind != "search" || actions[1].title != "An Album" {
-		t.Fatalf("library searches: %+v", actions)
+	if len(actions) != 5 || actions[0].kind != "search" || actions[0].title != "Echo" || actions[1].kind != "playAlbum" || actions[2].kind != "openAlbum" || !strings.Contains(text, "Missing album · unavailable") {
+		t.Fatalf("library results: %s, %+v", text, actions)
 	}
 	for i, id := range []string{"song2", "song1"} {
-		if a := actions[i+2]; a.kind != "play" || !slices.Equal(a.tracks, []string{id}) {
+		if a := actions[i+3]; a.kind != "play" || !slices.Equal(a.tracks, []string{id}) {
 			t.Errorf("wrong track action: %+v", a)
 		}
 	}

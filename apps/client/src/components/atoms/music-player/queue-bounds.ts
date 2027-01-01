@@ -1,14 +1,16 @@
-import type { Track } from '@/shared';
+import type { PlayerState } from '@/shared';
 
-interface Args {
-  queue: Track[];
-  trackId?: string;
-  repeatMode: 'none' | 'one' | 'all';
-}
+type Queue = Pick<PlayerState, 'list' | 'order' | 'index' | 'track' | 'repeat'>;
 
-/** Whether the transport can leave this track. */
-export function queueBounds({ queue, trackId, repeatMode }: Args): { canGoNext: boolean; canGoPrevious: boolean } {
-  const index = queue.findIndex((track) => track.id === trackId);
-  const loops = repeatMode === 'all' && queue.length > 0;
-  return { canGoNext: (index >= 0 && index < queue.length - 1) || loops, canGoPrevious: index > 0 || loops };
+export function queueBounds({ list, order, index, track, repeat }: Queue): { next?: string; previous?: string } {
+  if (!order.length) {
+    return {};
+  }
+  // A replaced queue can start under a track that is still playing.
+  const next = list[order[index]] === track ? index + 1 : index;
+  const loop = repeat === 'all';
+  return {
+    next: list[order[loop && next === order.length ? 0 : next]],
+    previous: list[order[loop && index === 0 ? order.length - 1 : index - 1]],
+  };
 }

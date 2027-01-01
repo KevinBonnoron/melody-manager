@@ -1,10 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import { useMusicPlayer } from '@/contexts/music-player-context';
 import { volumeToggle } from './volume-toggle';
 
 const REMOTE_DEBOUNCE_MS = 150;
 
 const REPORT_GRACE_MS = 2000;
+
+export interface VolumeControl {
+  level: number;
+  isMuted: boolean;
+  apply: (level: number) => void;
+  toggle: () => void;
+}
 
 /**
  * The level the controls show and set, wherever the sound comes out.
@@ -14,8 +20,7 @@ const REPORT_GRACE_MS = 2000;
  * that something went wrong. A slider emits a change per pixel and each one is
  * a round trip, so only where the drag settles is sent.
  */
-export function useVolumeControl() {
-  const { volume, setVolume, playsHere } = useMusicPlayer();
+export function useVolumeControl(volume: number, setVolume: (volume: number) => void, playsHere: boolean): VolumeControl {
   const [pending, setPending] = useState<number | null>(null);
   const [previous, setPrevious] = useState(1);
   const commandRef = useRef<ReturnType<typeof setTimeout> | null>(null);

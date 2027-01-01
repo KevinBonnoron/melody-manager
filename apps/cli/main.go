@@ -356,10 +356,16 @@ func (m *playerModel) syncSharedQueue() {
 	if current >= 0 {
 		m.playingIndex = current
 	}
+	for _, action := range m.ask.liveControls {
+		m.updateAskControl(action)
+	}
 }
 
 func (m *playerModel) applySharedState(state sharedState) {
 	previousTrack := m.shared.Track
+	if !m.sharedReady && m.ask.request != nil && m.ask.targets.current == "" {
+		m.ask.targets.current = state.Track
+	}
 	m.shared = state
 	m.sharedReady = true
 	if !state.Now.IsZero() {
@@ -682,16 +688,25 @@ func (m *playerModel) selectedTrack() *libraryTrack {
 
 func (m *playerModel) rateSelected(value string) tea.Cmd {
 	track := m.selectedTrack()
-	if track == nil || m.ratingPending[track.ID] {
+	if track == nil {
+		return nil
+	}
+	if m.ratings[track.ID].Value == value {
+		value = ""
+	}
+	return m.saveRating(track.ID, value)
+}
+
+func (m *playerModel) saveRating(trackID, value string) tea.Cmd {
+	current := m.ratings[trackID]
+	if m.ratingPending[trackID] || current.Value == value {
 		return nil
 	}
 	if m.ratingPending == nil {
 		m.ratingPending = make(map[string]bool)
 	}
-	m.ratingPending[track.ID] = true
+	m.ratingPending[trackID] = true
 	m.status = "Saving rating…"
-	current := m.ratings[track.ID]
-	trackID := track.ID
 	return func() tea.Msg {
 		rating, err := m.client.rateTrack(current, trackID, value)
 		return ratingSaved{trackID: trackID, rating: rating, err: err}
@@ -805,6 +820,11 @@ func (m *playerModel) order(path string, body any) tea.Cmd {
 	}
 }
 
+func (m *playerModel) setRepeat(mode repeatMode) tea.Cmd {
+	values := [...]string{repeatOff: "none", repeatAll: "all", repeatOne: "one"}
+	return m.order("repeat", map[string]string{"repeat": values[mode]})
+}
+
 func (m *playerModel) resumeShared() tea.Cmd {
 	deviceID := m.deviceID
 	alone := len(m.shared.Devices) == 1 && containsString(m.shared.Devices, deviceID)
@@ -839,11 +859,15 @@ func (m *playerModel) playTracks(tracks []libraryTrack, index int) tea.Cmd {
 		}
 		return m.resumeShared()
 	}
+	return m.playIDs(queueIDs(tracks, index))
+}
+
+func queueIDs(tracks []libraryTrack, index int) []string {
 	ids := make([]string, len(tracks))
 	for i := range ids {
 		ids[i] = tracks[(index+i)%len(tracks)].ID
 	}
-	return m.playIDs(ids)
+	return ids
 }
 
 func (m *playerModel) playIDs(ids []string) tea.Cmd {
@@ -898,7 +922,7 @@ func (m *playerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.loading = false
 		var ask tea.Cmd
 		if m.ask.mode == askWaiting {
-			ask = m.sendAsk()
+			ask = m.dispatchAsk()
 		}
 		if msg.err != nil {
 			m.libraryErr = "Library failed: " + msg.err.Error()
@@ -922,9 +946,7 @@ func (m *playerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		delete(m.ratingPending, msg.trackID)
 		if msg.err != nil {
 			m.status = "Rating failed: " + msg.err.Error()
-			return m, nil
-		}
-		if msg.rating.ID == "" {
+		} else if msg.rating.ID == "" {
 			delete(m.ratings, msg.trackID)
 			m.status = "Rating removed."
 		} else {
@@ -933,6 +955,9 @@ func (m *playerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.ratings[msg.trackID] = msg.rating
 			m.status = "Track " + msg.rating.Value + "d."
+		}
+		if m.ask.mode == askApplying && m.ask.selected.kind == "player" && m.ask.selected.target == msg.trackID {
+			m.askApplied(askApplied{msg.err})
 		}
 	case artworkMsg:
 		return m, m.updateArtwork(msg)

@@ -9,9 +9,10 @@ import { ControlDot } from './control-dot';
 interface FormatSelectorProps {
   audioFormat: AudioFormat;
   onFormatChange: (format: AudioFormat) => void;
+  showLabel?: boolean;
 }
 
-export function FormatSelector({ audioFormat, onFormatChange }: FormatSelectorProps) {
+export function FormatSelector({ audioFormat, onFormatChange, showLabel = false }: FormatSelectorProps) {
   const { t } = useTranslation();
   const dismiss = usePointerDismiss();
   const formatOptions: { value: AudioFormat; label: string }[] = [
@@ -23,14 +24,14 @@ export function FormatSelector({ audioFormat, onFormatChange }: FormatSelectorPr
   ];
 
   return (
-    <DropdownMenu>
+    <DropdownMenu modal={showLabel}>
       <DropdownMenuTrigger asChild {...dismiss.trigger}>
-        <Button variant="ghost" size="icon" className="group relative h-9 w-9 rounded-full" title={t('FormatSelector.selectFormat')}>
+        <Button variant={showLabel ? 'outline' : 'ghost'} size={showLabel ? 'sm' : 'icon'} className={showLabel ? undefined : 'group relative h-9 w-9 rounded-full'} title={t('FormatSelector.selectFormat')}>
           <FileAudio className="h-4 w-4" />
-          <ControlDot />
+          {showLabel ? t('FormatSelector.selectFormat') : <ControlDot />}
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-48" {...dismiss.content}>
+      <DropdownMenuContent align={showLabel ? 'start' : 'end'} className="z-[200] w-48" {...dismiss.content}>
         <DropdownMenuLabel>{t('FormatSelector.audioFormat')}</DropdownMenuLabel>
         <DropdownMenuSeparator />
 

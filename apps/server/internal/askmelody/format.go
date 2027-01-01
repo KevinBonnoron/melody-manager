@@ -25,13 +25,67 @@ var themeChoices = map[string][]string{
 	"accent": {"violet", "fuchsia", "rose", "orange", "amber", "lime", "emerald", "cyan", "sky"},
 }
 
-var formats = [...]json.RawMessage{
-	libraryPrivate: buildFormat(libraryPrivate),
-	libraryAsk:     buildFormat(libraryAsk),
-	librarySearch:  buildFormat(librarySearch),
+type playerValue struct {
+	action string
+	max    int
 }
 
-func buildFormat(mode libraryMode) json.RawMessage {
+type playerControls struct {
+	actions      []string
+	values       []playerValue
+	instructions string
+	formats      [librarySearch + 1]json.RawMessage
+}
+
+var webControls = newPlayerControls(
+	[]string{"shuffleOn", "shuffleOff", "clearQueue", "mute", "unmute", "queue", "devices", "audioFormat"},
+	[]playerValue{{"volume", 100}, {"seekTo", 86400}},
+	webInstructions,
+)
+
+var cliControls = newPlayerControls(
+	[]string{"stop", "search", "help", "commands", "playSelection", "openSelection", "switchFocus", "likeSelection", "dislikeSelection", "quit"},
+	[]playerValue{{"seekTo", 86400}},
+	cliInstructions,
+)
+
+func newPlayerControls(extra []string, values []playerValue, guidance string) *playerControls {
+	actions := append([]string{
+		"like", "dislike", "clearRating", "pause", "resume", "next", "previous",
+		"seekForward", "seekBackward", "repeatOne", "repeatAll", "repeatOff",
+	}, extra...)
+	controls := &playerControls{
+		actions:      actions,
+		values:       values,
+		instructions: instructions + "\nPlayer actions with only the action property: " + strings.Join(actions, ", ") + ". " + guidance,
+	}
+	for mode := range controls.formats {
+		controls.formats[mode] = buildFormat(libraryMode(mode), controls)
+	}
+	return controls
+}
+
+func (p *playerControls) valid(props map[string]any) bool {
+	action, ok := props["action"].(string)
+	if !ok {
+		return false
+	}
+	if len(props) == 1 {
+		return slices.Contains(p.actions, action)
+	}
+	value, ok := props["value"].(float64)
+	if len(props) != 2 || !ok || value < 0 || value != float64(int(value)) {
+		return false
+	}
+	for _, spec := range p.values {
+		if action == spec.action {
+			return value <= float64(spec.max)
+		}
+	}
+	return false
+}
+
+func buildFormat(mode libraryMode, controls *playerControls) json.RawMessage {
 	type schema = map[string]any
 	object := func(properties schema, required ...string) schema {
 		result := schema{"type": "object", "properties": properties, "additionalProperties": false}
@@ -63,6 +117,16 @@ func buildFormat(mode libraryMode) json.RawMessage {
 	for key, choices := range themeChoices {
 		theme[key] = schema{"enum": choices}
 	}
+	player := object(schema{"action": schema{"enum": controls.actions}}, "action")
+	if len(controls.values) > 0 {
+		options := []schema{player}
+		for _, spec := range controls.values {
+			options = append(options, object(schema{
+				"action": schema{"const": spec.action}, "value": integer(0, spec.max),
+			}, "action", "value"))
+		}
+		player = schema{"anyOf": options}
+	}
 	item := schema{"anyOf": []schema{
 		block("Text", object(schema{"text": schema{"type": "string", "minLength": 1, "maxLength": 2000}}, "text")),
 		block("Artists", schema{"anyOf": []schema{suggestions, object(schema{"query": name}, "query")}}),
@@ -70,6 +134,7 @@ func buildFormat(mode libraryMode) json.RawMessage {
 		block("Tracks", lookup),
 		block("ExternalSearch", object(schema{"query": name, "kind": schema{"enum": searchKinds}, "source": name}, "query")),
 		block("Stats", object(schema{"focus": schema{"enum": []string{"overview", "artists", "genres", "albums", "tracks"}}}, "focus")),
+		block("Player", player),
 		block("Theme", object(theme)),
 		block("Playlist", playlist),
 	}}
@@ -92,7 +157,7 @@ func buildFormat(mode libraryMode) json.RawMessage {
 	return format
 }
 
-func (a *answer) valid() bool {
+func (a *answer) valid(controls *playerControls) bool {
 	if len(a.Blocks) < 1 || len(a.Blocks) > 4 {
 		return false
 	}
@@ -112,6 +177,10 @@ func (a *answer) valid() bool {
 				return false
 			}
 			hasExternalSearch = true
+		case "Player":
+			if !controls.valid(block.Props) {
+				return false
+			}
 		case "Theme":
 			if block.Props == nil {
 				return false

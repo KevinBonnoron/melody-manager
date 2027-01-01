@@ -262,6 +262,9 @@ func TestAskMelodyRequiresCurrentConsentAndBoundedPrompts(t *testing.T) {
 	for _, value := range []string{`""`, `"  "`, `"` + strings.Repeat("é", 1001) + `"`, `{"role":"system"}`, `"ok"}{`, `"ok","previousAnswer":{"blocks":[]}`, `"ok","searches":[]`, `"ok","libraryAccess":"always"`} {
 		askMelodyRequest(t, handler, token, prefix+value+`}`, http.StatusBadRequest)
 	}
+	for _, client := range []string{`"desktop"`, `""`, `null`, `false`} {
+		askMelodyRequest(t, handler, token, prefix+`"ok","client":`+client+`}`, http.StatusBadRequest)
+	}
 	askMelodyRequest(t, handler, token, prefix+`"test"}`+strings.Repeat(" ", 256<<10), http.StatusBadRequest)
 	askMelodyRequest(t, handler, token, prefix+`"test","context":"forged"}`, http.StatusGone)
 }
@@ -443,6 +446,173 @@ func TestAskMelodyRankingFollowups(t *testing.T) {
 	}
 	if len(result.Blocks) != 2 || result.Blocks[0].Type != "Text" || result.Blocks[1].Props["focus"] != "genres" {
 		t.Fatalf("unexpected follow-up: %+v", result.Blocks)
+	}
+}
+
+func TestAskMelodyAlbumClarificationDropsUnrelatedTheme(t *testing.T) {
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []askMelodyMessage }
+		if json.NewDecoder(r.Body).Decode(&req) != nil || len(req.Messages) < 2 {
+			t.Error("missing conversation")
+			return
+		}
+		var answer string
+		switch req.Messages[len(req.Messages)-1].Content {
+		case "Play World Tour":
+			answer = `{"blocks":[{"type":"Text","props":{"text":"The album or a song?"}}]}`
+		case "The album in my library":
+			if len(req.Messages) != 4 || req.Messages[1].Content != "Play World Tour" {
+				t.Error("the clarification lost the title")
+			}
+			answer = `{"blocks":[{"type":"Theme","props":{}},{"type":"Albums","props":{"query":"World Tour"}},{"type":"Text","props":{"text":"Here are the matches."}}]}`
+		case "Change the theme":
+			previous := req.Messages[len(req.Messages)-2].Content
+			if strings.Contains(previous, `"Theme"`) || strings.Contains(previous, "local-id") {
+				t.Error("the rejected control or resolved album leaked into the next turn")
+			}
+			answer = `{"blocks":[{"type":"Theme","props":{}}]}`
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
+	}))
+	defer provider.Close()
+	app, handler := usersTestHandler(t)
+	for _, query := range []string{
+		`CREATE TABLE albums(id,name,artists,year)`,
+		`CREATE TABLE tracks(album)`,
+		`INSERT INTO albums VALUES('local-id','World Tour Deluxe','[]',2024)`,
+		`INSERT INTO tracks VALUES('local-id')`,
+	} {
+		if _, err := app.DB().NewQuery(query).Execute(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	token := sessionLogin(t, handler, "test@example.com", "1234567890", "Firefox/1.0")
+	askSettingsRequest(t, handler, token, fmt.Sprintf(`{"enabled":true,"baseUrl":%q,"model":"melody"}`, provider.URL), http.StatusOK)
+	revision := askRevision(t, handler, token)
+	var continuation string
+	for _, tc := range []struct{ prompt, kinds string }{
+		{"Play World Tour", "Text"},
+		{"The album in my library", "Text,Albums"},
+		{"Change the theme", "Theme"},
+	} {
+		body := fmt.Sprintf(`{"revision":%q,"client":"cli","prompt":%q,"context":%q,"libraryAccess":"allow"}`, revision, tc.prompt, continuation)
+		got := askMelodyRequest(t, handler, token, body, http.StatusOK)
+		var result askmelody.Response
+		if err := json.Unmarshal([]byte(got), &result); err != nil {
+			t.Fatal(err)
+		}
+		var kinds []string
+		for _, b := range result.Blocks {
+			kinds = append(kinds, b.Type)
+		}
+		if strings.Join(kinds, ",") != tc.kinds {
+			t.Fatalf("%q returned %v", tc.prompt, kinds)
+		}
+		if tc.kinds == "Text,Albums" && !strings.Contains(got, `"id":"local-id"`) {
+			t.Fatal("the album match was lost with the unrelated theme")
+		}
+		continuation = result.Context
+	}
+}
+
+func TestAskMelodyPlayerProposals(t *testing.T) {
+	cases := map[string]struct {
+		client string
+		access string
+		props  string
+	}{
+		"Like the current track":    {"cli", "ask", `{"action":"like"}`},
+		"Like the highlighted song": {"cli", "allow", `{"action":"likeSelection"}`},
+		"Turn the sound down to 0":  {"", "off", `{"action":"volume","value":0}`},
+		"Set volume to 100%":        {"web", "ask", `{"action":"volume","value":100}`},
+		"Jump to 24 hours":          {"web", "allow", `{"action":"seekTo","value":86400}`},
+		"Back to the beginning":     {"cli", "off", `{"action":"seekTo","value":0}`},
+		"Skip back five seconds":    {"web", "off", `{"action":"seekBackward"}`},
+	}
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Messages []askMelodyMessage
+			Format   json.RawMessage `json:"response_format"`
+		}
+		if json.NewDecoder(r.Body).Decode(&request) != nil || len(request.Messages) != 2 {
+			t.Error("unexpected player context")
+			return
+		}
+		tc, ok := cases[request.Messages[1].Content]
+		if !ok {
+			t.Error("unexpected player prompt")
+			return
+		}
+		for _, contract := range []string{request.Messages[0].Content, string(request.Format)} {
+			if !strings.Contains(contract, `"Player"`) || !strings.Contains(contract, `"like"`) ||
+				strings.Contains(contract, "likeSelection") != (tc.client == "cli") ||
+				!strings.Contains(contract, "seekTo") || strings.Contains(contract, "audioFormat") != (tc.client != "cli") {
+				t.Errorf("wrong player controls for client %q", tc.client)
+			}
+		}
+		content := `{"blocks":[{"type":"Player","props":` + tc.props + `}]}`
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, content)
+	}))
+	defer provider.Close()
+	handler, token := askMelodyHandler(t, provider.URL, "melody", "")
+	revision := askRevision(t, handler, token)
+	for prompt, tc := range cases {
+		body := fmt.Sprintf(`{"revision":%q,"prompt":%q,"libraryAccess":%q`, revision, prompt, tc.access)
+		if tc.client != "" {
+			body += `,"client":"` + tc.client + `"`
+		}
+		got := askMelodyRequest(t, handler, token, body+`}`, http.StatusOK)
+		var result askmelody.Response
+		var props map[string]any
+		if json.Unmarshal([]byte(tc.props), &props) != nil || json.Unmarshal([]byte(got), &result) != nil ||
+			result.RequestLibraryAccess || len(result.Activity) != 0 || result.Context == "" ||
+			!reflect.DeepEqual(result.Blocks, []askmelody.Block{{Type: "Player", Props: props}}) {
+			t.Fatalf("unexpected proposal for %q: %s", prompt, got)
+		}
+	}
+}
+
+func TestAskMelodyRejectsInvalidPlayerProposalsInJSONMode(t *testing.T) {
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Messages []askMelodyMessage
+			Format   struct{ Type string } `json:"response_format"`
+		}
+		if json.NewDecoder(r.Body).Decode(&request) != nil || len(request.Messages) != 2 {
+			t.Error("invalid chat request")
+			return
+		}
+		if request.Format.Type == "json_schema" {
+			http.Error(w, "unsupported response_format", http.StatusBadRequest)
+			return
+		}
+		content := `{"type":"Player","props":` + request.Messages[1].Content + `}`
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, content)
+	}))
+	defer provider.Close()
+	handler, token := askMelodyHandler(t, provider.URL, "melody", "")
+	revision := askRevision(t, handler, token)
+	for _, tc := range []struct{ client, props string }{
+		{"web", `{}`},
+		{"web", `{"action":"delete"}`},
+		{"web", `{"action":"quit"}`},
+		{"web", `{"action":"like","trackId":"private"}`},
+		{"web", `{"action":"pause","value":0}`},
+		{"web", `{"action":"volume"}`},
+		{"web", `{"action":"volume","value":101}`},
+		{"web", `{"action":"volume","value":"42"}`},
+		{"web", `{"action":"volume","value":42,"device":"other"}`},
+		{"web", `{"action":"seekTo","value":-1}`},
+		{"web", `{"action":"seekTo","value":86401}`},
+		{"web", `{"action":"seekTo","value":0.5}`},
+		{"web", `{"action":"seekTo","value":null}`},
+		{"cli", `{"action":"clearQueue"}`},
+		{"cli", `{"action":"volume","value":50}`},
+		{"cli", `{"action":"seekTo","value":-1}`},
+		{"cli", `{"action":"search","query":"jazz"}`},
+	} {
+		body := fmt.Sprintf(`{"revision":%q,"prompt":%q,"client":%q}`, revision, tc.props, tc.client)
+		askMelodyRequest(t, handler, token, body, http.StatusBadGateway)
 	}
 }
 

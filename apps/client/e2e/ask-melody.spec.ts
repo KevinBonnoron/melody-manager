@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import fr from '../src/i18n/locales/fr.json' with { type: 'json' };
 import { AdminApi } from './support/api';
-import { authorization, SILENCE_WAV } from './support/playback';
+import { authorization, playerState, SILENCE_WAV } from './support/playback';
 import { expect, test } from './support/test';
 
 test('discovering Ask Melody settings leaves the chat new and syncs across devices', async ({ page, browser, baseURL }) => {
@@ -253,6 +253,8 @@ test('only administrators configure Ask Melody, and each listener controls what 
       }
       await expect(input).toBeEditable();
     };
+    await ask('Like the current track');
+    await expect(chat.getByText('There was no current track when you asked.')).toBeVisible();
     await ask('Albums');
     await expect(chat.locator(`a[href="/albums/${library.albums.Stellar}"]`)).toBeVisible();
     await ask('What is tempo?');
@@ -358,6 +360,49 @@ test('only administrators configure Ask Melody, and each listener controls what 
     await expect(chat.getByText(/Searched library/)).toHaveCount(0);
     await ask('What is tempo?');
     expect(searchEnabled.at(-1)).toBe(false);
+    await ask('Find Summer');
+    const magica = (await playerState(listener)).track;
+    const rating = () => api.first('track_ratings', `user = "${user.id}"`);
+    await listener.route(
+      '**/api/ask-melody',
+      async (route) => {
+        await chat.getByRole('button', { name: 'Play Thank You Summer' }).click();
+        await chat.getByRole('button', { name: 'Pause Thank You Summer' }).click();
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    const submitted = listener.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/api/ask-melody'));
+    await ask('Like the current track');
+    expect((await submitted).postDataJSON()).toEqual({ client: 'web', revision: expect.any(String), context: expect.any(String), prompt: 'Like the current track', libraryAccess: 'ask' });
+    const like = chat.getByRole('button', { name: 'Like Stella Magica · Couple N' });
+    await expect(like).toBeEnabled();
+    expect(await rating()).toBeUndefined();
+    await like.click();
+    await expect.poll(rating).toMatchObject({ track: magica, value: 'like' });
+    await expect(like).toBeDisabled();
+    await ask('Resume the current track');
+    const resume = chat.getByRole('button', { name: 'Resume · Thank You Summer · Couple N' });
+    await expect(resume).toBeEnabled();
+    await ask('Pause playback');
+    await expect(chat.getByRole('button', { name: 'Pause · Thank You Summer · Couple N' })).toBeDisabled();
+    await ask('Find Magica');
+    await chat.getByRole('button', { name: 'Play Stella Magica' }).click();
+    const pauseCurrent = chat.getByRole('button', { name: 'Pause · Stella Magica · Couple N' });
+    const resumeCurrent = chat.getByRole('button', { name: 'Resume · Stella Magica · Couple N' });
+    await expect(resumeCurrent).toBeDisabled();
+    await pauseCurrent.click();
+    await expect.poll(async () => (await playerState(listener)).playing).toBe(false);
+    await resumeCurrent.click();
+    await expect.poll(async () => (await playerState(listener)).playing).toBe(true);
+    await pauseCurrent.click();
+    await expect(resumeCurrent).toBeEnabled();
+    await ask('Clear the current rating');
+    const clearRating = chat.getByRole('button', { name: 'Clear rating for Stella Magica · Couple N' });
+    await clearRating.click();
+    await expect.poll(rating).toBeUndefined();
+    await expect(clearRating).toBeDisabled();
+    await expect(like).toBeEnabled();
     await chat.getByRole('button', { name: 'New conversation' }).click();
     for (const draft of ['', 'Not sent']) {
       await input.fill(draft);
@@ -690,6 +735,16 @@ function reply(prompt: string) {
       return [{ type: 'Albums', props: { artist: 'Couple N' } }];
     case 'Find Magica':
       return [{ type: 'Tracks', props: { query: 'Magica' } }];
+    case 'Find Summer':
+      return [{ type: 'Tracks', props: { query: 'Thank You Summer' } }];
+    case 'Like the current track':
+      return [{ type: 'Player', props: { action: 'like' } }];
+    case 'Resume the current track':
+      return [{ type: 'Player', props: { action: 'resume' } }];
+    case 'Pause playback':
+      return [{ type: 'Player', props: { action: 'pause' } }];
+    case 'Clear the current rating':
+      return [{ type: 'Player', props: { action: 'clearRating' } }];
     case 'Make me a playlist':
       return [{ type: 'Text', props: { text: 'What mood would you like, or should I surprise you?' } }];
     case 'Surprise me':

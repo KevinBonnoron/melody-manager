@@ -174,13 +174,7 @@ func (m *playerModel) action(key string) tea.Cmd {
 			return m.resumeShared()
 		}
 	case "r":
-		repeat := "none"
-		if m.repeat == repeatOff {
-			repeat = "all"
-		} else if m.repeat == repeatAll {
-			repeat = "one"
-		}
-		return m.order("repeat", map[string]string{"repeat": repeat})
+		return m.setRepeat((m.repeat + 1) % (repeatOne + 1))
 	case "f", "F":
 		return m.rateSelected("like")
 	case "d", "D":

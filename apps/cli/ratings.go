@@ -45,8 +45,6 @@ func loadTrackRatings(c *client) (map[string]trackRating, error) {
 	return ratings, nil
 }
 
-// rateTrack toggles value when it is already set, replaces the opposite value,
-// and creates the user's rating when none exists yet.
 func (c *client) rateTrack(current trackRating, trackID, value string) (trackRating, error) {
 	path := "/api/collections/track_ratings/records"
 	if current.ID == "" {
@@ -61,7 +59,7 @@ func (c *client) rateTrack(current trackRating, trackID, value string) (trackRat
 	}
 
 	path += "/" + current.ID
-	if current.Value == value {
+	if value == "" {
 		return trackRating{}, c.send(http.MethodDelete, path, nil, nil)
 	}
 	var updated trackRating

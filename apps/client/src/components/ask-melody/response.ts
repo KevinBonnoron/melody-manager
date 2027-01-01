@@ -61,6 +61,12 @@ export const statsProps = z.strictObject({
 });
 export type StatsProps = z.infer<typeof statsProps>;
 export const themeProps = z.strictObject({ theme: z.enum(skins).optional(), mode: z.enum(modes).optional(), accent: z.enum(accents).optional() });
+export const playerProps = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.enum(['like', 'dislike', 'clearRating', 'pause', 'resume', 'next', 'previous', 'seekForward', 'seekBackward', 'repeatOne', 'repeatAll', 'repeatOff', 'shuffleOn', 'shuffleOff', 'clearQueue', 'mute', 'unmute', 'queue', 'devices', 'audioFormat']) }),
+  z.strictObject({ action: z.literal('volume'), value: z.int().min(0).max(100) }),
+  z.strictObject({ action: z.literal('seekTo'), value: z.int().min(0).max(86400) }),
+]);
+export type PlayerProps = z.infer<typeof playerProps>;
 
 const block = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('Text'), props: textProps }),
@@ -70,6 +76,7 @@ const block = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('ExternalSearch'), props: externalSearchProps }),
   z.strictObject({ type: z.literal('Stats'), props: statsProps }),
   z.strictObject({ type: z.literal('Theme'), props: themeProps }),
+  z.strictObject({ type: z.literal('Player'), props: playerProps }),
   z.strictObject({ type: z.literal('Playlist'), props: playlistProps }),
 ]);
 export const answer = z.strictObject({ blocks: z.array(block).min(1).max(4) });

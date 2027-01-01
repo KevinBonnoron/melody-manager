@@ -20,6 +20,7 @@ type askStatus struct {
 }
 
 type askRequest struct {
+	Client        string `json:"client"`
 	Revision      string `json:"revision"`
 	Prompt        string `json:"prompt"`
 	Context       string `json:"context,omitempty"`
@@ -38,6 +39,7 @@ func (c *client) ask(ctx context.Context, req askRequest) (askResponse, error) {
 	// A turn can chain four library searches and a final 45-second completion.
 	httpClient.Timeout = 5 * time.Minute
 	turn.http = &httpClient
+	req.Client = "cli"
 	var response askResponse
 	err := turn.sendContext(ctx, http.MethodPost, askPath, req, &response)
 	return response, err
