@@ -25,10 +25,12 @@ const usage = `Melody Manager terminal player
 
 Usage:
   melody                      Browse and play your library (requires sign-in)
+  melody ask [question]       Open Ask Melody in the player
   melody --help               Show this help
 ` + authUsage + `
 Browse with arrows or h/j/k/l. Tab switches between albums and tracks.
 Enter opens an album or plays a track. Use : or Ctrl+P for commands and themes.
+Press a or type :ask [question] to chat with Ask Melody when configured.
 Use / or Ctrl+K to search by album, artist or track.
 Right plays the selection without closing search.
 On a selected track, f toggles like and d toggles dislike.
@@ -51,12 +53,16 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, input io.Reader, out io.Writer) error {
-	if len(args) == 0 {
+	if len(args) == 2 && args[0] == "ask" && (args[1] == "--help" || args[1] == "-h") {
+		_, err := fmt.Fprintln(out, "Usage: melody ask [question]\nIn the player: a or :ask [question]. Esc returns to your library.")
+		return err
+	}
+	if len(args) == 0 || args[0] == "ask" {
 		c, _, err := authenticatedClient(ctx)
 		if err != nil {
 			return err
 		}
-		return browse(ctx, c, input, out)
+		return browse(ctx, c, input, out, args)
 	}
 	switch args[0] {
 	case "--help", "-h":
@@ -166,6 +172,7 @@ type playerModel struct {
 	albumOffset, trackOffset int
 	detail                   bool
 	commands                 commandPalette
+	ask                      askChat
 	mouse                    mouseTargets
 	pendingClick             trackClick
 	theme                    string
@@ -196,7 +203,7 @@ type playerModel struct {
 	animationFrame           int
 }
 
-func browse(ctx context.Context, c *client, input io.Reader, out io.Writer) error {
+func browse(ctx context.Context, c *client, input io.Reader, out io.Writer, args []string) error {
 	identity := make([]byte, 16)
 	if _, err := rand.Read(identity); err != nil {
 		return err
@@ -211,6 +218,10 @@ func browse(ctx context.Context, c *client, input io.Reader, out io.Writer) erro
 		ctx: playCtx, client: c, loading: true,
 		deviceSession: hex.EncodeToString(identity), deviceName: name,
 		sharedEvents: make(chan sharedEvent, 16),
+	}
+	if len(args) > 0 {
+		m.ask.open = true
+		m.ask.setQuestion(strings.Join(args[1:], " "))
 	}
 	defer func() {
 		cancel()
@@ -289,6 +300,7 @@ func (m *playerModel) Init() tea.Cmd {
 			return ratingsLoaded{ratings: ratings, err: err}
 		},
 		m.waitShared(),
+		m.checkAsk(),
 		m.startAnimation(),
 	)
 }
@@ -827,18 +839,22 @@ func (m *playerModel) playTracks(tracks []libraryTrack, index int) tea.Cmd {
 		}
 		return m.resumeShared()
 	}
-	ordered := append(append([]libraryTrack(nil), tracks[index:]...), tracks[:index]...)
-	ids := make([]string, 0, len(ordered))
-	for _, track := range ordered {
-		ids = append(ids, track.ID)
+	ids := make([]string, len(tracks))
+	for i := range ids {
+		ids[i] = tracks[(index+i)%len(tracks)].ID
 	}
+	return m.playIDs(ids)
+}
+
+func (m *playerModel) playIDs(ids []string) tea.Cmd {
 	deviceID := m.deviceID
+	if deviceID == "" {
+		m.status = "The shared player is not connected yet."
+		return nil
+	}
 	alone := len(m.shared.Devices) == 1 && containsString(m.shared.Devices, deviceID)
 	m.status = "Starting shared playback…"
 	return func() tea.Msg {
-		if deviceID == "" {
-			return sharedEvent{kind: sharedFailed, err: errors.New("the shared player is not connected yet")}
-		}
 		if !alone {
 			if event := sharedOrder(m.client, "devices", map[string][]string{"deviceIds": {deviceID}}); event.err != nil {
 				return event
@@ -851,6 +867,13 @@ func (m *playerModel) playTracks(tracks []libraryTrack, index int) tea.Cmd {
 func (m *playerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.ensureComponents()
 	switch msg := msg.(type) {
+	case askChecked:
+		return m, m.askChecked(msg)
+	case askAnswered:
+		return m, m.askAnswered(msg)
+	case askApplied:
+		m.askApplied(msg)
+		return m, nil
 	case spinner.TickMsg:
 		m.animationRunning = false
 		m.animationFrame++
@@ -873,9 +896,13 @@ func (m *playerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.syncArtwork()
 	case libraryLoaded:
 		m.loading = false
+		var ask tea.Cmd
+		if m.ask.mode == askWaiting {
+			ask = m.sendAsk()
+		}
 		if msg.err != nil {
 			m.libraryErr = "Library failed: " + msg.err.Error()
-			return m, nil
+			return m, ask
 		}
 		m.library = msg.library
 		m.libraryErr = ""
@@ -884,7 +911,7 @@ func (m *playerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.albumIndex = 1
 		}
 		m.syncSharedQueue()
-		return m, m.syncArtwork()
+		return m, tea.Batch(ask, m.syncArtwork())
 	case ratingsLoaded:
 		if msg.err != nil {
 			m.status = "Ratings unavailable: " + msg.err.Error()
@@ -1019,7 +1046,9 @@ func (m *playerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.PasteMsg:
 		m.trackKey = trackKey{}
 		m.pendingClick = trackClick{}
-		if m.searching {
+		if m.ask.open {
+			m.ask.appendText(msg.Content)
+		} else if m.searching {
 			m.query += cleanText(msg.Content)
 			m.updateFilter()
 			return m, m.syncArtwork()
