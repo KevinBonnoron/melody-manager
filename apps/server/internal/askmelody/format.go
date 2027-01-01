@@ -2,6 +2,7 @@ package askmelody
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -161,8 +162,7 @@ func (a *answer) valid(controls *playerControls) bool {
 	if len(a.Blocks) < 1 || len(a.Blocks) > 4 {
 		return false
 	}
-	hasExternalSearch := false
-	for _, block := range a.Blocks {
+	for i, block := range a.Blocks {
 		switch block.Type {
 		case "Text":
 			if len(block.Props) != 1 || !nonempty(block.Props["text"]) || utf8.RuneCountInString(block.Props["text"].(string)) > 2000 {
@@ -173,10 +173,11 @@ func (a *answer) valid(controls *playerControls) bool {
 				return false
 			}
 		case "ExternalSearch":
-			if hasExternalSearch || !validExternalSearch(block.Props) {
+			if !validExternalSearch(block.Props) || slices.ContainsFunc(a.Blocks[:i], func(previous Block) bool {
+				return previous.Type == "ExternalSearch" && maps.Equal(previous.Props, block.Props)
+			}) {
 				return false
 			}
-			hasExternalSearch = true
 		case "Player":
 			if !controls.valid(block.Props) {
 				return false

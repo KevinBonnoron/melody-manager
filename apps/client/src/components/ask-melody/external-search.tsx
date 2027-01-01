@@ -9,6 +9,7 @@ import { playlistsClient } from '@/clients/playlists.client';
 import { searchClient } from '@/clients/search.client';
 import { tracksClient } from '@/clients/tracks.client';
 import { AlbumResultItem, ArtistResultItem, PlaylistResultItem, TrackResultItem } from '@/components/atoms/search-result-item';
+import { canImportResult } from '@/components/sources/source-status';
 import { Button } from '@/components/ui/button';
 import { Command, CommandList } from '@/components/ui/command';
 import { DialogClose } from '@/components/ui/dialog';
@@ -142,14 +143,12 @@ export function ExternalSearch(request: ExternalSearchProps) {
         <Command shouldFilter={false} className="h-auto rounded-xl border bg-card text-card-foreground shadow-sm">
           <CommandList className="max-h-72 overscroll-contain">
             {result.map((item) => {
-              const mf = manifests.find((provider) => provider.id === item.provider);
-              const canAdd = mf?.importTypes?.includes(item.type) && !mf.unavailable?.import?.length;
               const state = imports.get(item.origin);
               const props = {
                 status: state === 'added' ? { isInLibrary: true } : (item.libraryStatus ?? { isInLibrary: false }),
                 showProvider: true,
                 isAdding: state === 'pending',
-                onAdd: canAdd ? () => add(item) : undefined,
+                onAdd: canImportResult(item, manifests) ? () => add(item) : undefined,
               };
               switch (item.type) {
                 case 'track':

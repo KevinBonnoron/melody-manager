@@ -515,6 +515,22 @@ func TestAskMelodyAlbumClarificationDropsUnrelatedTheme(t *testing.T) {
 	}
 }
 
+func TestAskMelodyResolvesEachRequestedExternalSearch(t *testing.T) {
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		const answer = `{"blocks":[{"type":"ExternalSearch","props":{"query":"jazz","source":"youtube"}},{"type":"ExternalSearch","props":{"query":"rock"}}]}`
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
+	}))
+	defer provider.Close()
+	handler, token := askMelodyHandler(t, provider.URL, "melody", "")
+	body := fmt.Sprintf(`{"revision":%q,"prompt":"Find jazz on YouTube and rock on all my sources"}`, askRevision(t, handler, token))
+	got := askMelodyRequest(t, handler, token, body, http.StatusOK)
+	var result askmelody.Response
+	if json.Unmarshal([]byte(got), &result) != nil || len(result.Blocks) != 2 ||
+		result.Blocks[0].Props["error"] != "unavailable" || !reflect.DeepEqual(result.Blocks[1].Props["results"], []any{}) {
+		t.Fatalf("each search needs its own outcome: %s", got)
+	}
+}
+
 func TestAskMelodyPlayerProposals(t *testing.T) {
 	cases := map[string]struct {
 		client string
@@ -700,7 +716,7 @@ func TestAskMelodyRejectsProviderErrorsAndMalformedAnswers(t *testing.T) {
 		`{"blocks":[{"type":"ExternalSearch","props":{"query":"jazz","source":"local"}}]}`,
 		`{"blocks":[{"type":"ExternalSearch","props":{"query":"jazz","source":"unknown"}}]}`,
 		`{"blocks":[{"type":"ExternalSearch","props":{"query":"jazz","source":null}}]}`,
-		`{"blocks":[{"type":"ExternalSearch","props":{"query":"jazz"}},{"type":"ExternalSearch","props":{"query":"rock"}}]}`,
+		`{"blocks":[{"type":"ExternalSearch","props":{"query":"jazz"}},{"type":"ExternalSearch","props":{"query":"jazz"}}]}`,
 		`{"blocks":[{"type":"Artists","props":{"names":["1","2","3","4","5","6","7"]}}]}`,
 		`{"blocks":[{"type":"Albums","props":{"names":["a"],"url":"https://example.org"}}]}`,
 		`{"blocks":[{"type":"Stats","props":{"focus":"users"}}]}`,

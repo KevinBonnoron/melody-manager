@@ -1,4 +1,4 @@
-import type { PluginManifest, Provider } from '@/shared';
+import type { PluginManifest, Provider, SearchResult } from '@/shared';
 
 export type SourceStatus = 'server' | 'linked' | 'active' | 'unlinked' | 'unconfigured';
 
@@ -50,6 +50,11 @@ export function canSearchSource(type: string, manifests: PluginManifest[], statu
 export function canImportSource(type: string, manifests: PluginManifest[], status: SourceStatus): boolean {
   const manifest = manifests.find((m) => m.id === type);
   return manifest?.features.includes('import') === true && (status === 'linked' || status === 'server');
+}
+
+export function canImportResult(result: Pick<SearchResult, 'provider' | 'type'>, manifests: PluginManifest[]): boolean {
+  const manifest = manifests.find((m) => m.id === result.provider);
+  return manifest?.features.includes('import') === true && manifest.importTypes?.includes(result.type) === true && !manifest.unavailable?.import?.length;
 }
 
 export function getTrackProviders(providers: Provider[]): Provider[] {

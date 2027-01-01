@@ -581,15 +581,18 @@ test('only administrators configure Ask Melody, and each listener controls what 
         const response = await route.fetch();
         const json = await response.json();
         expect(json.blocks).toEqual([{ type: 'ExternalSearch', props: { query: 'jazz', results: [] } }]);
-        json.blocks[0].props.results = [soundcloud, bandcamp];
+        json.blocks[0].props.results = [{ type: 'track', provider: 'youtube', title: 'Quiet Horizon', origin, duration: 230 }, soundcloud, bandcamp];
         await route.fulfill({ response, json });
       },
       { times: 1 },
     );
     await ask('Find me some jazz');
     const all = chat.getByRole('region', { name: 'All sources · Tracks · jazz' });
-    await expect(all.getByRole('img', { name: 'SoundCloud' })).toBeVisible();
-    await expect(all.getByRole('img', { name: 'Bandcamp' })).toBeVisible();
+    const badges = all.getByRole('img', { name: /YouTube|SoundCloud|Bandcamp/ });
+    await expect(badges).toHaveCount(3);
+    await expect(all.getByRole('button', { name: /Preview the tracks/ })).toHaveCount(1);
+    const columns = await badges.evaluateAll((items) => items.map((item) => item.getBoundingClientRect().left));
+    expect(Math.max(...columns) - Math.min(...columns)).toBeLessThan(1);
     expect(searches).toHaveLength(2);
     expect(JSON.parse(replies.at(-1) as string)).toEqual({ blocks: [{ type: 'ExternalSearch', props: { query: 'ambient music', source: 'youtube' } }] });
     await ask('Only on SoundCloud');

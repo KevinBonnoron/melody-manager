@@ -10,6 +10,7 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 
 	"github.com/KevinBonnoron/melody-manager/api/internal/domain"
+	"github.com/KevinBonnoron/melody-manager/api/internal/pbx"
 	"github.com/KevinBonnoron/melody-manager/api/internal/providers"
 	"github.com/KevinBonnoron/melody-manager/api/internal/services"
 )
@@ -34,7 +35,18 @@ func External(ctx context.Context, app core.App, reg *providers.Registry, userID
 	if err != nil || len(results) == 0 && len(failures) > 0 {
 		props["error"] = "error"
 	} else {
-		props["results"] = services.SearchResults(results)
+		items := services.SearchResults(results)
+		var provider string
+		var importable bool
+		for i, result := range results {
+			if result.Source != provider {
+				provider = result.Source
+				mf := providers.ManifestByID(provider)
+				importable = mf != nil && slices.Contains(mf.Features, "import") && slices.Contains(mf.ImportTypes, string(kind)) && pbx.CapabilityAvailable(app, provider, "import")
+			}
+			items[i]["importable"] = importable
+		}
+		props["results"] = items
 	}
 	return props
 }

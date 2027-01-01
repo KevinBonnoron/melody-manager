@@ -56,6 +56,7 @@ type askResult struct {
 	Name          string `json:"name"`
 	Type          string `json:"type"`
 	Provider      string `json:"provider"`
+	Importable    bool   `json:"importable"`
 	Origin        string `json:"origin"`
 	Title         string `json:"title"`
 	Artist        string `json:"artist"`
@@ -327,7 +328,7 @@ func (out *askCardLines) external(p *askProps) {
 			}
 			switch item.Type {
 			case "track", "artist", "album", "playlist":
-				if item.Origin != "" {
+				if item.Importable && item.Origin != "" {
 					out.action(askAction{kind: item.Type, label: "Import " + item.Type + ": " + label, origin: item.Origin, title: title})
 					continue
 				}
