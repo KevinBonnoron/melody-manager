@@ -112,11 +112,12 @@ func TestAskCardsImportOnlyNewExternalResults(t *testing.T) {
 			field = "title"
 		}
 		data := fmt.Sprintf(`{"blocks":[{"type":"ExternalSearch","props":{"kind":%[1]q,"query":"Test","results":[
-			{"type":%[1]q,%[2]q:"New\u001bResult","origin":"https://example.test/new","provider":"S\nource","libraryStatus":{"isInLibrary":false}},
-			{"type":%[1]q,%[2]q:"Existing","origin":"https://example.test/known","provider":"other","libraryStatus":{"isInLibrary":true}}
+			{"type":%[1]q,%[2]q:"New\u001bResult","origin":"https://example.test/new","provider":"S\nource","importable":true,"libraryStatus":{"isInLibrary":false}},
+			{"type":%[1]q,%[2]q:"Search only","origin":"https://example.test/readonly","provider":"catalog","importable":false},
+			{"type":%[1]q,%[2]q:"Existing","origin":"https://example.test/known","provider":"other","importable":true,"libraryStatus":{"isInLibrary":true}}
 		]}}]}`, kind, field)
 		text, actions := renderAskCards(t, data, nil)
-		if !strings.Contains(text, "Existing") || !strings.Contains(text, "already in your library") || !strings.Contains(text, "S ource") {
+		if !strings.Contains(text, "Search only") || !strings.Contains(text, "Existing") || !strings.Contains(text, "already in your library") || !strings.Contains(text, "S ource") {
 			t.Errorf("%s display: %q", kind, text)
 		}
 		if len(actions) != 1 || actions[0].kind != kind || actions[0].origin != "https://example.test/new" || actions[0].title != "New Result" {

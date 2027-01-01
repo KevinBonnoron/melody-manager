@@ -66,7 +66,7 @@ func TestExternalSearchUsesOnlyTheListenersConnectedSources(t *testing.T) {
 
 	got = resolve(listener, map[string]any{"query": "jazz"})
 	want := map[string]any{"query": "jazz", "results": []map[string]any{{
-		"type": "track", "provider": "bandcamp", "title": "Sunset", "artist": "Quartet", "duration": 0,
+		"type": "track", "provider": "bandcamp", "importable": true, "title": "Sunset", "artist": "Quartet", "duration": 0,
 		"origin": "https://fixture.bandcamp.com/track/sunset", "coverUrl": "", "libraryStatus": map[string]any{"isInLibrary": true},
 	}}}
 	if !reflect.DeepEqual(got, want) {
@@ -74,7 +74,7 @@ func TestExternalSearchUsesOnlyTheListenersConnectedSources(t *testing.T) {
 	}
 	got = resolve(listener, map[string]any{"query": "studio", "source": "bandcamp", "kind": "album"})
 	want = map[string]any{"query": "studio", "source": "bandcamp", "kind": "album", "results": []map[string]any{{
-		"type": "album", "provider": "bandcamp", "name": "Studio", "artist": "Quartet",
+		"type": "album", "provider": "bandcamp", "importable": true, "name": "Studio", "artist": "Quartet",
 		"origin": "https://fixture.bandcamp.com/album/studio", "coverUrl": "", "libraryStatus": map[string]any{"isInLibrary": false},
 	}}}
 	if !reflect.DeepEqual(got, want) {

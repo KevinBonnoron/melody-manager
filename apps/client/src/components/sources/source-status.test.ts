@@ -1,5 +1,5 @@
 import type { PluginManifest } from '@/shared';
-import { canImportSource, canSearchSource, getSourceStatus, isSourceInUse, isUserConnectable } from './source-status';
+import { canImportResult, canImportSource, canSearchSource, getSourceStatus, isSourceInUse, isUserConnectable } from './source-status';
 import { describe, expect, it } from 'bun:test';
 
 const manifest = (over: Partial<PluginManifest>): PluginManifest => ({ id: 'x', name: 'X', scope: 'personal', entry: '', features: [], ...over }) as PluginManifest;
@@ -27,6 +27,26 @@ describe('source status', () => {
     expect(isUserConnectable('spotify', [spotify])).toBe(false);
     expect(isUserConnectable('youtube', [youtube])).toBe(true);
     expect(isUserConnectable('local', [localSet])).toBe(false);
+  });
+
+  it('offers imports by result type, not by what a source can search', () => {
+    const manifests = [manifest({ id: 'spotify', features: ['search', 'import'], searchTypes: ['track', 'album', 'artist', 'playlist'], importTypes: ['track'] }), manifest({ id: 'bandcamp', features: ['search', 'import'], importTypes: ['track', 'album', 'artist'] })];
+
+    expect(canImportResult({ provider: 'spotify', type: 'track' }, manifests)).toBe(true);
+    for (const type of ['album', 'artist', 'playlist'] as const) {
+      expect(canImportResult({ provider: 'spotify', type }, manifests)).toBe(false);
+    }
+    expect(canImportResult({ provider: 'bandcamp', type: 'album' }, manifests)).toBe(true);
+  });
+
+  it('withholds Add for missing, search-only or unavailable import capabilities', () => {
+    const result = { provider: 'x', type: 'track' } as const;
+
+    expect(canImportResult(result, [])).toBe(false);
+    expect(canImportResult(result, [manifest({ features: ['search'], importTypes: ['track'] })])).toBe(false);
+    expect(canImportResult(result, [manifest({ features: ['search', 'import'] })])).toBe(false);
+    expect(canImportResult(result, [manifest({ features: ['search', 'import'], importTypes: ['track'], unavailable: { import: ['clientId'] } })])).toBe(false);
+    expect(canImportResult(result, [manifest({ features: ['search', 'import'], importTypes: ['track'], unavailable: { download: ['path'] } })])).toBe(true);
   });
 
   it('searches and imports only with configured or linked sources', () => {

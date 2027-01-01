@@ -471,7 +471,8 @@ or save a playlist without an explicit user action. A `Stats` card contains a
 `summary` with totals and named rankings for the signed-in listener.
 An `ExternalSearch` includes `results` from compatible connected sources or
 an `error` (`unavailable` or `error`). A targeted search never falls back to
-other sources. Do not repeat searches when displaying history or import
+other sources. Each result includes `importable`, the source's ability to
+import that type. Do not repeat searches when displaying history or import
 results without the listener's approval.
 Set `client` to `cli` for the terminal or `web` (default) for the web player.
 A `Player` block proposes an `action` such as `like`, `pause` or `next`.

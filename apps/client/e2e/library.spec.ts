@@ -45,6 +45,49 @@ test('connects an unlinked source from a detected URL', async ({ page }) => {
   await expect(searchDialog.getByRole('button', { name: 'Connect SoundCloud', exact: true })).toBeVisible();
 });
 
+test('keeps Spotify results openable but imports only tracks, including with Enter', async ({ page }) => {
+  await page.route('**/api/plugins', async (route) => {
+    const response = await route.fetch();
+    const manifests: { id: string; unavailable?: unknown }[] = await response.json();
+    for (const manifest of manifests) {
+      if (manifest.id === 'spotify') {
+        delete manifest.unavailable;
+      }
+    }
+    await route.fulfill({ response, json: manifests });
+  });
+  const origin = (type: string) => `https://open.spotify.com/${type}/fixture`;
+  await page.route('**/api/search', (route) => {
+    const { type } = route.request().postDataJSON();
+    const result = { type, provider: 'spotify', origin: origin(type), ...(type === 'track' ? { title: 'Night drive' } : { name: `Night drive ${type}` }) };
+    return route.fulfill({ json: { results: [result], providerErrors: [] } });
+  });
+  const imports: unknown[] = [];
+  await page.route('**/api/*/add', (route) => {
+    imports.push(route.request().postDataJSON());
+    return route.fulfill({ status: 202, json: { taskId: 'test-import' } });
+  });
+
+  await page.goto('/search?q=night+drive');
+  const main = page.getByRole('main');
+  const input = main.getByRole('textbox');
+  const links = main.getByRole('link', { name: 'Open the source' });
+  const add = main.getByRole('button', { name: 'Add', exact: true });
+  await expect(links).toHaveCount(4);
+  await expect(add).toHaveCount(1);
+  for (const type of ['album', 'artist', 'playlist']) {
+    await expect(links.and(main.locator(`[href="${origin(type)}"]`))).toBeVisible();
+    await input.press('ArrowDown');
+    await input.press('Enter');
+  }
+  await expect(add).toBeEnabled();
+  expect(imports).toEqual([]);
+  await input.press('ArrowDown');
+  await input.press('Enter');
+  await expect(main.getByRole('button', { name: 'Added', exact: true })).toBeDisabled();
+  expect(imports).toEqual([{ url: origin('track') }]);
+});
+
 test('shows connected sources without tracks in library and search filters', async ({ page, library }) => {
   test.setTimeout(60_000);
   await page.goto(`/albums/${library.albums.Stellar}`);

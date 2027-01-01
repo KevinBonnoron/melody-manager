@@ -68,7 +68,7 @@ function SearchResultItem({ origin, provider, image, Icon, title, subtitle, prev
         >
           <ExternalLink className="h-4 w-4" />
         </Button>
-        {onAdd && (
+        {onAdd ? (
           <Button
             size="sm"
             aria-label={t('GlobalSearch.addToLibrary')}
@@ -93,6 +93,8 @@ function SearchResultItem({ origin, provider, image, Icon, title, subtitle, prev
               <Plus className="h-4 w-4 text-primary-foreground" />
             )}
           </Button>
+        ) : (
+          showProvider && <span className="size-8" aria-hidden="true" />
         )}
       </div>
     </CommandItem>
@@ -139,7 +141,7 @@ export function TrackResultItem({ result, status, showProvider, isAdding, onAdd 
   return (
     <>
       <SearchResultItem
-        preview={canPreview && <TrackPreviewButton title={result.title} expanded={expanded} controls={id} onToggle={() => setExpanded(!expanded)} />}
+        preview={canPreview ? <TrackPreviewButton title={result.title} expanded={expanded} controls={id} onToggle={() => setExpanded(!expanded)} /> : showProvider && <span className="size-8" aria-hidden="true" />}
         origin={result.origin}
         provider={result.provider}
         image={result.coverUrl ?? ''}

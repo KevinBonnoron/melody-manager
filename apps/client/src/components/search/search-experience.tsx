@@ -13,7 +13,7 @@ import { FilterChip, SourceFilterChip } from '@/components/atoms/filter-chip';
 import { PromptField } from '@/components/atoms/prompt-field';
 import { ProviderChip } from '@/components/atoms/provider-chip';
 import { ProviderConnectionSheet } from '@/components/providers/provider-form-sheet';
-import { canImportSource, canSearchSource, isUserConnectable } from '@/components/sources/source-status';
+import { canImportResult, canImportSource, canSearchSource, isUserConnectable } from '@/components/sources/source-status';
 import { Button } from '@/components/ui/button';
 import { useMusicPlayer } from '@/contexts/music-player-context';
 import { cachedValue } from '@/hooks/timed-cache';
@@ -267,14 +267,25 @@ export function SearchExperience({ variant = 'page', initialQuery = '', onNaviga
     return () => cancelAnimationFrame(frame);
   }, [previewAnnouncement, announcedUrl]);
 
-  const items = useMemo<Array<{ key: string; run: () => void; keepOpen?: boolean }>>(
+  const externalItems = useMemo(
+    () =>
+      visibleExternal.map((result) => {
+        const canAdd = canImportResult(result, manifests);
+        const isAdding = addingUrls.has(result.origin);
+        const isAdded = addedUrls.has(result.origin) || result.libraryStatus?.isInLibrary;
+        const run = canAdd && !isAdding && !isAdded ? () => handleAdd(result) : undefined;
+        return { key: `external-${result.origin}`, result, canAdd, isAdding, isAdded, run, keepOpen: true };
+      }),
+    [visibleExternal, manifests, addingUrls, addedUrls, handleAdd],
+  );
+  const items = useMemo<Array<{ key: string; run?: () => void; keepOpen?: boolean }>>(
     () => [
       ...libraryResults.artists.map((artist) => ({ key: `artist-${artist.id}`, run: () => navigate({ to: '/artists/$artistId', params: { artistId: artist.id } }) })),
       ...libraryResults.albums.map((album) => ({ key: `album-${album.id}`, run: () => navigate({ to: '/albums/$albumId', params: { albumId: album.id } }) })),
       ...libraryResults.tracks.map((track) => ({ key: `track-${track.id}`, run: () => play(fromTrack(track, libraryResults.tracks)) })),
-      ...visibleExternal.map((result) => ({ key: `external-${result.origin}`, run: () => handleAdd(result), keepOpen: true })),
+      ...externalItems,
     ],
-    [libraryResults, visibleExternal, navigate, play, handleAdd],
+    [libraryResults, externalItems, navigate, play],
   );
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
@@ -283,7 +294,8 @@ export function SearchExperience({ variant = 'page', initialQuery = '', onNaviga
     0,
     items.findIndex((item) => item.key === selectedKey),
   );
-  const activeKey = items[cursor]?.key;
+  const activeItem = items[cursor];
+  const activeKey = activeItem?.key;
 
   useEffect(() => {
     if (selectedKey) {
@@ -316,10 +328,9 @@ export function SearchExperience({ variant = 'page', initialQuery = '', onNaviga
           return;
         }
 
-        const focusedTag = document.activeElement?.tagName;
-        if (e.key === 'Enter' && items[cursor] && focusedTag !== 'BUTTON' && focusedTag !== 'A') {
+        if (e.key === 'Enter' && e.target === inputRef.current && activeItem?.run) {
           e.preventDefault();
-          handleSelect(items[cursor].run, items[cursor].keepOpen);
+          handleSelect(activeItem.run, activeItem.keepOpen);
         }
       }}
     >
@@ -563,22 +574,16 @@ export function SearchExperience({ variant = 'page', initialQuery = '', onNaviga
 
           <div className="grid gap-1.5 [grid-template-columns:repeat(auto-fill,minmax(520px,1fr))]">
             {!isSearchingExternal &&
-              visibleExternal.map((result, index) => {
+              externalItems.map(({ key, result, canAdd, isAdding, isAdded, run }, index) => {
                 const title = isTrackResult(result) ? result.title : (result as { name: string }).name;
                 const subtitle = isTrackResult(result) ? [result.artist, result.album].filter(Boolean).join(' · ') : isAlbumResult(result) ? result.artist : isArtistResult(result) ? (result.genres?.join(', ') ?? '') : '';
                 const image = result.coverUrl;
-                const isAdding = addingUrls.has(result.origin);
-                const isAdded = addedUrls.has(result.origin) || result.libraryStatus?.isInLibrary;
                 const canPreview = isTrackResult(result) && supportsTrackPreview(result.provider);
                 const previewId = `${previewIdPrefix}-external-${index}`;
                 const isPreviewOpen = canPreview && openPreviews.has(result.origin);
 
                 return (
-                  <div
-                    key={result.origin}
-                    data-key={`external-${result.origin}`}
-                    className={cn('flex flex-wrap items-center gap-2.5 rounded-lg p-2 transition-colors hover:bg-muted/30', isPreviewOpen && 'col-span-full bg-muted/20', activeKey === `external-${result.origin}` && 'bg-muted/40 ring-1 ring-inset ring-primary/50')}
-                  >
+                  <div key={key} data-key={key} className={cn('flex flex-wrap items-center gap-2.5 rounded-lg p-2 transition-colors hover:bg-muted/30', isPreviewOpen && 'col-span-full bg-muted/20', activeKey === key && 'bg-muted/40 ring-1 ring-inset ring-primary/50')}>
                     <div className="w-11 h-11 rounded-md overflow-hidden bg-muted shrink-0 grid place-items-center" style={{ background: image ? undefined : `linear-gradient(135deg, ${getSourceColor(result.provider)}44, ${getSourceColor(result.provider)}18)` }}>
                       {image ? <img src={image} alt={title} className="w-full h-full object-cover" /> : <Music2 className="h-4 w-4 text-foreground/70" />}
                     </div>
@@ -602,18 +607,20 @@ export function SearchExperience({ variant = 'page', initialQuery = '', onNaviga
                     >
                       <ExternalLink className="h-3.5 w-3.5" />
                     </a>
-                    <Button size="sm" variant={isAdded ? 'ghost' : 'default'} className="h-8 w-[104px] shrink-0 px-2.5" disabled={isAdding || !!isAdded} onClick={() => handleAdd(result)}>
-                      {isAdding ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : isAdded ? (
-                        <span className="text-xs">{t('SearchPage.added')}</span>
-                      ) : (
-                        <>
-                          <Plus className="h-3.5 w-3.5 mr-1" />
-                          <span className="text-xs">{t('SearchPage.add')}</span>
-                        </>
-                      )}
-                    </Button>
+                    {canAdd && (
+                      <Button size="sm" variant={isAdded ? 'ghost' : 'default'} className="h-8 w-[104px] shrink-0 px-2.5" disabled={!run} onClick={run}>
+                        {isAdding ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : isAdded ? (
+                          <span className="text-xs">{t('SearchPage.added')}</span>
+                        ) : (
+                          <>
+                            <Plus className="h-3.5 w-3.5 mr-1" />
+                            <span className="text-xs">{t('SearchPage.add')}</span>
+                          </>
+                        )}
+                      </Button>
+                    )}
                     {isPreviewOpen && <TrackPreviewPanel id={previewId} label={t('SearchPage.previewRegion', { title })} state={cachedValue(previews, result.origin)} onRetry={() => retryPreview(result.origin)} className="w-full" />}
                   </div>
                 );
