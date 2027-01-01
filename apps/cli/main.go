@@ -194,7 +194,6 @@ type playerModel struct {
 	componentsReady          bool
 	animationRunning         bool
 	animationFrame           int
-	progressTarget           float64
 }
 
 func browse(ctx context.Context, c *client, input io.Reader, out io.Writer) error {
@@ -253,7 +252,6 @@ func (m *playerModel) ensureComponents() {
 		progress.WithFillCharacters('━', '─'),
 		progress.WithoutPercentage(),
 	)
-	m.progress.SetSpringOptions(12, 0.8)
 	m.componentsReady = true
 }
 
@@ -348,13 +346,6 @@ func (m *playerModel) syncSharedQueue() {
 	}
 }
 
-func (m *playerModel) syncProgressTarget() {
-	m.progressTarget = 0
-	if m.playingIndex >= 0 && m.playingIndex < len(m.queue) && m.queue[m.playingIndex].Duration > 0 {
-		m.progressTarget = min(max(m.position/m.queue[m.playingIndex].Duration, 0), 1)
-	}
-}
-
 func (m *playerModel) applySharedState(state sharedState) {
 	previousTrack := m.shared.Track
 	m.shared = state
@@ -382,7 +373,6 @@ func (m *playerModel) applySharedState(state sharedState) {
 	if m.deviceID != "" && m.cancelTrack != nil && !containsString(state.Devices, m.deviceID) {
 		m.stopLocal()
 	}
-	m.syncProgressTarget()
 }
 
 func (m *playerModel) sharedPosition() float64 {
@@ -411,7 +401,6 @@ func (m *playerModel) stopLocal() {
 	}
 	m.playing = false
 	m.ready, m.paused, m.position = false, false, 0
-	m.progressTarget = 0
 }
 
 func (m *playerModel) handleSharedEvent(event sharedEvent) tea.Cmd {
@@ -436,15 +425,14 @@ func (m *playerModel) handleSharedEvent(event sharedEvent) tea.Cmd {
 			m.needsReconcile = false
 			if m.cancelTrack != nil && containsString(m.shared.Devices, m.deviceID) {
 				if !m.shared.Playing {
-					return tea.Batch(m.scheduleControl(true, 0), m.progress.SetPercent(m.progressTarget))
+					return m.scheduleControl(true, 0)
 				}
 				if localTrack != m.shared.Track || (m.shared.Cycle() != m.currentCycle && math.Abs(localPosition-m.position) > 2) {
 					return m.startSharedTrack(m.shared.Track, m.position, 0, m.shared.Cycle(), false)
 				}
-				return tea.Batch(m.scheduleControl(false, 0), m.progress.SetPercent(m.progressTarget))
+				return m.scheduleControl(false, 0)
 			}
 		}
-		return m.progress.SetPercent(m.progressTarget)
 	case sharedPlayhead:
 		playhead := event.state
 		if playhead.Track == "" || playhead.Began.IsZero() || playhead.PositionAt.IsZero() ||
@@ -457,8 +445,6 @@ func (m *playerModel) handleSharedEvent(event sharedEvent) tea.Cmd {
 			return nil
 		}
 		m.position = max(m.sharedPosition(), 0)
-		m.syncProgressTarget()
-		return m.progress.SetPercent(m.progressTarget)
 	case sharedCommand:
 		if event.deviceID != m.deviceID {
 			return nil
@@ -500,7 +486,6 @@ func (m *playerModel) handleSharedEvent(event sharedEvent) tea.Cmd {
 			}
 		case "stop":
 			m.stopLocal()
-			return m.progress.SetPercent(0)
 		}
 	}
 	return nil
@@ -718,9 +703,8 @@ func (m *playerModel) startTrack(index int) tea.Cmd {
 	if index < 0 || index >= len(m.queue) {
 		m.playing = false
 		m.ready, m.paused, m.position = false, false, 0
-		m.progressTarget = 0
 		m.status = "Queue finished."
-		return m.progress.SetPercent(0)
+		return nil
 	}
 	m.playing, m.playingIndex = true, index
 	position, startPaused := m.startPosition, m.startPaused
@@ -744,7 +728,7 @@ func (m *playerModel) startTrack(index int) tea.Cmd {
 		defer m.workers.Done()
 		done <- playTrackControlled(ctx, m.client, id, position, startPaused, controls, events)
 	}()
-	return tea.Batch(m.waitPlayback(generation, events, done), m.progress.SetPercent(0), m.startAnimation())
+	return tea.Batch(m.waitPlayback(generation, events, done), m.startAnimation())
 }
 
 // Keep only the latest pending request if keys arrive faster than the player.
@@ -779,14 +763,12 @@ func (m *playerModel) seekBy(delta float64) tea.Cmd {
 		return nil
 	}
 	m.position, m.seekTarget = target, target
-	m.syncProgressTarget()
 	m.seekGeneration++
 	generation := m.seekGeneration
 	trackID := m.shared.Track
-	settled := tea.Tick(100*time.Millisecond, func(time.Time) tea.Msg {
+	return tea.Tick(100*time.Millisecond, func(time.Time) tea.Msg {
 		return seekSettled{generation: generation, track: trackID}
 	})
-	return tea.Batch(m.progress.SetPercent(m.progressTarget), settled)
 }
 
 func (m *playerModel) quit() tea.Cmd {
@@ -875,22 +857,13 @@ func (m *playerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !m.animationActive() {
 			return m, nil
 		}
-		var progressCmd tea.Cmd
 		if m.cancelTrack == nil && m.shared.Playing && !m.shared.Waiting && m.shared.Track != "" && !m.shared.PositionAt.IsZero() {
-			m.position = max(m.shared.Position+m.serverNow().Sub(m.shared.PositionAt.Time).Seconds(), 0)
-			m.syncProgressTarget()
-			progressCmd = m.progress.SetPercent(m.progressTarget)
+			m.position = max(m.sharedPosition(), 0)
 		}
 		var cmd tea.Cmd
 		m.spinner, cmd = m.spinner.Update(msg)
 		m.animationRunning = cmd != nil
-		return m, tea.Batch(cmd, progressCmd)
-	case progress.FrameMsg:
-		var cmd tea.Cmd
-		m.progress, cmd = m.progress.Update(msg)
 		return m, cmd
-	case tea.KeyboardEnhancementsMsg:
-		m.keyReleases = msg.SupportsEventTypes() && msg.SupportsAllKeysAsEscapeCodes()
 	case tea.BlurMsg, tea.FocusMsg:
 		m.pendingClick = trackClick{}
 		m.trackKey = trackKey{}
@@ -911,8 +884,7 @@ func (m *playerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.albumIndex = 1
 		}
 		m.syncSharedQueue()
-		m.syncProgressTarget()
-		return m, tea.Batch(m.progress.SetPercent(m.progressTarget), m.syncArtwork())
+		return m, m.syncArtwork()
 	case ratingsLoaded:
 		if msg.err != nil {
 			m.status = "Ratings unavailable: " + msg.err.Error()
@@ -945,8 +917,15 @@ func (m *playerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.trackKey.key == "" || msg.generation != m.trackGeneration {
 			return m, nil
 		}
-		m.scanTrack()
-		return m, m.trackTimer(scanStep)
+		timeout := repeatTimeout
+		if m.trackKey.doubleTap {
+			timeout = repeatGap
+		}
+		if !m.trackKey.scanning || time.Since(m.trackKey.lastRepeat) >= timeout {
+			m.keyReleases = false
+			return m, m.releaseTrackKey()
+		}
+		return m, m.scanTrack()
 	case seekSettled:
 		if msg.generation == m.seekGeneration && m.shared.Track == msg.track {
 			return m, m.order("seek", map[string]float64{"position": m.seekTarget})
@@ -965,8 +944,6 @@ func (m *playerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.event.Ready {
 			m.position = msg.event.Position
 		}
-		m.syncProgressTarget()
-		progressCmd := m.progress.SetPercent(m.progressTarget)
 		var report tea.Cmd
 		if m.ready && !m.paused && m.currentCycle != 0 && time.Since(m.lastPositionReport) >= 10*time.Second && m.playingIndex >= 0 && m.playingIndex < len(m.queue) {
 			m.lastPositionReport = time.Now()
@@ -981,7 +958,7 @@ func (m *playerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return nil
 			}
 		}
-		return m, tea.Batch(m.waitPlayback(m.generation, m.events, m.done), progressCmd, report, m.startAnimation())
+		return m, tea.Batch(m.waitPlayback(m.generation, m.events, m.done), report, m.startAnimation())
 	case trackFinished:
 		if !m.playing || msg.generation != m.generation {
 			return m, nil
@@ -1029,7 +1006,10 @@ func (m *playerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.scroll(msg.X, msg.Y, 1)
 		}
 	case tea.KeyReleaseMsg:
-		if m.trackKey.key != "" && msg.String() == m.trackKey.key {
+		if msg.Code == 'n' || msg.Code == 'p' {
+			m.keyReleases = true
+		}
+		if key := m.trackKey.key; key != "" && (msg.Code == rune(key[0]) || msg.Text == key) {
 			return m, m.releaseTrackKey()
 		}
 		return m, nil

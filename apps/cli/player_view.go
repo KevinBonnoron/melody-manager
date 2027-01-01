@@ -66,15 +66,14 @@ func (m *playerModel) playerView(width int, p uiPalette) string {
 		artist = cleanText(m.status)
 	}
 	position := m.position
-	if !m.ready && !m.sharedReady {
-		position = 0
-	}
 	if m.trackKey.scanning {
 		position = m.trackKey.target
 	}
 	duration := "--:--"
+	fraction := 0.0
 	if t.Duration > 0 && !math.IsInf(t.Duration, 0) {
 		duration = formatPlaybackTime(t.Duration)
+		fraction = position / t.Duration
 	}
 	time := formatPlaybackTime(position) + " / " + duration
 	progress := ""
@@ -84,11 +83,7 @@ func (m *playerModel) playerView(width int, p uiPalette) string {
 		if p.accent == nil {
 			m.progress.FullColor, m.progress.EmptyColor = lipgloss.NoColor{}, lipgloss.NoColor{}
 		}
-		if m.trackKey.scanning && t.Duration > 0 {
-			progress = m.progress.ViewAs(position / t.Duration)
-		} else {
-			progress = m.progress.View()
-		}
+		progress = m.progress.ViewAs(fraction)
 	} else {
 		progress, time = time, ""
 	}
