@@ -437,6 +437,15 @@ optional `apiKey`. Omit the key to keep it at the same endpoint, or send an
 empty string to clear it. A different endpoint never inherits a key.
 `enabled: false` deletes the configuration. Changes take effect immediately.
 
+### `POST /api/ask-melody/settings/openrouter`
+
+Administrators only. After checking the returned OAuth state, send the one-time
+`code`, the PKCE `codeVerifier` (S256) and the `revision` read from
+`GET /api/ask-melody` before sign-in. A changed revision returns `409`.
+The server exchanges the code with OpenRouter and activates `openrouter/auto`
+for this instance. Returns the same fields as `GET /api/ask-melody/settings`,
+never the key. An unsuccessful exchange leaves the previous settings in place.
+
 ### `POST /api/ask-melody/settings/models` · `POST /api/ask-melody/settings/test`
 
 Administrators only. Send `enabled: true`, `baseUrl` and an optional `apiKey`

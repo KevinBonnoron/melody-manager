@@ -25,6 +25,23 @@ type message struct {
 	Content string `json:"content"`
 }
 
+func ConnectOpenRouter(ctx context.Context, code, verifier string) (Config, error) {
+	cfg := Config{BaseURL: "https://openrouter.ai/api/v1", Model: "openrouter/auto"}
+	body, err := json.Marshal(map[string]string{"code": code, "code_verifier": verifier, "code_challenge_method": "S256"})
+	if err != nil {
+		return Config{}, err
+	}
+	var result struct{ Key string }
+	if err := cfg.request(ctx, http.MethodPost, "/auth/keys", bytes.NewReader(body), 16<<10, &result); err != nil {
+		return Config{}, err
+	}
+	cfg.APIKey = strings.TrimSpace(result.Key)
+	if cfg.APIKey == "" {
+		return Config{}, errors.New("missing OpenRouter key")
+	}
+	return cfg, nil
+}
+
 func (cfg Config) Models(ctx context.Context) ([]string, error) {
 	var result struct {
 		Data []struct {

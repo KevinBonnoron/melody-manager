@@ -63,9 +63,18 @@ environment do nothing.
 Ask Melody is optional. Until it is configured, only administrators see
 the sparkle icon next to the bell. Select it for initial setup, or go to
 **Admin → Settings → Ask Melody** to configure or change the connection.
-Enter the API base URL and, if required, an API key. Choose **Browse** to
-search the provider's model list, or type the model name if the provider
-does not support listing. A model name is required.
+
+**OpenRouter**: open Melody Manager in a browser using HTTPS or localhost.
+Choose **OpenRouter → Connect OpenRouter**, sign in and authorize the connection.
+The account pays for requests from **all listeners**. Set a spending limit
+when authorizing if needed. Returning to Melody Manager activates the connection
+and replaces the previous provider. [Auto Router](https://openrouter.ai/docs/guides/routing/routers/auto-router)
+chooses a model for each request. You can pick a specific model in settings later.
+There is no key to copy and signing in sends no test prompt.
+
+**Custom server**: enter the API base URL and, if required, an API key.
+Choose **Browse** to search the provider's model list, or type the model name
+if the provider does not support listing. A model name is required.
 
 **Test connection** sends a short test prompt with the current form values
 and checks that the model returns a compatible response. This may incur a
@@ -82,7 +91,9 @@ an installed model such as `qwen3:8b`. Use HTTPS for remote services.
 The server stores the key in its database and never returns it to the app.
 Leaving the field blank retains it for the same address only. To disconnect,
 turn off **Offer Ask Melody to listeners** and save. This deletes the settings
-and key. All signed-in users can make requests billed to the configured key.
+and key from Melody Manager. To revoke an OpenRouter key at the provider too,
+use [OpenRouter keys](https://openrouter.ai/keys). All signed-in users can
+make requests billed to the configured key.
 
 Use **Ctrl+I** (**⌘I** on Mac) to open or close Ask Melody.
 
