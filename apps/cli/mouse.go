@@ -52,6 +52,9 @@ func (m *playerModel) click(x, y int, now time.Time) tea.Cmd {
 		m.pendingClick = trackClick{id: id, at: now, pt: pt}
 		return false
 	}
+	if m.ask.open {
+		return m.askClick(pt)
+	}
 	if m.commands.open || m.helpOpen {
 		if m.pointAtCommand(x, y) {
 			return m.commandKey(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -154,6 +157,8 @@ func (m *playerModel) scroll(x, y, delta int) tea.Cmd {
 		*offset = scrollOffset(max(0, *offset+delta), *index, count, rows)
 	}
 	switch {
+	case m.ask.open:
+		m.ask.scroll(delta)
 	case m.commands.open:
 		step(&m.commands.selected, &m.commands.offset, len(m.filteredCommands()), commandPageSize(m.width, m.height))
 	case m.helpOpen:

@@ -217,6 +217,17 @@ exits with an error instead of prompting. `melody auth status` checks the sessio
 and shows the account and server. Use `melody auth logout` to revoke the session
 and remove the local copy, or `melody --help` for usage.
 
+If your administrator has configured [Ask Melody](apps/website/guide/configuration.md#ask-melody),
+press `a` in the player, or type `:ask Find a jazz album` and press Enter.
+You can also start the player with `melody ask "Find a jazz album"`.
+The terminal asks for consent before sending your first question. Library
+access is a separate choice: for this conversation, always on this device,
+or not at all. Esc returns to the player. Press `a` to resume the conversation
+and draft until you quit. Use Ctrl+N to start over, Ctrl+L to change library
+access and Ctrl+R to withdraw consent. Use Tab to select a reply action, then
+Enter to play, save a playlist or import a result. Saving and importing require
+confirmation.
+
 Wide terminals preview the selected album beside the library. Narrow terminals
 show one pane at a time. Press Tab to switch between albums and tracks.
 Press `:` or Ctrl+P to find a command by typing part of its name. Search for `theme` and

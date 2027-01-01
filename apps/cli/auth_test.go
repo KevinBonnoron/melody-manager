@@ -15,7 +15,7 @@ import (
 
 func TestUnauthenticatedCommandsNeverPromptOrStartPlayer(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	for _, args := range [][]string{nil, {"auth", "status"}} {
+	for _, args := range [][]string{nil, {"ask"}, {"ask", "Suggest an album"}, {"auth", "status"}} {
 		var out bytes.Buffer
 		in := strings.NewReader("unread")
 		err := run(t.Context(), args, in, &out)

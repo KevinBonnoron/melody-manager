@@ -15,9 +15,13 @@ func (m *playerModel) keyPress(msg tea.KeyPressMsg) tea.Cmd {
 	if m.playing {
 		m.status = ""
 	}
-	switch key {
-	case "ctrl+c":
+	if key == "ctrl+c" {
 		return m.quit()
+	}
+	if m.ask.open {
+		return m.askKey(msg)
+	}
+	switch key {
 	case "ctrl+k":
 		if m.searching {
 			m.restoreSearch()
@@ -156,6 +160,8 @@ func (m *playerModel) action(key string) tea.Cmd {
 		return nil
 	}
 	switch key {
+	case "a":
+		return m.openAsk("")
 	case ":":
 		m.openCommands()
 	case "q":

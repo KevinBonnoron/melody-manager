@@ -197,7 +197,7 @@ func (m *playerModel) View() tea.View {
 		footer[len(footer)-1] = m.hints(l.width, p)
 	}
 	pad := strings.Repeat(" ", l.margin)
-	overlay := m.commands.open || m.helpOpen
+	overlay := m.commands.open || m.helpOpen || m.ask.open
 	for i, line := range lines {
 		if overlay && !preview {
 			line = p.foreground(p.border).Faint(true).Render(ansi.Strip(line))
@@ -206,6 +206,8 @@ func (m *playerModel) View() tea.View {
 	}
 	var modal string
 	switch {
+	case m.ask.open:
+		modal = m.ask.modal(m.width, m.height, p)
 	case m.commands.open:
 		modal = m.commandModal(m.width, m.height, p, commands)
 	case m.helpOpen:

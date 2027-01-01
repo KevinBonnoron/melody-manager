@@ -42,6 +42,9 @@ func (m *playerModel) availableCommands() []paletteCommand {
 			commands = append(commands, paletteCommand{"Toggle like", "f", "f"}, paletteCommand{"Toggle dislike", "d", "d"})
 		}
 	}
+	if m.ask.configured {
+		commands = append(commands, paletteCommand{"Ask Melody", "a", "a"})
+	}
 	if m.shared.Track != "" {
 		label := "Resume playback"
 		if m.shared.Playing {
@@ -115,6 +118,9 @@ func fuzzyScore(text, query string) (int, bool) {
 }
 
 func (m *playerModel) filteredCommands() []paletteCommand {
+	if _, ok := askCommand(m.commands.query); ok {
+		return []paletteCommand{{"Ask Melody", "a", "enter"}}
+	}
 	commands := m.availableCommands()
 	if strings.TrimSpace(m.commands.query) == "" {
 		return commands
@@ -196,6 +202,9 @@ func (m *playerModel) commandKey(msg tea.KeyPressMsg) tea.Cmd {
 	case "enter":
 		if m.commands.selected >= 0 && m.commands.selected < count {
 			m.commands.open = false
+			if question, ok := askCommand(m.commands.query); ok {
+				return m.openAsk(question)
+			}
 			return m.action(commands[m.commands.selected].key)
 		}
 	case "backspace", "ctrl+h":
@@ -264,6 +273,7 @@ type shortcut struct{ key, description string }
 
 var shortcuts = []shortcut{
 	{": or Ctrl+P", "Command palette"},
+	{"a / :ask", "Ask Melody when configured"},
 	{"↑ ↓ / j k", "Move selection"},
 	{"Tab", "Switch album / track focus"},
 	{"Enter / →", "Open selection or play track"},
