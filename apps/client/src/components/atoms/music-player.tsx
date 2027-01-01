@@ -8,7 +8,6 @@ import { useMusicPlayer } from '@/contexts/music-player-context';
 import { useDocumentPip } from '@/hooks/use-document-pip';
 import { useAlbumsById } from '@/hooks/use-library-index';
 import { useNowPlaying } from '@/hooks/use-now-playing';
-import { useVolumeControl } from '@/hooks/use-volume-control';
 import { getAlbumCoverUrl } from '@/lib/cover-url';
 import { useTheme } from '@/providers/ThemeProvider';
 import { ControlDot } from './music-player/control-dot';
@@ -24,7 +23,7 @@ import './music-player/player.css';
 
 export function MusicPlayer({ onExpand }: { onExpand: () => void }) {
   const { t } = useTranslation();
-  const { seek, activeDevice, playhead, audioFormat, setAudioFormat, queue } = useMusicPlayer();
+  const { seek, activeDevice, playhead, audioFormat, setAudioFormat, queue, volumeControl } = useMusicPlayer();
   const { track, isRemote } = useNowPlaying();
   const { skin } = useTheme();
   const album = useAlbumsById().get(track?.album ?? '');
@@ -33,7 +32,7 @@ export function MusicPlayer({ onExpand }: { onExpand: () => void }) {
   const pip = useDocumentPip();
   const closePip = pip.close;
   const pipRoot = pip.pipWindow?.document.documentElement;
-  const { level, isMuted, apply: applyVolume, toggle: handleVolumeToggle } = useVolumeControl();
+  const { level, isMuted, apply: applyVolume, toggle: handleVolumeToggle } = volumeControl;
   const [queueOpen, setQueueOpen] = useState(false);
 
   const holder = isRemote ? activeDevice : null;

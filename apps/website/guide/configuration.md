@@ -131,6 +131,12 @@ library access. Nothing is imported unless you choose **Add to library**.
 For YouTube results, select **Preview the tracks** to see how a video
 will be split into tracks before you add it.
 
+Try “Like the current track”, “Pause playback” or “Repeat this song”.
+Check the proposed action and select it to apply it. Playback controls follow
+the current track, so you can reuse them when the song changes. Ratings stay
+with the song that was playing when you asked. The player does not send the
+current track or your rating to the AI.
+
 Ask “Change the theme” to see the choices in the chat, or try “Switch to
 Vinyl in light mode”. Select **Apply** to save a suggestion to your profile.
 You can also change the same settings under **Appearance** without using AI.

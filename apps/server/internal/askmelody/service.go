@@ -16,11 +16,23 @@ import (
 
 var ErrPrompt = errors.New("invalid Ask Melody request")
 
+type Client string
+
+func (c *Client) UnmarshalJSON(data []byte) error {
+	var name string
+	if err := json.Unmarshal(data, &name); err != nil || name == "" {
+		return ErrPrompt
+	}
+	*c = Client(name)
+	return nil
+}
+
 type Request struct {
 	Revision      string `json:"revision"`
 	Prompt        string `json:"prompt"`
 	Context       string `json:"context"`
 	LibraryAccess string `json:"libraryAccess"`
+	Client        Client `json:"client,omitempty"`
 }
 
 type Response struct {
@@ -40,12 +52,20 @@ func (cfg Config) Ask(ctx context.Context, app core.App, reg *providers.Registry
 	if prompt == "" || utf8.RuneCountInString(prompt) > 1000 {
 		return nil, ErrPrompt
 	}
+	controls := webControls
+	switch request.Client {
+	case "cli":
+		controls = cliControls
+	case "web", "":
+	default:
+		return nil, ErrPrompt
+	}
 	scope := []byte(userID + "\x00" + cfg.Revision)
 	h, err := resume(request.Context, scope)
 	if err != nil {
 		return nil, err
 	}
-	system := instructions + externalSources(app, userID)
+	system := controls.instructions + externalSources(app, userID)
 	mode := libraryPrivate
 	switch request.LibraryAccess {
 	case "allow":
@@ -89,7 +109,7 @@ func (cfg Config) Ask(ctx context.Context, app core.App, reg *providers.Registry
 			}
 			messages[len(messages)-1].Content = string(data)
 		}
-		response, err := cfg.complete(ctx, messages, mode)
+		response, err := cfg.complete(ctx, messages, mode, controls)
 		if err != nil {
 			return nil, err
 		}
@@ -109,6 +129,9 @@ func (cfg Config) Ask(ctx context.Context, app core.App, reg *providers.Registry
 		if len(searches) == 4 {
 			mode = libraryPrivate
 		}
+	}
+	if slices.ContainsFunc(result.Blocks, func(b Block) bool { return b.Type != "Text" && b.Type != "Theme" }) {
+		result.Blocks = slices.DeleteFunc(result.Blocks, func(b Block) bool { return b.Type == "Theme" })
 	}
 	slices.SortStableFunc(result.Blocks, func(a, b Block) int {
 		if (a.Type == "Text") == (b.Type == "Text") {

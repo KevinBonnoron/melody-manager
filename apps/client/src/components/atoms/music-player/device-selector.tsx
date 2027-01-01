@@ -116,7 +116,7 @@ function DeviceRow({ device, label, playing, alone, mine, onlyHere, alsoHere, no
   );
 }
 
-export function DeviceSelector() {
+export function DeviceSelector({ showLabel = false }: { showLabel?: boolean }) {
   const { t } = useTranslation();
   const dismiss = usePointerDismiss();
   const { devices: known, others, usableSpeakers: speakers } = useDevices();
@@ -139,21 +139,26 @@ export function DeviceSelector() {
   const alone = playingOn.length <= 1;
   const elsewhere = playingOn.find((device) => device.id !== myId) ?? null;
 
-  if (!elsewhere && others.length === 0 && speakers.length === 0) {
-    return null;
+  if (!elsewhere && others.length === 0 && speakers.length === 0 && (!showLabel || !here)) {
+    return showLabel ? <p className="text-sm text-muted-foreground">{t('AskMelody.noDevice')}</p> : null;
   }
 
   const row = (device: Device, label: string) => <DeviceRow key={device.id} device={device} label={label} playing={plays(device)} alone={alone} mine={device.id === myId} onlyHere={() => playOn([device])} alsoHere={() => joinDevice(device)} notHere={() => leaveDevice(device)} />;
 
   return (
-    <DropdownMenu>
+    <DropdownMenu modal={showLabel}>
       <DropdownMenuTrigger asChild {...dismiss.trigger}>
-        <Button variant="ghost" size="icon" className={`group relative h-9 w-9 shrink-0 rounded-full ${elsewhere ? 'bg-primary-soft text-primary hover:text-primary' : ''}`} title={elsewhere ? t('RemotePlayback.playingOn', { device: elsewhere.name }) : t('DeviceSelector.selectDevice')}>
+        <Button
+          variant={showLabel ? 'outline' : 'ghost'}
+          size={showLabel ? 'sm' : 'icon'}
+          className={showLabel ? undefined : `group relative h-9 w-9 shrink-0 rounded-full ${elsewhere ? 'bg-primary-soft text-primary hover:text-primary' : ''}`}
+          title={elsewhere ? t('RemotePlayback.playingOn', { device: elsewhere.name }) : t('DeviceSelector.selectDevice')}
+        >
           <DeviceIcon type={elsewhere?.type ?? 'browser'} />
-          <ControlDot />
+          {showLabel ? t('DeviceSelector.selectDevice') : <ControlDot />}
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="z-[200] w-72" {...dismiss.content}>
+      <DropdownMenuContent align={showLabel ? 'start' : 'end'} className="z-[200] w-72" {...dismiss.content}>
         <DropdownMenuLabel>{t('DeviceSelector.playbackDevices')}</DropdownMenuLabel>
         <DropdownMenuSeparator />
 

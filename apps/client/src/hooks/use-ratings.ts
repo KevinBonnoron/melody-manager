@@ -12,7 +12,7 @@ type Rating = { id: string; user: string; value: RatingValue } & Record<string, 
 
 function useRatings(collection: RatingCollection, field: string) {
   const user = useAuthUser();
-  const { data = [], isReady } = useLiveQuery({ query: (q) => q.from({ ratings: collection }).where(({ ratings }) => eq(ratings.user, user.id)) });
+  const { data = [], isReady, isError } = useLiveQuery({ query: (q) => q.from({ ratings: collection }).where(({ ratings }) => eq(ratings.user, user.id)) });
   const ratings = data as unknown as Rating[];
 
   const ratingOf = useCallback((id: string) => ratings.find((rating) => rating[field] === id), [ratings, field]);
@@ -20,30 +20,29 @@ function useRatings(collection: RatingCollection, field: string) {
   const isDisliked = useCallback((id: string) => ratingOf(id)?.value === 'dislike', [ratingOf]);
 
   const rate = useCallback(
-    (id: string, value: RatingValue) => {
+    (id: string, value: RatingValue | null, toggle = false) => {
       const current = ratingOf(id);
+      if (value === null || (toggle && current?.value === value)) {
+        return current && collection.delete(current.id);
+      }
       if (!current) {
-        collection.insert({ id: collection.utils.newId(), user: user.id, [field]: id, value } as never);
-        return;
+        return collection.insert({ id: collection.utils.newId(), user: user.id, [field]: id, value } as never);
       }
-      if (current.value === value) {
-        collection.delete(current.id);
-        return;
+      if (current.value !== value) {
+        return collection.update(current.id, (draft: { value: RatingValue }) => {
+          draft.value = value;
+        });
       }
-
-      collection.update(current.id, (draft: { value: RatingValue }) => {
-        draft.value = value;
-      });
     },
     [collection, field, ratingOf, user.id],
   );
 
-  const toggleLike = useCallback((id: string) => rate(id, 'like'), [rate]);
-  const toggleDislike = useCallback((id: string) => rate(id, 'dislike'), [rate]);
+  const toggleLike = useCallback((id: string) => rate(id, 'like', true), [rate]);
+  const toggleDislike = useCallback((id: string) => rate(id, 'dislike', true), [rate]);
 
   const likedIds = useMemo(() => ratings.filter((rating) => rating.value === 'like').map((rating) => rating[field] as string), [ratings, field]);
 
-  return { ratings, ratingOf, isLiked, isDisliked, rate, toggleLike, toggleDislike, likedIds, isReady };
+  return { ratings, ratingOf, isLiked, isDisliked, rate, toggleLike, toggleDislike, likedIds, isReady, isError };
 }
 
 export const useTrackRatings = () => useRatings(trackRatingCollection, 'track');

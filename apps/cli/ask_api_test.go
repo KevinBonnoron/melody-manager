@@ -32,7 +32,7 @@ func TestAskTurnAndLibraryPermission(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
-		want := map[string]string{"revision": "v1", "libraryAccess": "ask", "prompt": "private prompt"}
+		want := map[string]string{"client": "cli", "revision": "v1", "libraryAccess": "ask", "prompt": "private prompt"}
 		reply := `{"requestLibraryAccess":true}`
 		switch body["libraryAccess"] {
 		case "off", "allow":

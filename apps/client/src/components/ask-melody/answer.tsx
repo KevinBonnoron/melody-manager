@@ -13,8 +13,9 @@ import { usePreferences } from '@/providers/PreferencesProvider';
 import { ExternalSearch } from './external-search';
 import { ListeningSummary } from './listening-summary';
 import { MusicResults } from './music-results';
+import { PlayerAction } from './player-action';
 import { Playlist } from './playlist';
-import { type Answer, albumProps, artistProps, externalSearchProps, playlistProps, statsProps, textProps, themeProps, trackProps } from './response';
+import { type Answer, albumProps, artistProps, externalSearchProps, playerProps, playlistProps, statsProps, textProps, themeProps, trackProps } from './response';
 
 const catalog = defineCatalog(schema, {
   components: {
@@ -26,6 +27,7 @@ const catalog = defineCatalog(schema, {
     ExternalSearch: { props: externalSearchProps, description: 'Search connected music sources' },
     Stats: { props: statsProps, description: 'Local listening insights' },
     Theme: { props: themeProps, description: 'Choose or apply a theme' },
+    Player: { props: playerProps, description: 'Propose a player action' },
     Playlist: { props: playlistProps, description: 'A selection from the listener’s library' },
   },
   actions: {},
@@ -70,6 +72,7 @@ const { registry } = defineRegistry(catalog, {
     ExternalSearch: ({ props }) => <ExternalSearch {...props} />,
     Stats: ({ props }) => <ListeningSummary {...props} />,
     Theme: ({ props }) => <ThemeAction {...props} />,
+    Player: ({ props }) => <PlayerAction {...props} />,
     Playlist: ({ props }) => <Playlist {...props} />,
   },
 });

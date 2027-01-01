@@ -49,9 +49,9 @@ func (cfg Config) Models(ctx context.Context) ([]string, error) {
 
 func (cfg Config) Test(ctx context.Context) error {
 	_, err := cfg.complete(ctx, []message{
-		{Role: "system", Content: instructions},
+		{Role: "system", Content: webControls.instructions},
 		{Role: "user", Content: "Recommend two jazz artists for a quiet evening."},
-	}, libraryPrivate)
+	}, libraryPrivate, webControls)
 	return err
 }
 
@@ -125,7 +125,7 @@ func (cfg Config) request(ctx context.Context, method, path string, body io.Read
 	return nil
 }
 
-func (cfg Config) complete(ctx context.Context, messages []message, mode libraryMode) (*reply, error) {
+func (cfg Config) complete(ctx context.Context, messages []message, mode libraryMode, controls *playerControls) (*reply, error) {
 	var completion struct {
 		Choices []struct {
 			Message      message `json:"message"`
@@ -143,7 +143,7 @@ func (cfg Config) complete(ctx context.Context, messages []message, mode library
 		}
 		return cfg.request(ctx, http.MethodPost, "/chat/completions", bytes.NewReader(payload), 128<<10, &completion)
 	}
-	err := send(formats[mode])
+	err := send(controls.formats[mode])
 	if errors.Is(err, errSchemaUnsupported) {
 		err = send(json.RawMessage(`{"type":"json_object"}`))
 	}
@@ -173,7 +173,9 @@ func (cfg Config) complete(ctx context.Context, messages []message, mode library
 		SearchLibrary        libraryQuery `json:"searchLibrary"`
 		RequestLibraryAccess bool         `json:"requestLibraryAccess"`
 	}
-	if err := json.Unmarshal([]byte(content), &output); err != nil {
+	decoder := json.NewDecoder(strings.NewReader(content))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&output); err != nil || decoder.Decode(new(any)) != io.EOF {
 		return nil, errors.New("model output is not a JSON object")
 	}
 	if output.RequestLibraryAccess {
@@ -191,7 +193,7 @@ func (cfg Config) complete(ctx context.Context, messages []message, mode library
 	if output.Blocks == nil && output.Type != "" {
 		output.Blocks = []Block{output.Block}
 	}
-	if !output.valid() {
+	if !output.valid(controls) {
 		return nil, errors.New("model output violates the Ask Melody block schema")
 	}
 	return &reply{answer: &output.answer}, nil

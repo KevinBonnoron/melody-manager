@@ -13,6 +13,7 @@ import { artistNames } from '@/hooks/use-library-index';
 import { useLoudnessNormalization } from '@/hooks/use-loudness-normalization';
 import { usePlayerQueue, usePlayerRead, usePlayerState } from '@/hooks/use-player-state';
 import { usePlayheadTime } from '@/hooks/use-playhead';
+import { useVolumeControl, type VolumeControl } from '@/hooks/use-volume-control';
 import i18n from '@/i18n';
 import { reached, runOf } from '@/lib/clock';
 import { config } from '@/lib/config';
@@ -20,6 +21,7 @@ import { getAlbumCoverUrl } from '@/lib/cover-url';
 import { checkAlive, getDevices, getMyDeviceId, subscribeCommands, subscribeDevices, subscribeRegistration } from '@/lib/device-presence';
 import { correctionFor, hasPlayingSpeaker } from '@/lib/drift';
 import { anticipate, apply, give, refresh, snapshot } from '@/lib/player-state';
+import { playerTransport } from '@/lib/player-transport';
 import type { Playhead } from '@/lib/playhead';
 import { playheadOf } from '@/lib/playhead';
 import { moved, type QueuePlacement } from '@/lib/queue-order';
@@ -37,6 +39,7 @@ interface MusicPlayerContextValue {
   isPlaying: boolean;
   isLoading: boolean;
   volume: number;
+  volumeControl: VolumeControl;
   currentTime: number;
   queue: Track[];
   repeatMode: RepeatMode;
@@ -51,20 +54,23 @@ interface MusicPlayerContextValue {
 
   play: (tracks: Track[], options?: { shuffle?: boolean }) => void;
   togglePlayPause: () => void;
-  playNext: () => void;
-  playPrevious: () => void;
+  setPlaying: (playing: boolean) => Promise<boolean>;
+  playNext: () => Promise<boolean>;
+  playPrevious: () => Promise<boolean>;
   skipTo: (track: Track) => void;
 
-  seek: (time: number) => void;
+  seek: (time: number) => Promise<boolean>;
   setVolume: (volume: number) => void;
 
   toggleRepeat: () => void;
   toggleShuffle: () => void;
+  setRepeat: (mode: RepeatMode) => Promise<boolean>;
+  setShuffle: (shuffle: boolean) => Promise<boolean>;
 
   addToQueue: (tracks: Track[], at?: QueuePlacement) => Promise<boolean>;
   moveInQueue: (trackId: string, before: string | null) => void;
   removeFromQueue: (trackId: string) => void;
-  clearQueue: () => void;
+  clearQueue: () => Promise<boolean>;
 
   playOn: (devices: Device[]) => void;
   joinDevice: (device: Device) => void;
@@ -234,17 +240,6 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     stateRef.current = state;
   }, [state]);
-
-  const send = useCallback(async (order: () => Promise<PlayerState>, whenLost: string): Promise<boolean> => {
-    try {
-      await give(order);
-      return true;
-    } catch (error) {
-      console.error('the player refused an order', error);
-      toast.error(i18n.t(whenLost));
-      return false;
-    }
-  }, []);
 
   // A stream coming up is a device arriving or a device coming back, and the
   // second has everything that happened while it was away to catch up on.
@@ -439,6 +434,20 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
     keptOutRef.current = false;
     await playerClient.devices([mine]);
   }, []);
+
+  const send = useMemo(
+    () =>
+      playerTransport({
+        give,
+        snapshot,
+        ensurePlayingHere,
+        refused(error, whenLost) {
+          console.error('the player refused an order', error);
+          toast.error(i18n.t(whenLost));
+        },
+      }),
+    [ensurePlayingHere],
+  );
 
   useEffect(() => {
     if (audioRef.current) {
@@ -1023,31 +1032,17 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
     [send, ensurePlayingHere],
   );
 
-  const togglePlayPause = useCallback(() => {
-    keptOutRef.current = false;
-    void send(async () => {
-      if (!stateRef.current.playing) {
-        await ensurePlayingHere();
-      }
-      return stateRef.current.playing ? playerClient.pause() : playerClient.resume();
-    }, 'MusicPlayer.deviceError');
-  }, [send, ensurePlayingHere]);
-
-  const playNext = useCallback(() => {
-    keptOutRef.current = false;
-    void send(async () => {
-      await ensurePlayingHere();
-      return playerClient.next();
-    }, 'MusicPlayer.deviceError');
-  }, [send, ensurePlayingHere]);
-
-  const playPrevious = useCallback(() => {
-    keptOutRef.current = false;
-    void send(async () => {
-      await ensurePlayingHere();
-      return playerClient.previous();
-    }, 'MusicPlayer.deviceError');
-  }, [send, ensurePlayingHere]);
+  const transport = useCallback(
+    (order: () => Promise<PlayerState>, needsDevice = true) => {
+      keptOutRef.current = false;
+      return send(order, 'MusicPlayer.deviceError', needsDevice);
+    },
+    [send],
+  );
+  const setPlaying = useCallback((playing: boolean) => transport(playing ? playerClient.resume : playerClient.pause, playing), [transport]);
+  const togglePlayPause = useCallback(() => void setPlaying(!snapshot().playing), [setPlaying]);
+  const playNext = useCallback(() => transport(playerClient.next), [transport]);
+  const playPrevious = useCallback(() => transport(playerClient.previous), [transport]);
 
   const skipTo = useCallback(
     (track: Track) => {
@@ -1059,12 +1054,14 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
     },
     [send, ensurePlayingHere],
   );
-  const seek = useCallback((time: number) => void send(() => playerClient.seek(Math.max(0, time)), 'MusicPlayer.deviceError'), [send]);
+  const seek = useCallback((time: number) => send(() => playerClient.seek(Math.max(0, time)), 'MusicPlayer.deviceError'), [send]);
+  const setRepeat = useCallback((mode: RepeatMode) => send(() => playerClient.repeat(mode), 'MusicPlayer.deviceError'), [send]);
+  const setShuffle = useCallback((shuffle: boolean) => send(() => playerClient.shuffle(shuffle), 'MusicPlayer.deviceError'), [send]);
   const toggleRepeat = useCallback(() => {
-    const next: RepeatMode = stateRef.current.repeat === 'none' ? 'one' : stateRef.current.repeat === 'one' ? 'all' : 'none';
-    void send(() => playerClient.repeat(next), 'MusicPlayer.deviceError');
-  }, [send]);
-  const toggleShuffle = useCallback(() => void send(() => playerClient.shuffle(!stateRef.current.shuffle), 'MusicPlayer.deviceError'), [send]);
+    const { repeat } = snapshot();
+    void setRepeat(repeat === 'none' ? 'one' : repeat === 'one' ? 'all' : 'none');
+  }, [setRepeat]);
+  const toggleShuffle = useCallback(() => void setShuffle(!snapshot().shuffle), [setShuffle]);
   const addToQueue = useCallback(
     async (tracks: Track[], at: QueuePlacement = 'end') => {
       if (tracks.length === 0) {
@@ -1087,7 +1084,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
     [send],
   );
   const removeFromQueue = useCallback((trackId: string) => void send(() => playerClient.remove(trackId), 'MusicPlayer.deviceError'), [send]);
-  const clearQueue = useCallback(() => void send(() => playerClient.clear(), 'MusicPlayer.deviceError'), [send]);
+  const clearQueue = useCallback(() => send(() => playerClient.clear(), 'MusicPlayer.deviceError'), [send]);
   // Taking this device out on purpose says it no longer belongs, or putting
   // itself back would undo the order as soon as it was given.
   const playOn = useCallback(
@@ -1136,7 +1133,10 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
         clearTimeout(tellingRef.current);
       }
       tellingRef.current = setTimeout(() => {
-        deviceClient.setVolume(target, Math.round(level * 100)).catch((error) => console.error('Setting the device volume failed:', error));
+        deviceClient.setVolume(target, Math.round(level * 100)).catch((error) => {
+          console.error('Setting the device volume failed:', error);
+          toast.error(i18n.t('MusicPlayer.deviceError'));
+        });
       }, VOLUME_SETTLE_MS);
     },
     [deviceId, playsHere, louder],
@@ -1152,6 +1152,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
   );
 
   const volume = playsHere ? localVolume : (louder?.volume ?? 100) / 100;
+  const volumeControl = useVolumeControl(volume, setVolume, playsHere);
 
   useEffect(
     () => () => {
@@ -1235,6 +1236,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
     isPlaying: state.playing,
     isLoading: loading,
     volume,
+    volumeControl,
     currentTime,
     queue,
     repeatMode: state.repeat,
@@ -1249,6 +1251,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 
     play,
     togglePlayPause,
+    setPlaying,
     playNext,
     playPrevious,
     skipTo,
@@ -1256,6 +1259,8 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
     setVolume,
     toggleRepeat,
     toggleShuffle,
+    setRepeat,
+    setShuffle,
     addToQueue,
     moveInQueue,
     removeFromQueue,

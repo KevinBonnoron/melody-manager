@@ -133,15 +133,6 @@ func (m *playerModel) hints(width int, p uiPalette) string {
 		b.WriteString(p.mutedText(" " + label))
 		used = start + length
 	}
-	if m.ask.open {
-		add("esc", "close")
-		if m.ask.mode == askCompose {
-			add("ctrl+n", "new")
-			add("ctrl+l", "library")
-			add("ctrl+r", "withdraw consent")
-		}
-		return b.String()
-	}
 	if m.searching {
 		add("esc", "close")
 		if len(m.filtered) == 0 {

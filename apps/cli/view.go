@@ -193,7 +193,7 @@ func (m *playerModel) View() tea.View {
 			footer[0], footer[1] = player[0], player[2]
 		}
 	}
-	if len(footer) > 0 {
+	if len(footer) > 0 && !m.ask.open {
 		footer[len(footer)-1] = m.hints(l.width, p)
 	}
 	pad := strings.Repeat(" ", l.margin)
