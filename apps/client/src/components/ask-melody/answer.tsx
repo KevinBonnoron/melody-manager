@@ -1,0 +1,47 @@
+import { defineCatalog } from '@json-render/core';
+import { defineRegistry, JSONUIProvider, Renderer } from '@json-render/react';
+import { schema } from '@json-render/react/schema';
+import { z } from 'zod';
+import { cn } from '@/lib/utils';
+import { MusicResults } from './music-results';
+import { type Answer, albumProps, artistProps, textProps, trackProps } from './response';
+
+const catalog = defineCatalog(schema, {
+  components: {
+    Reply: { props: z.object({}), slots: ['default'], description: 'Ordered reply' },
+    Text: { props: textProps, description: 'Plain text' },
+    Artists: { props: artistProps, description: 'Discover or find artists' },
+    Albums: { props: albumProps, description: 'Discover or find albums' },
+    Tracks: { props: trackProps, description: 'Find tracks in the library' },
+  },
+  actions: {},
+});
+
+export function MessageBubble({ user = false, children }: { user?: boolean; children: string }) {
+  return <p className={cn('w-fit max-w-[90%] rounded-2xl px-4 py-2 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere', user ? 'ml-auto rounded-br-sm bg-primary/10' : 'mr-auto rounded-bl-sm bg-muted')}>{children}</p>;
+}
+
+const { registry } = defineRegistry(catalog, {
+  components: {
+    Reply: ({ children }) => <div className="space-y-3">{children}</div>,
+    Text: ({ props }) => <MessageBubble>{props.text}</MessageBubble>,
+    Artists: ({ props }) => <MusicResults kind="artist" {...props} />,
+    Albums: ({ props }) => <MusicResults kind="album" {...props} />,
+    Tracks: ({ props }) => <MusicResults kind="track" {...props} />,
+  },
+});
+
+export function MelodyAnswer({ blocks }: Answer) {
+  const spec = {
+    root: 'reply',
+    elements: {
+      reply: { type: 'Reply', props: {}, children: blocks.map((_, index) => String(index)) },
+      ...Object.fromEntries(blocks.entries()),
+    },
+  };
+  return (
+    <JSONUIProvider registry={registry}>
+      <Renderer spec={spec} registry={registry} />
+    </JSONUIProvider>
+  );
+}

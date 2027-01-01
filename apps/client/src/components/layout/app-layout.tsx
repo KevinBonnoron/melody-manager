@@ -1,6 +1,7 @@
 import { Link, useLocation } from '@tanstack/react-router';
 import { type ReactNode, Suspense, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { AskMelodyButton } from '@/components/ask-melody/ask-melody-button';
 import { GlobalSearchButton } from '@/components/atoms/global-search-button';
 import { MusicPlayer } from '@/components/atoms/music-player';
 import { NowPlaying } from '@/components/atoms/music-player/now-playing';
@@ -85,6 +86,7 @@ function AppHeader() {
         )}
       </div>
       <div className="flex items-center gap-2 shrink-0">
+        <AskMelodyButton />
         <TaskNotifications />
         <ThemeToggle />
         <ProfileAvatarLink />

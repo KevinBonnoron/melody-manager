@@ -10,6 +10,7 @@ import { artistsClient } from '@/clients/artists.client';
 import { playlistsClient } from '@/clients/playlists.client';
 import { tracksClient } from '@/clients/tracks.client';
 import { FilterChip, SourceFilterChip } from '@/components/atoms/filter-chip';
+import { PromptField } from '@/components/atoms/prompt-field';
 import { ProviderChip } from '@/components/atoms/provider-chip';
 import { ProviderConnectionSheet } from '@/components/providers/provider-form-sheet';
 import { canImportSource, canSearchSource, isUserConnectable } from '@/components/sources/source-status';
@@ -322,23 +323,21 @@ export function SearchExperience({ variant = 'page', initialQuery = '', onNaviga
         }
       }}
     >
-      <div className="flex items-center gap-3 px-4 py-3 rounded-xl border border-primary-border bg-card">
-        <Search className="h-[18px] w-[18px] text-muted-foreground shrink-0" />
-        <input
-          ref={inputRef}
-          className="flex-1 bg-transparent outline-none text-base sm:text-[15px] min-w-0 placeholder:text-muted-foreground"
-          placeholder={t('SearchPage.placeholder')}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          // biome-ignore lint/a11y/noAutofocus: a search surface exists to be typed into
-          autoFocus
-        />
-        {query && (
-          <button type="button" className="w-7 h-7 grid place-items-center rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/50" onClick={() => setQuery('')} aria-label={t('SearchPage.clear')}>
-            <X className="h-3.5 w-3.5" />
-          </button>
-        )}
-      </div>
+      <PromptField
+        ref={inputRef}
+        icon={<Search className="size-[18px] shrink-0 text-muted-foreground" />}
+        placeholder={t('SearchPage.placeholder')}
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        autoFocus
+        action={
+          query && (
+            <Button type="button" size="icon-sm" variant="ghost" onClick={() => setQuery('')} aria-label={t('SearchPage.clear')}>
+              <X className="size-3.5" />
+            </Button>
+          )
+        }
+      />
 
       {!urlMatch && (
         <div className="flex items-center gap-2">
