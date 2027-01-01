@@ -10,6 +10,7 @@ import { config } from '@/lib/config';
 import { readPreference, writePreference } from '@/lib/preference-cache';
 import { getModifierKey } from '@/lib/utils';
 import { AskSettingsButton } from './ask-settings-button';
+import type { LibraryAccess } from './library-access';
 
 const Conversation = lazy(() => import('./conversation'));
 
@@ -37,17 +38,20 @@ function Assistant({ preference, admin }: { preference: string; admin: boolean }
   const [refreshFailed, setRefreshFailed] = useState(false);
   const request = useRef<AbortController | null>(null);
   const { open, hasOpened, setOpen, handleOpenChange } = useCommandDialog(status?.configured ? 'i' : undefined);
+  const accessKey = `${preference}:library-search`;
+  const [access, setAccess] = useState<{ revision: string | null; mode: LibraryAccess }>(() => ({ revision: readPreference(accessKey), mode: 'always' }));
 
   useEffect(() => {
     function sync(event: StorageEvent) {
-      if (event.key === preference || event.key === null) {
+      if (event.key === preference || event.key === accessKey || event.key === null) {
         setConsent(readPreference(preference));
+        setAccess({ revision: readPreference(accessKey), mode: 'always' });
         setOpen(undefined);
       }
     }
     window.addEventListener('storage', sync);
     return () => window.removeEventListener('storage', sync);
-  }, [preference, setOpen]);
+  }, [preference, accessKey, setOpen]);
 
   const refresh = useCallback(() => {
     request.current?.abort();
@@ -138,10 +142,18 @@ function Assistant({ preference, admin }: { preference: string; admin: boolean }
               }
             >
               <Conversation
+                open={open}
                 retryStatus={refreshFailed ? refresh : undefined}
                 revision={status.revision}
+                access={access.revision === status.revision ? access.mode : 'off'}
+                onAccessChange={(mode) => {
+                  writePreference(accessKey, mode === 'always' ? status.revision : null);
+                  setAccess({ revision: status.revision, mode });
+                }}
                 onRevoke={() => {
                   remember(null);
+                  writePreference(accessKey, null);
+                  setAccess({ revision: null, mode: 'off' });
                   setOpen(undefined);
                 }}
               />

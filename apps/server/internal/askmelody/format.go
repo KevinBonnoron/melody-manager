@@ -6,9 +6,21 @@ import (
 	"unicode/utf8"
 )
 
-var format = buildFormat()
+type libraryMode int
 
-func buildFormat() json.RawMessage {
+const (
+	libraryPrivate libraryMode = iota
+	libraryAsk
+	librarySearch
+)
+
+var formats = [...]json.RawMessage{
+	libraryPrivate: buildFormat(libraryPrivate),
+	libraryAsk:     buildFormat(libraryAsk),
+	librarySearch:  buildFormat(librarySearch),
+}
+
+func buildFormat(mode libraryMode) json.RawMessage {
 	type schema = map[string]any
 	object := func(properties schema, required ...string) schema {
 		result := schema{"type": "object", "properties": properties, "additionalProperties": false}
@@ -20,19 +32,42 @@ func buildFormat() json.RawMessage {
 	block := func(kind string, props schema) schema {
 		return object(schema{"type": schema{"const": kind}, "props": props}, "type", "props")
 	}
+	integer := func(min, max int) schema {
+		return schema{"type": "integer", "minimum": min, "maximum": max}
+	}
 	name := schema{"type": "string", "minLength": 1, "maxLength": 200}
+	names := schema{"type": "array", "items": name, "minItems": 1, "maxItems": 12}
 	suggestions := object(schema{"names": schema{"type": "array", "items": name, "minItems": 1, "maxItems": 6}}, "names")
 	lookup := schema{"anyOf": []schema{
 		object(schema{"query": name, "artist": name}, "query"),
 		object(schema{"artist": name}, "artist"),
 	}}
+	playlist := object(schema{
+		"title": name, "artists": names, "genres": names, "album": name, "track": name,
+		"fromYear": integer(1000, 2999), "toYear": integer(1000, 2999), "liked": schema{"type": "boolean"},
+		"limit": integer(1, 100), "minutes": integer(1, 480),
+		"order": schema{"enum": []string{"shuffle", "recent", "popular", "forgotten"}},
+	}, "title")
 	item := schema{"anyOf": []schema{
 		block("Text", object(schema{"text": schema{"type": "string", "minLength": 1, "maxLength": 2000}}, "text")),
 		block("Artists", schema{"anyOf": []schema{suggestions, object(schema{"query": name}, "query")}}),
 		block("Albums", schema{"anyOf": []schema{suggestions, lookup}}),
 		block("Tracks", lookup),
+		block("Stats", object(schema{"focus": schema{"enum": []string{"overview", "artists", "genres", "albums", "tracks"}}}, "focus")),
+		block("Playlist", playlist),
 	}}
 	reply := object(schema{"blocks": schema{"type": "array", "minItems": 1, "maxItems": 4, "items": item}}, "blocks")
+	switch mode {
+	case libraryAsk:
+		request := object(schema{"requestLibraryAccess": schema{"const": true}}, "requestLibraryAccess")
+		reply = schema{"anyOf": []schema{reply, request}}
+	case librarySearch:
+		search := object(schema{
+			"query": name, "artist": name, "album": name, "genre": name,
+			"fromYear": integer(1000, 2999), "toYear": integer(1000, 2999), "offset": integer(0, 2147483647),
+		})
+		reply = schema{"anyOf": []schema{reply, object(schema{"searchLibrary": search}, "searchLibrary")}}
+	}
 	format, err := json.Marshal(schema{"type": "json_schema", "json_schema": schema{"name": "ask_melody", "schema": reply}})
 	if err != nil {
 		panic(err)
@@ -53,6 +88,26 @@ func (a *answer) valid() bool {
 		case "Artists", "Albums", "Tracks":
 			if !validMusicLookup(block.Type, block.Props) {
 				return false
+			}
+		case "Stats":
+			if block.Props == nil || len(block.Props) > 1 {
+				return false
+			}
+			if len(block.Props) != 0 {
+				switch block.Props["focus"] {
+				case "overview", "artists", "genres", "albums", "tracks":
+				default:
+					return false
+				}
+			}
+		case "Playlist":
+			if !nonempty(block.Props["title"]) {
+				return false
+			}
+			for key, value := range block.Props {
+				if !validPlaylistProp(key, value) {
+					return false
+				}
 			}
 		default:
 			return false
@@ -88,4 +143,61 @@ func validMusicLookup(kind string, props map[string]any) bool {
 		}
 	}
 	return len(props) > 0
+}
+
+func validPlaylistProp(key string, value any) bool {
+	switch key {
+	case "title", "album", "track":
+		return nonempty(value) && utf8.RuneCountInString(value.(string)) <= 200
+	case "artists", "genres":
+		names, ok := value.([]any)
+		return ok && validNames(names, 12)
+	case "liked":
+		_, ok := value.(bool)
+		return ok
+	case "order":
+		return value == "shuffle" || value == "recent" || value == "popular" || value == "forgotten"
+	case "limit", "minutes", "fromYear", "toYear":
+		n, ok := value.(float64)
+		if !ok || n != float64(int(n)) {
+			return false
+		}
+		switch key {
+		case "limit":
+			return n >= 1 && n <= 100
+		case "minutes":
+			return n >= 1 && n <= 480
+		default:
+			return n >= 1000 && n <= 2999
+		}
+	}
+	return false
+}
+
+type libraryQuery map[string]any
+
+func (search libraryQuery) valid() bool {
+	if search == nil {
+		return false
+	}
+	for key, value := range search {
+		switch key {
+		case "query", "artist", "album", "genre":
+			if !nonempty(value) || utf8.RuneCountInString(value.(string)) > 200 {
+				return false
+			}
+		case "fromYear", "toYear":
+			if !validPlaylistProp(key, value) {
+				return false
+			}
+		case "offset":
+			n, ok := value.(float64)
+			if !ok || n < 0 || n > 2147483647 || n != float64(int(n)) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }

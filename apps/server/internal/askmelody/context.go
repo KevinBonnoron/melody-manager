@@ -26,6 +26,7 @@ var conversationKey = sync.OnceValues(func() (cipher.AEAD, error) {
 type history struct {
 	Prompts  []string
 	Previous string
+	Shared   bool
 }
 
 func resume(token string, scope []byte) (history, error) {

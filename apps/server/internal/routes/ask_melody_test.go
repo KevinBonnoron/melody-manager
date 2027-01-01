@@ -334,6 +334,150 @@ func TestAskMelodyConversationScopeAndHistory(t *testing.T) {
 	askMelodyRequest(t, handler, token, body("different model"), http.StatusGone)
 }
 
+func TestAskMelodySearchPermissionAndLimits(t *testing.T) {
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct{ Messages []askMelodyMessage }
+		if json.NewDecoder(r.Body).Decode(&request) != nil || len(request.Messages) != 2 {
+			t.Error("invalid chat request")
+			return
+		}
+		content := request.Messages[1].Content
+		reply := `{"searchLibrary":{"genre":"jazz"}}`
+		switch content {
+		case "bad":
+			reply = `{"searchLibrary":{"offset":-1}}`
+		case "permission":
+			reply = `{"requestLibraryAccess":true}`
+		case "playlist":
+			reply = `{"blocks":[{"type":"Playlist","props":{"title":"Jazz"}}]}`
+		case "jazz", "loop":
+		default:
+			var turn struct {
+				Question string
+				Searches []struct {
+					Total  int
+					Tracks []map[string]any
+				}
+			}
+			if json.Unmarshal([]byte(content), &turn) != nil || len(turn.Searches) < 1 || len(turn.Searches) > 4 || turn.Searches[0].Total != 1 || !reflect.DeepEqual(turn.Searches[0].Tracks, []map[string]any{{"title": "Blue", "genres": "Jazz"}}) {
+				t.Errorf("unexpected catalog data: %s", content)
+				return
+			}
+			if turn.Question == "jazz" {
+				reply = `{"blocks":[{"type":"Text","props":{"text":"Try Blue."}}]}`
+			}
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, reply)
+	}))
+	defer provider.Close()
+	app, handler := usersTestHandler(t)
+	for _, query := range []string{
+		`CREATE TABLE tracks(id,title,artists,album,genres,duration,created,metadata,availability)`,
+		`CREATE TABLE albums(id,name,artists,year)`, `CREATE TABLE artists(id,name)`, `CREATE TABLE genres(id,name)`,
+		`INSERT INTO genres VALUES('g','Jazz')`,
+		`INSERT INTO tracks VALUES('private-id','Blue','[]','','["g"]',120,'','{}','local')`,
+	} {
+		if _, err := app.DB().NewQuery(query).Execute(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	token := sessionLogin(t, handler, "test@example.com", "1234567890", "Firefox/1.0")
+	askSettingsRequest(t, handler, token, fmt.Sprintf(`{"enabled":true,"baseUrl":%q,"model":"melody"}`, provider.URL), http.StatusOK)
+	revision := askRevision(t, handler, token)
+	ask := func(prompt, access, context string, status int) string {
+		body := fmt.Sprintf(`{"revision":%q,"prompt":%q,"context":%q,"libraryAccess":%q}`, revision, prompt, context, access)
+		return askMelodyRequest(t, handler, token, body, status)
+	}
+	for _, access := range []string{"", "off", "ask"} {
+		ask("jazz", access, "", http.StatusBadGateway)
+	}
+	for _, access := range []string{"off", "allow"} {
+		ask("permission", access, "", http.StatusBadGateway)
+	}
+	for _, prompt := range []string{"permission", "playlist"} {
+		if got := ask(prompt, "ask", "", http.StatusOK); strings.TrimSpace(got) != `{"requestLibraryAccess":true}` {
+			t.Fatalf("unexpected access request: %s", got)
+		}
+	}
+	got := ask("jazz", "allow", "", http.StatusOK)
+	var result askmelody.Response
+	want := []askmelody.Lookup{{Search: map[string]any{"genre": "jazz"}, Total: 1}}
+	if json.Unmarshal([]byte(got), &result) != nil || !reflect.DeepEqual(result.Activity, want) || len(result.Blocks) != 1 || result.Blocks[0].Props["text"] != "Try Blue." || strings.Contains(got, `"tracks"`) {
+		t.Fatalf("unexpected result: %s", got)
+	}
+	ask("jazz", "off", result.Context, http.StatusGone)
+	ask("bad", "allow", "", http.StatusBadGateway)
+	ask("loop", "allow", "", http.StatusBadGateway)
+}
+
+func TestAskMelodyRankingFollowups(t *testing.T) {
+	const overview = `{"blocks":[{"type":"Stats","props":{"focus":"overview"}}]}`
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Messages []askMelodyMessage
+			Format   json.RawMessage `json:"response_format"`
+		}
+		if json.NewDecoder(r.Body).Decode(&request) != nil || !strings.Contains(string(request.Format), `"Stats"`) {
+			t.Error("no ranking support")
+			return
+		}
+		reply := overview
+		if len(request.Messages) != 2 {
+			if len(request.Messages) != 4 || request.Messages[2] != (askMelodyMessage{"assistant", overview}) || request.Messages[3].Content != "By genre?" {
+				t.Errorf("private summary in follow-up: %v", request.Messages)
+				return
+			}
+			reply = `{"blocks":[{"type":"Stats","props":{"focus":"genres"}},{"type":"Text","props":{"text":"Here are your genres."}}]}`
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, reply)
+	}))
+	defer provider.Close()
+	handler, token := askMelodyHandler(t, provider.URL, "melody", "")
+	revision := askRevision(t, handler, token)
+	var result askmelody.Response
+	for _, prompt := range []string{"My stats", "By genre?"} {
+		got := askMelodyRequest(t, handler, token, fmt.Sprintf(`{"revision":%q,"prompt":%q,"context":%q}`, revision, prompt, result.Context), http.StatusOK)
+		if json.Unmarshal([]byte(got), &result) != nil || len(result.Blocks) == 0 || result.Blocks[len(result.Blocks)-1].Props["summary"] == nil {
+			t.Fatalf("missing summary: %s", got)
+		}
+	}
+	if len(result.Blocks) != 2 || result.Blocks[0].Type != "Text" || result.Blocks[1].Props["focus"] != "genres" {
+		t.Fatalf("unexpected follow-up: %+v", result.Blocks)
+	}
+}
+
+func TestAskMelodyJSONModeProvider(t *testing.T) {
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Format struct {
+				Type string `json:"type"`
+			} `json:"response_format"`
+			Messages []askMelodyMessage `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || len(request.Messages) != 2 {
+			t.Error("invalid chat request")
+			return
+		}
+		if request.Format.Type == "json_schema" {
+			http.Error(w, "unsupported response_format: json_schema", http.StatusBadRequest)
+			return
+		}
+		if request.Format.Type != "json_object" || request.Messages[1].Content != "My top tracks?" {
+			t.Error("wrong JSON mode or prompt")
+		}
+		content := "```json\n" + `{"type":"Stats","props":{"focus":"tracks"}}` + "\n```"
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, content)
+	}))
+	defer provider.Close()
+	handler, token := askMelodyHandler(t, provider.URL, "melody", "")
+	body := `{"revision":"` + askRevision(t, handler, token) + `","prompt":"My top tracks?"}`
+	got := askMelodyRequest(t, handler, token, body, http.StatusOK)
+	var result askmelody.Response
+	if json.Unmarshal([]byte(got), &result) != nil || len(result.Blocks) != 1 || result.Blocks[0].Type != "Stats" || result.Blocks[0].Props["focus"] != "tracks" {
+		t.Fatalf("unexpected normalized response: %s", got)
+	}
+}
+
 func TestAskMelodyRejectsProviderErrorsAndMalformedAnswers(t *testing.T) {
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "" {
@@ -379,6 +523,9 @@ func TestAskMelodyRejectsProviderErrorsAndMalformedAnswers(t *testing.T) {
 		`{"blocks":[{"type":"Tracks","props":{}}]}`,
 		`{"blocks":[{"type":"Artists","props":{"names":["1","2","3","4","5","6","7"]}}]}`,
 		`{"blocks":[{"type":"Albums","props":{"names":["a"],"url":"https://example.org"}}]}`,
+		`{"blocks":[{"type":"Stats","props":{"focus":"users"}}]}`,
+		`{"blocks":[{"type":"Playlist","props":{"title":"Hi","limit":101}}]}`,
+		`{"blocks":[{"type":"Playlist","props":{"title":"Hi","liked":null}}]}`,
 	} {
 		body := fmt.Sprintf(`{"revision":%q,"prompt":%q}`, revision, prompt)
 		got := askMelodyRequest(t, handler, token, body, http.StatusBadGateway)

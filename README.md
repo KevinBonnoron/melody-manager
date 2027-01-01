@@ -23,6 +23,11 @@ leaves it.
   statistics, with covers resolved at import.
 - **Several people, one server.** Each account has its own library, its own
   playlists and its own connections to the sources it uses.
+- **Optional Ask Melody.** Describe a playlist, refine it and choose whether
+  to play or save it. You decide whether to share messages with the
+  [configured model](apps/website/guide/configuration.md#ask-melody).
+  Sharing catalog search results requires separate permission.
+  No other feature requires AI.
 - **English and French**, light and dark, and a progressive web app a phone can
   install from the browser. An Android build is attached to each release.
 

@@ -1,6 +1,29 @@
 import { z } from 'zod';
 
 const name = z.string().trim().min(1).max(200);
+const names = z.array(name).max(12).optional();
+const year = z.int().min(1000).max(2999).optional();
+const trackIds = z.array(z.string().min(1)).max(100);
+
+export const playlistProps = z
+  .strictObject({
+    title: name,
+    artists: names,
+    genres: names,
+    album: name.optional(),
+    track: name.optional(),
+    fromYear: year,
+    toYear: year,
+    liked: z.boolean().optional(),
+    limit: z.int().min(1).max(100).optional(),
+    minutes: z.int().min(1).max(480).optional(),
+    order: z.enum(['shuffle', 'recent', 'popular', 'forgotten']).optional(),
+    trackIds,
+    fallbackTrackIds: trackIds.optional(),
+  })
+  .refine(({ trackIds, fallbackTrackIds }) => !trackIds.length || !fallbackTrackIds);
+export type PlaylistProps = z.infer<typeof playlistProps>;
+
 export const textProps = z.strictObject({ text: z.string().trim().min(1).max(2000) });
 const results = z.array(z.strictObject({ id: z.string().min(1).optional(), name: z.string() })).max(6);
 const suggestions = z.strictObject({ names: z.array(name).min(1).max(6), results });
@@ -9,6 +32,31 @@ export const trackProps = z.strictObject({ query: name.optional(), artist: name.
 export const albumProps = z.union([suggestions, trackProps]);
 export type MusicResult = z.infer<typeof results>[number];
 
-const block = z.discriminatedUnion('type', [z.strictObject({ type: z.literal('Text'), props: textProps }), z.strictObject({ type: z.literal('Artists'), props: artistProps }), z.strictObject({ type: z.literal('Albums'), props: albumProps }), z.strictObject({ type: z.literal('Tracks'), props: trackProps })]);
+const categories = ['artists', 'genres', 'albums', 'tracks'] as const;
+const ranking = z.strictObject({
+  category: z.enum(categories),
+  entries: z.array(z.strictObject({ id: z.string(), name: z.string(), detail: z.string().optional(), count: z.int().positive() })).max(5),
+});
+export const statsProps = z.strictObject({
+  focus: z.enum(['overview', ...categories]).optional(),
+  summary: z.strictObject({
+    totalPlays: z.int().nonnegative(),
+    totalSeconds: z.int().nonnegative(),
+    uniqueTracks: z.int().nonnegative(),
+    uniqueArtists: z.int().nonnegative(),
+    playsPerTrack: z.number().nonnegative(),
+    rankings: z.array(ranking).max(2),
+  }),
+});
+export type StatsProps = z.infer<typeof statsProps>;
+
+const block = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('Text'), props: textProps }),
+  z.strictObject({ type: z.literal('Artists'), props: artistProps }),
+  z.strictObject({ type: z.literal('Albums'), props: albumProps }),
+  z.strictObject({ type: z.literal('Tracks'), props: trackProps }),
+  z.strictObject({ type: z.literal('Stats'), props: statsProps }),
+  z.strictObject({ type: z.literal('Playlist'), props: playlistProps }),
+]);
 export const answer = z.strictObject({ blocks: z.array(block).min(1).max(4) });
 export type Answer = z.infer<typeof answer>;
