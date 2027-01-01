@@ -1,10 +1,13 @@
 import type { LucideIcon } from 'lucide-react';
 import { Check, Disc, ExternalLink, Library, Loader2, Music, Plus, User } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { type ReactNode, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ProviderChip } from '@/components/atoms/provider-chip';
+import { supportsTrackPreview } from '@/components/search/track-preview';
+import { TrackPreviewButton, TrackPreviewPanel } from '@/components/search/track-preview-panel';
 import { Button } from '@/components/ui/button';
 import { CommandItem } from '@/components/ui/command';
+import { useTrackPreview } from '@/hooks/use-track-previews';
 import { formatDuration } from '@/lib/utils';
 import type { AlbumSearchResult, ArtistSearchResult, PlaylistSearchResult, TrackSearchResult } from '@/shared';
 
@@ -21,18 +24,19 @@ interface SearchResultItemProps {
   Icon: LucideIcon;
   title: string;
   subtitle: ReactNode;
+  preview?: ReactNode;
   status: LibraryStatus;
   showProvider: boolean;
   isAdding: boolean;
-  onAdd: () => void;
+  onAdd?: () => void;
 }
 
-function SearchResultItem({ origin, provider, image, Icon, title, subtitle, status, showProvider, isAdding, onAdd }: SearchResultItemProps) {
+function SearchResultItem({ origin, provider, image, Icon, title, subtitle, preview, status, showProvider, isAdding, onAdd }: SearchResultItemProps) {
   const { t } = useTranslation();
   const isComplete = status.isInLibrary && !status.tracksInLibrary;
   const isPartial = status.tracksInLibrary && status.totalTracks && status.tracksInLibrary < status.totalTracks;
   return (
-    <CommandItem value={title} className="flex items-center gap-3 p-3 transition-colors hover:bg-secondary/60 focus-visible:ring-2 focus-visible:ring-primary/50 data-[selected=true]:bg-secondary/60">
+    <CommandItem value={origin} keywords={[title]} className="flex items-center gap-2 p-2 sm:gap-3 sm:p-3 transition-colors hover:bg-secondary/60 focus-visible:ring-2 focus-visible:ring-primary/50 data-[selected=true]:bg-secondary/60">
       <div className="flex-shrink-0">
         {image ? (
           <img src={image} alt={title} className="h-12 w-12 rounded object-cover" />
@@ -44,14 +48,13 @@ function SearchResultItem({ origin, provider, image, Icon, title, subtitle, stat
       </div>
 
       <div className="flex-1 min-w-0">
-        <div className="flex items-center justify-between gap-2">
-          <p className="font-semibold text-card-foreground truncate flex-1">{title}</p>
-          {showProvider && <ProviderChip provider={provider} iconOnly />}
-        </div>
+        <p className="font-semibold text-card-foreground truncate">{title}</p>
         {subtitle}
       </div>
 
-      <div className="flex items-center gap-2 flex-shrink-0">
+      <div className="flex shrink-0 items-center gap-1">
+        {showProvider && <ProviderChip provider={provider} iconOnly className="mr-1 size-5 rounded-md [&>svg]:size-3! [&>svg]:text-white!" />}
+        {preview}
         <Button
           size="sm"
           variant="ghost"
@@ -61,34 +64,36 @@ function SearchResultItem({ origin, provider, image, Icon, title, subtitle, stat
             e.stopPropagation();
             window.open(origin, '_blank', 'noopener,noreferrer');
           }}
-          className="transition-colors w-9 h-9 p-0 cursor-pointer"
+          className="transition-colors size-8 p-0 cursor-pointer"
         >
           <ExternalLink className="h-4 w-4" />
         </Button>
-        <Button
-          size="sm"
-          aria-label={t('GlobalSearch.addToLibrary')}
-          title={t('GlobalSearch.addToLibrary')}
-          onClick={(e) => {
-            e.stopPropagation();
-            onAdd();
-          }}
-          disabled={isAdding || !!isComplete}
-          variant="default"
-          className="transition-all w-9 h-9 p-0 cursor-pointer"
-        >
-          {isAdding ? (
-            <Loader2 className="h-4 w-4 animate-spin" />
-          ) : isComplete ? (
-            <Check className="h-4 w-4" />
-          ) : isPartial ? (
-            <span className="text-xs font-medium">
-              {status.tracksInLibrary}/{status.totalTracks}
-            </span>
-          ) : (
-            <Plus className="h-4 w-4 text-primary-foreground" />
-          )}
-        </Button>
+        {onAdd && (
+          <Button
+            size="sm"
+            aria-label={t('GlobalSearch.addToLibrary')}
+            title={t('GlobalSearch.addToLibrary')}
+            onClick={(e) => {
+              e.stopPropagation();
+              onAdd();
+            }}
+            disabled={isAdding || !!isComplete}
+            variant="default"
+            className="transition-all size-8 p-0 cursor-pointer"
+          >
+            {isAdding ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : isComplete ? (
+              <Check className="h-4 w-4" />
+            ) : isPartial ? (
+              <span className="text-xs font-medium">
+                {status.tracksInLibrary}/{status.totalTracks}
+              </span>
+            ) : (
+              <Plus className="h-4 w-4 text-primary-foreground" />
+            )}
+          </Button>
+        )}
       </div>
     </CommandItem>
   );
@@ -108,23 +113,46 @@ interface ResultItemProps<T> {
   status: LibraryStatus;
   showProvider: boolean;
   isAdding: boolean;
-  onAdd: () => void;
+  onAdd?: () => void;
+}
+
+function InlineTrackPreview({ id, result }: { id: string; result: TrackSearchResult }) {
+  const { t } = useTranslation();
+  const { state, retry } = useTrackPreview(result.origin);
+  const panel = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (state && state.status !== 'loading') {
+      panel.current?.scrollIntoView({ block: 'start' });
+    }
+  }, [state]);
+  return (
+    <div ref={panel} aria-live="polite" className="scroll-mt-20">
+      <TrackPreviewPanel id={id} label={t('SearchPage.previewRegion', { title: result.title })} state={state} onRetry={retry} className="mx-2 mb-2" />
+    </div>
+  );
 }
 
 export function TrackResultItem({ result, status, showProvider, isAdding, onAdd }: ResultItemProps<TrackSearchResult>) {
+  const id = useId();
+  const [expanded, setExpanded] = useState(false);
+  const canPreview = supportsTrackPreview(result.provider);
   return (
-    <SearchResultItem
-      origin={result.origin}
-      provider={result.provider}
-      image={result.coverUrl ?? ''}
-      Icon={Music}
-      title={result.title}
-      subtitle={<Subtitle left={[result.artist, result.album].filter(Boolean).join(' • ')} right={result.duration ? formatDuration(result.duration) : undefined} />}
-      status={status}
-      showProvider={showProvider}
-      isAdding={isAdding}
-      onAdd={onAdd}
-    />
+    <>
+      <SearchResultItem
+        preview={canPreview && <TrackPreviewButton title={result.title} expanded={expanded} controls={id} onToggle={() => setExpanded(!expanded)} />}
+        origin={result.origin}
+        provider={result.provider}
+        image={result.coverUrl ?? ''}
+        Icon={Music}
+        title={result.title}
+        subtitle={<Subtitle left={[result.artist, result.album].filter(Boolean).join(' • ')} right={result.duration ? formatDuration(result.duration) : undefined} />}
+        status={status}
+        showProvider={showProvider}
+        isAdding={isAdding}
+        onAdd={onAdd}
+      />
+      {canPreview && expanded && <InlineTrackPreview id={id} result={result} />}
+    </>
   );
 }
 

@@ -9,6 +9,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/pocketbase/pocketbase/core"
+
+	"github.com/KevinBonnoron/melody-manager/api/internal/providers"
+	"github.com/KevinBonnoron/melody-manager/api/internal/services"
 )
 
 var ErrPrompt = errors.New("invalid Ask Melody request")
@@ -32,7 +35,7 @@ type Lookup struct {
 	Total  int            `json:"total"`
 }
 
-func (cfg Config) Ask(ctx context.Context, app core.App, userID string, request Request) (*Response, error) {
+func (cfg Config) Ask(ctx context.Context, app core.App, reg *providers.Registry, userID string, request Request) (*Response, error) {
 	prompt := strings.TrimSpace(request.Prompt)
 	if prompt == "" || utf8.RuneCountInString(prompt) > 1000 {
 		return nil, ErrPrompt
@@ -42,7 +45,7 @@ func (cfg Config) Ask(ctx context.Context, app core.App, userID string, request 
 	if err != nil {
 		return nil, err
 	}
-	system := instructions
+	system := instructions + externalSources(app, userID)
 	mode := libraryPrivate
 	switch request.LibraryAccess {
 	case "allow":
@@ -129,10 +132,26 @@ func (cfg Config) Ask(ctx context.Context, app core.App, userID string, request 
 			result.Blocks[i].Props, err = catalog.Playlist(block)
 		case "Stats":
 			result.Blocks[i].Props, err = Stats(app, userID, block)
+		case "ExternalSearch":
+			result.Blocks[i].Props = External(ctx, app, reg, userID, block)
 		}
 		if err != nil {
 			return nil, err
 		}
 	}
 	return &result, nil
+}
+
+func externalSources(app core.App, userID string) string {
+	var sources strings.Builder
+	for _, mf := range providers.Manifests() {
+		if !services.CanSearch(app, userID, mf) {
+			continue
+		}
+		sources.WriteString("\n- " + mf.Name + " (id: " + mf.ID + "): " + strings.Join(mf.SearchTypes, ", "))
+	}
+	if sources.Len() == 0 {
+		return "\nNo external music sources are connected."
+	}
+	return "\nConnected external music sources and searchable kinds:" + sources.String()
 }

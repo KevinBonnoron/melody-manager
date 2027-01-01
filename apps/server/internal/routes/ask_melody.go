@@ -14,6 +14,7 @@ import (
 	"github.com/pocketbase/pocketbase/tools/router"
 
 	"github.com/KevinBonnoron/melody-manager/api/internal/askmelody"
+	"github.com/KevinBonnoron/melody-manager/api/internal/providers"
 )
 
 func loadAskMelodyConfig(app core.App) (askmelody.Config, *core.Param, error) {
@@ -153,7 +154,7 @@ func saveAskMelodyConfig(e *core.RequestEvent) error {
 	return e.JSON(http.StatusOK, askSettings(cfg))
 }
 
-func registerAskMelody(g *router.RouterGroup[*core.RequestEvent]) {
+func registerAskMelody(g *router.RouterGroup[*core.RequestEvent], reg *providers.Registry) {
 	g.GET("/ask-melody/settings", func(e *core.RequestEvent) error {
 		if !isAdmin(e) {
 			return e.ForbiddenError("admin only", nil)
@@ -191,7 +192,7 @@ func registerAskMelody(g *router.RouterGroup[*core.RequestEvent]) {
 		if body.Revision == "" || body.Revision != cfg.Revision {
 			return e.Error(http.StatusConflict, "The Ask Melody provider or model has changed.", nil)
 		}
-		result, err := cfg.Ask(e.Request.Context(), e.App, userID(e), body)
+		result, err := cfg.Ask(e.Request.Context(), e.App, reg, userID(e), body)
 		switch {
 		case errors.Is(err, askmelody.ErrPrompt):
 			return e.BadRequestError("Invalid Ask Melody request.", nil)

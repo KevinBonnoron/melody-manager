@@ -92,7 +92,8 @@ Choose **Not now** to close the dialog or **I agree** to start a conversation
 on this device. Select a suggestion to send it immediately, or type your own
 question and press **Send**. Only sending a message contacts the provider.
 It receives up to five recent prompts, the previous model reply and the
-assistant instructions. Closing the dialog or following a link in an answer
+assistant instructions, including which music sources you can search and
+what each supports. Closing the dialog or following a link in an answer
 keeps your conversation and draft in memory in this tab. Reopen Ask Melody
 to continue. **New conversation**, reloading the tab or signing out clears
 the thread. If the server restarts, start a new conversation to continue.
@@ -120,6 +121,15 @@ your listening habits. Melody Manager looks up your music and statistics on your
 Suggestions outside your library open a search when selected. For a playlist,
 try “Make me a 30-minute mix of my recent additions”, then “Only my favorites”.
 Nothing plays or gets saved until you choose an action.
+
+Try “Find me some jazz” to search for tracks across your connected sources.
+Name a source to search only there, as in “Find jazz on SoundCloud” or
+“Find a jazz album on Bandcamp”. Ask Melody sends the keywords to the
+matching services right away. You see the sources and results in the chat;
+the AI service does not receive those results. You don't need to grant
+library access. Nothing is imported unless you choose **Add to library**.
+For YouTube results, select **Preview the tracks** to see how a video
+will be split into tracks before you add it.
 
 ## Sign-in with OIDC
 

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { SearchResult } from '@/shared';
 
 const name = z.string().trim().min(1).max(200);
 const names = z.array(name).max(12).optional();
@@ -32,6 +33,15 @@ export const trackProps = z.strictObject({ query: name.optional(), artist: name.
 export const albumProps = z.union([suggestions, trackProps]);
 export type MusicResult = z.infer<typeof results>[number];
 
+export const externalSearchProps = z.strictObject({
+  query: name,
+  kind: z.enum(['track', 'album', 'artist', 'playlist']).optional(),
+  source: name.optional(),
+  results: z.array(z.custom<SearchResult>()).optional(),
+  error: z.enum(['unavailable', 'error']).optional(),
+});
+export type ExternalSearchProps = z.infer<typeof externalSearchProps>;
+
 const categories = ['artists', 'genres', 'albums', 'tracks'] as const;
 const ranking = z.strictObject({
   category: z.enum(categories),
@@ -55,6 +65,7 @@ const block = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('Artists'), props: artistProps }),
   z.strictObject({ type: z.literal('Albums'), props: albumProps }),
   z.strictObject({ type: z.literal('Tracks'), props: trackProps }),
+  z.strictObject({ type: z.literal('ExternalSearch'), props: externalSearchProps }),
   z.strictObject({ type: z.literal('Stats'), props: statsProps }),
   z.strictObject({ type: z.literal('Playlist'), props: playlistProps }),
 ]);

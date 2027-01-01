@@ -200,8 +200,10 @@ Add or remove one device without naming the others. `{"deviceId": "..."}`.
 
 ### `POST /api/search`
 
-Search across the sources that are enabled and connected for the caller. The
-query, the kinds wanted and the sources to ask go in the body.
+Send `query` and `type` (default `track`). Omit `source` to search all
+enabled sources connected for the caller. Set `source` to `library` for
+a local search or to a provider ID such as `youtube` to search only that
+source. An unavailable or unconnected provider returns `403`.
 
 ### `POST /api/tracks/add` · `albums` · `artists` · `playlists`
 
@@ -461,12 +463,16 @@ entries per search. The optional `activity` array contains `{search, total}`
 for each lookup. Discard the context when revoking access.
 
 The final response has one to four `blocks` of type `Text`, `Artists`,
-`Albums`, `Tracks`, `Stats` or `Playlist` with their `props`.
+`Albums`, `Tracks`, `ExternalSearch`, `Stats` or `Playlist` with their `props`.
 The server returns text first. Music cards include `results` with a `name`
 and an `id` for matches in the library. Playlist cards include `trackIds` and
 may offer `fallbackTrackIds` if the filters match nothing. Never start playback
 or save a playlist without an explicit user action. A `Stats` card contains a
 `summary` with totals and named rankings for the signed-in listener.
+An `ExternalSearch` includes `results` from compatible connected sources or
+an `error` (`unavailable` or `error`). A targeted search never falls back to
+other sources. Do not repeat searches when displaying history or import
+results without the listener's approval.
 
 `410` means the context is no longer valid. Start a new conversation.
 `409` means the provider or model changed: ask again before sending anything.

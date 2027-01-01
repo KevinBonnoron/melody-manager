@@ -1,4 +1,5 @@
-import { CircleAlert, Loader2 } from 'lucide-react';
+import { CircleAlert, ListMusic, Loader2 } from 'lucide-react';
+import type { KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import type { TrackPreviewState } from '@/hooks/use-track-previews';
@@ -31,6 +32,40 @@ function spokenTiming(segment: PreviewSegment, t: Translate) {
   return t('SearchPage.previewSegmentRange', { start: formatDuration(segment.start, 'long'), end: formatDuration(segment.end, 'long') });
 }
 
+function stopPreviewEnter(event: KeyboardEvent<HTMLButtonElement>) {
+  if (event.key === 'Enter') {
+    event.stopPropagation();
+  }
+}
+
+interface ToggleProps {
+  title: string;
+  expanded: boolean;
+  controls: string;
+  onToggle: () => void;
+}
+
+export function TrackPreviewButton({ title, expanded, controls, onToggle }: ToggleProps) {
+  const { t } = useTranslation();
+  return (
+    <button
+      type="button"
+      aria-expanded={expanded}
+      aria-controls={expanded ? controls : undefined}
+      onKeyDown={stopPreviewEnter}
+      onClick={(event) => {
+        event.stopPropagation();
+        onToggle();
+      }}
+      className={cn('grid size-8 shrink-0 place-items-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-muted/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50', expanded && 'bg-muted/60 text-foreground')}
+      title={t('SearchPage.previewTracks')}
+      aria-label={t('SearchPage.previewTracksFor', { title })}
+    >
+      <ListMusic className="size-4 text-current" aria-hidden="true" />
+    </button>
+  );
+}
+
 export function TrackPreviewPanel({ id, label, state, className, onRetry }: Props) {
   const { t } = useTranslation();
   const causeKey = state?.status === 'error' ? previewCauseKey(state.cause) : undefined;
@@ -54,7 +89,7 @@ export function TrackPreviewPanel({ id, label, state, className, onRetry }: Prop
             <p className="text-destructive">{t('SearchPage.previewFailed')}</p>
             {causeKey !== undefined && <p className="mt-0.5 text-[11px] text-muted-foreground">{t(causeKey)}</p>}
           </div>
-          <Button size="xs" variant="ghost" className="shrink-0" onClick={onRetry}>
+          <Button type="button" size="xs" variant="ghost" className="shrink-0" onKeyDown={stopPreviewEnter} onClick={onRetry}>
             {t('SearchPage.previewRetry')}
           </Button>
         </div>

@@ -22,7 +22,10 @@ details, which may expose internal infrastructure. Changing the provider or mode
 requires fresh consent. Opening the assistant, consenting and using the rest of the
 app make no request to a model.
 
-With consent, Ask Melody sends recent prompts, the previous model reply and instructions.
+With consent, Ask Melody sends recent prompts, the previous model reply and instructions
+including available music sources and their search capabilities, never credentials.
+External searches send keywords to the requested source or all compatible connected
+sources. Results stay in the app and imports require an explicit choice.
 Audio, listening history and ratings stay local. Read-only catalog search requires a
 separate, revocable choice for the current conversation or this account and device. The
 permission is scoped to the configured connection. Only bounded search results are

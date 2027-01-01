@@ -1,7 +1,7 @@
-import { useSyncExternalStore } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 import { tracksClient } from '@/clients/tracks.client';
 import type { ResolvedTrack } from '@/shared';
-import { readCache, type TimedCache, type TimedCacheLimits, writeCache } from './timed-cache';
+import { cachedValue, readCache, type TimedCache, type TimedCacheLimits, writeCache } from './timed-cache';
 
 export type TrackPreviewState = { status: 'loading' } | { status: 'ready'; tracks: ResolvedTrack[] } | { status: 'error'; cause: string };
 
@@ -77,13 +77,25 @@ function toggle(url: string) {
   }
 
   publish({ ...store, expanded, lastChanged: collapsing ? store.lastChanged : url });
-  if (!collapsing && readCache(store.previews, url, Date.now(), LIMITS)?.status !== 'ready') {
+  if (!collapsing) {
+    ensurePreview(url);
+  }
+}
+
+function ensurePreview(url: string) {
+  if (readCache(store.previews, url, Date.now(), LIMITS)?.status !== 'ready') {
     void load(url);
   }
 }
 
 function retry(url: string) {
   void load(url);
+}
+
+export function useTrackPreview(url: string) {
+  const state = useSyncExternalStore(subscribe, () => cachedValue(store.previews, url));
+  useEffect(() => ensurePreview(url), [url]);
+  return { state, retry: () => retry(url) };
 }
 
 export function useTrackPreviews() {
