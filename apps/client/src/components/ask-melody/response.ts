@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { accents, modes, skins } from '@/lib/preferences';
 import type { SearchResult } from '@/shared';
 
 const name = z.string().trim().min(1).max(200);
@@ -59,6 +60,7 @@ export const statsProps = z.strictObject({
   }),
 });
 export type StatsProps = z.infer<typeof statsProps>;
+export const themeProps = z.strictObject({ theme: z.enum(skins).optional(), mode: z.enum(modes).optional(), accent: z.enum(accents).optional() });
 
 const block = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('Text'), props: textProps }),
@@ -67,6 +69,7 @@ const block = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('Tracks'), props: trackProps }),
   z.strictObject({ type: z.literal('ExternalSearch'), props: externalSearchProps }),
   z.strictObject({ type: z.literal('Stats'), props: statsProps }),
+  z.strictObject({ type: z.literal('Theme'), props: themeProps }),
   z.strictObject({ type: z.literal('Playlist'), props: playlistProps }),
 ]);
 export const answer = z.strictObject({ blocks: z.array(block).min(1).max(4) });

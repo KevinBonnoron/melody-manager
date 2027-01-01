@@ -18,10 +18,12 @@ import { SignOutDropdownMenuItem } from './sign-out-dropdown-menu-item';
 
 export function AppSidebar() {
   const { t } = useTranslation();
-  const { toggleSidebar, setOpenMobile } = useSidebar();
+  const { toggleSidebar, setOpenMobile, state, isMobile } = useSidebar();
+  const compact = state === 'collapsed' && !isMobile;
   const isActive = useActiveNavItem();
   const user = useAuthUser();
   const { isNew } = useNewFeature('profileThemes');
+  const askMelodySettings = useNewFeature('askMelodySettings');
   const [confirmLocalServerSwitch, setConfirmLocalServerSwitch] = useState(false);
   const navItems = [
     { title: t('AppSidebar.home'), href: '/', icon: Home },
@@ -31,7 +33,7 @@ export function AppSidebar() {
   ] as const;
   const adminNavItems = [
     { title: t('Admin.usersTitle'), href: '/admin/users', icon: Users },
-    { title: t('AdminSettings.title'), href: '/admin/settings', icon: SlidersHorizontal },
+    { title: t('AdminSettings.title'), href: '/admin/settings', icon: SlidersHorizontal, isNew: askMelodySettings.isNew },
   ];
 
   const { skin } = useTheme();
@@ -84,9 +86,13 @@ export function AppSidebar() {
                 return (
                   <SidebarMenuItem key={item.href}>
                     <SidebarMenuButton asChild isActive={active} tooltip={item.title}>
-                      <Link to={item.href}>
-                        <Icon className={cn(active && 'text-primary')} />
-                        <span className={cn(active && 'text-primary')}>{item.title}</span>
+                      <Link to={item.href} onClick={() => setOpenMobile(false)} aria-label={item.title} aria-description={item.isNew ? t('common.new') : undefined}>
+                        <span className="relative shrink-0">
+                          <Icon className={cn('size-4', active && 'text-primary')} />
+                          {item.isNew && compact && <NewBadge dot />}
+                        </span>
+                        <span className={cn('truncate', active && 'text-primary')}>{item.title}</span>
+                        {item.isNew && !compact && <NewBadge />}
                       </Link>
                     </SidebarMenuButton>
                   </SidebarMenuItem>

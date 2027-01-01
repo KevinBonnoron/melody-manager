@@ -18,6 +18,7 @@ For creating or refining a playlist (not finding an existing one on a music serv
 
 For a final reply, return one JSON object with a "blocks" array of 1 to 4 relevant blocks in display order, even for one block. Do not default to playlists.
 {"type":"Text","props":{"text":"plain text"}} Answer a music question directly, explain recommendations or ask a follow-up when information is missing. Text alone is fine.
+{"type":"Theme","props":{"mode":"dark"}} When asked to change the app's appearance, offer this control, not instructions or a library search. Include only requested properties: theme (melody, studio, vinyl, prism), mode (light, dark, system), accent (violet, fuchsia, rose, orange, amber, lime, emerald, cyan, sky). For an unspecified theme change, use empty props {} to show the theme and mode choices. The listener must click to apply. Never claim a change was made or assume their current settings.
 {"type":"Artists","props":{"names":["artist name"]}} Discover artists. Suggest up to six real artists, even for an open-ended discovery request. For a local artist lookup use {"query":"partial name"} instead.
 {"type":"Albums","props":{"names":["album title"]}} Recommend up to six albums. For a library lookup use {"query":"partial title","artist":"artist name"} with either or both fields.
 {"type":"Tracks","props":{"query":"partial title","artist":"artist name"}} Find or play a track from the library. Include at least one of these fields. If neither is known, ask what the user remembers.

@@ -2,6 +2,7 @@ import { Loader2, Sparkles } from 'lucide-react';
 import { Component, lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { type AskProvider, askMelodyClient } from '@/clients/ask-melody.client';
+import { NewBadge, useNewFeature } from '@/components/atoms/new-feature';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { useAuthUser } from '@/hooks/use-auth-user';
@@ -38,6 +39,7 @@ function Assistant({ preference, admin }: { preference: string; admin: boolean }
   const [refreshFailed, setRefreshFailed] = useState(false);
   const request = useRef<AbortController | null>(null);
   const { open, hasOpened, setOpen, handleOpenChange } = useCommandDialog(status?.configured ? 'i' : undefined);
+  const { isNew } = useNewFeature('askMelody', status?.configured && open);
   const accessKey = `${preference}:library-search`;
   const [access, setAccess] = useState<{ revision: string | null; mode: LibraryAccess }>(() => ({ revision: readPreference(accessKey), mode: 'always' }));
 
@@ -96,8 +98,17 @@ function Assistant({ preference, admin }: { preference: string; admin: boolean }
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>
-        <Button size="icon" variant="outline" className="relative border-primary/30 bg-primary/10 text-primary hover:bg-primary/20 dark:bg-primary/10 dark:hover:bg-primary/20" title={`Ask Melody (${getModifierKey('i')})`} aria-label="Ask Melody" aria-keyshortcuts="Control+I Meta+I">
+        <Button
+          size="icon"
+          variant="outline"
+          className="relative border-primary/30 bg-primary/10 text-primary hover:bg-primary/20 dark:bg-primary/10 dark:hover:bg-primary/20"
+          title={`Ask Melody (${getModifierKey('i')})`}
+          aria-label="Ask Melody"
+          aria-description={isNew ? t('common.new') : undefined}
+          aria-keyshortcuts="Control+I Meta+I"
+        >
           <Sparkles className="size-4" />
+          {isNew && <NewBadge dot />}
         </Button>
       </DialogTrigger>
       {!agreed ? (

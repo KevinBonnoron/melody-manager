@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { LANGUAGES } from '@/i18n';
 
 export const skins = ['melody', 'studio', 'vinyl', 'prism'] as const;
+export const modes = ['light', 'dark', 'system'] as const;
 export const densities = ['auto', 'compact', 'comfortable'] as const;
 export const coverSizes = ['auto', 'small', 'medium', 'large'] as const;
 export const libraryTabs = ['all', 'artists', 'albums', 'playlists', 'tracks'] as const;
@@ -14,7 +15,7 @@ const sections = {
   appearance: z.object({
     theme: z.enum(skins),
     density: z.enum(densities),
-    mode: z.enum(['dark', 'light', 'system']),
+    mode: z.enum(modes),
     accent: z.enum(accents),
   }),
   playback: z.object({
@@ -28,7 +29,7 @@ const sections = {
     showMetadata: z.boolean(),
   }),
   regional: z.object({ language: z.enum(['browser', ...LANGUAGES]), dateFormat: z.enum(dateFormats) }),
-  seen: z.object({ profileThemes: z.boolean() }),
+  seen: z.object({ profileThemes: z.boolean(), askMelody: z.boolean(), askMelodySettings: z.boolean() }),
 };
 
 export type Preferences = { [K in keyof typeof sections]: z.infer<(typeof sections)[K]> };
@@ -39,7 +40,7 @@ export const defaults: Preferences = {
   playback: { progressShape: 'auto', progressCursor: true, waveStyle: 'filled' },
   library: { defaultTab: 'all', coverSize: 'auto', showMetadata: true },
   regional: { language: 'browser', dateFormat: 'auto' },
-  seen: { profileThemes: true },
+  seen: { profileThemes: true, askMelody: true, askMelodySettings: true },
 };
 
 export function parsePreferences(input: unknown): PreferencePatch {

@@ -7,7 +7,22 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 )
 
+type announcementPreferences map[string]map[string]any
+
+type announcementCase struct {
+	before, after announcementPreferences
+}
+
 func TestProfileThemesAnnouncement(t *testing.T) {
+	testAnnouncement(t, announceProfileThemes, map[string]announcementCase{
+		"existing": {nil, announcementPreferences{"seen": {"profileThemes": false}}},
+		"custom":   {announcementPreferences{"appearance": {"theme": "prism"}}, announcementPreferences{"appearance": {"theme": "prism"}, "seen": {"profileThemes": false}}},
+		"seen":     {announcementPreferences{"seen": {"profileThemes": true}}, announcementPreferences{"seen": {"profileThemes": true}}},
+	})
+}
+
+func testAnnouncement(t *testing.T, announce func(core.App) error, cases map[string]announcementCase) {
+	t.Helper()
 	app := core.NewBaseApp(core.BaseAppConfig{DataDir: t.TempDir()})
 	if err := app.Bootstrap(); err != nil {
 		t.Fatal(err)
@@ -20,8 +35,7 @@ func TestProfileThemesAnnouncement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	type choices map[string]map[string]any
-	create := func(name string, prefs choices) string {
+	create := func(name string, prefs announcementPreferences) string {
 		t.Helper()
 		r := core.NewRecord(users)
 		r.SetEmail(name + "@example.com")
@@ -34,24 +48,20 @@ func TestProfileThemesAnnouncement(t *testing.T) {
 		}
 		return r.Id
 	}
-	existing := create("existing", nil)
-	custom := create("custom", choices{"appearance": {"theme": "prism"}})
-	seen := create("seen", choices{"seen": {"profileThemes": true}})
-	if err := announceProfileThemes(app); err != nil {
+	expected := make(map[string]announcementPreferences, len(cases)+1)
+	for name, c := range cases {
+		expected[create(name, c.before)] = c.after
+	}
+	if err := announce(app); err != nil {
 		t.Fatal(err)
 	}
-	joined := create("joined", nil)
-	for id, want := range map[string]choices{
-		existing: {"seen": {"profileThemes": false}},
-		custom:   {"appearance": {"theme": "prism"}, "seen": {"profileThemes": false}},
-		seen:     {"seen": {"profileThemes": true}},
-		joined:   nil,
-	} {
+	expected[create("joined", nil)] = nil
+	for id, want := range expected {
 		r, err := app.FindRecordById("users", id)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var got choices
+		var got announcementPreferences
 		if err := r.UnmarshalJSONField("preferences", &got); err != nil {
 			t.Fatal(err)
 		}

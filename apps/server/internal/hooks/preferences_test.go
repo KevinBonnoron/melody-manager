@@ -33,6 +33,7 @@ func TestRejectInvalidPreferences(t *testing.T) {
 		`{"playback":{"progressCursor":"off"}}`, `{"playback":{"progressCursor":0}}`,
 		`{"library":{"showMetadata":"false"}}`, `{"library":{"defaultTab":["all"]}}`,
 		`{"seen":{"profileThemes":0}}`, `{"seen":{"profileThemes":"true"}}`,
+		`{"seen":{"askMelody":"false"}}`, `{"seen":{"askMelodySettings":1}}`,
 	} {
 		if _, err := parsePreferenceRequest(t, `{"preferences":`+value+`}`); err == nil {
 			t.Errorf("accepted preferences %s", value)
@@ -48,6 +49,8 @@ func TestMergePreferences(t *testing.T) {
 		`{"preferences":{"appearance":{"mode":"dark"},"playback":{"progressCursor":true,"progressShape":"wave"}}}`,
 		`{"preferences":{"appearance":{"theme":"vinyl"},"playback":{"progressCursor":false},"library":{"showMetadata":false}}}`,
 		`{"preferences":{"appearance":{},"regional":{"language":"browser"}}}`,
+		`{"preferences":{"seen":{"askMelody":false,"askMelodySettings":false}}}`,
+		`{"preferences":{"seen":{"askMelodySettings":true}}}`,
 		`{"name":"new name"}`,
 	} {
 		patch, err := parsePreferenceRequest(t, data)
@@ -67,6 +70,7 @@ func TestMergePreferences(t *testing.T) {
 		"playback":   {"progressCursor": false, "progressShape": "wave"},
 		"library":    {"showMetadata": false},
 		"regional":   {"language": "browser"},
+		"seen":       {"askMelody": false, "askMelodySettings": true},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("merged preferences = %#v, want %#v", got, want)

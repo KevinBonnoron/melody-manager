@@ -1,13 +1,20 @@
 import { defineCatalog } from '@json-render/core';
 import { defineRegistry, JSONUIProvider, Renderer } from '@json-render/react';
 import { schema } from '@json-render/react/schema';
+import { Check, Palette } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { z } from 'zod';
+import { Choices } from '@/components/profile/preferences';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { modes, skins } from '@/lib/preferences';
 import { cn } from '@/lib/utils';
+import { usePreferences } from '@/providers/PreferencesProvider';
 import { ExternalSearch } from './external-search';
 import { ListeningSummary } from './listening-summary';
 import { MusicResults } from './music-results';
 import { Playlist } from './playlist';
-import { type Answer, albumProps, artistProps, externalSearchProps, playlistProps, statsProps, textProps, trackProps } from './response';
+import { type Answer, albumProps, artistProps, externalSearchProps, playlistProps, statsProps, textProps, themeProps, trackProps } from './response';
 
 const catalog = defineCatalog(schema, {
   components: {
@@ -18,6 +25,7 @@ const catalog = defineCatalog(schema, {
     Tracks: { props: trackProps, description: 'Find tracks in the library' },
     ExternalSearch: { props: externalSearchProps, description: 'Search connected music sources' },
     Stats: { props: statsProps, description: 'Local listening insights' },
+    Theme: { props: themeProps, description: 'Choose or apply a theme' },
     Playlist: { props: playlistProps, description: 'A selection from the listener’s library' },
   },
   actions: {},
@@ -25,6 +33,31 @@ const catalog = defineCatalog(schema, {
 
 export function MessageBubble({ user = false, children }: { user?: boolean; children: string }) {
   return <p className={cn('w-fit max-w-[90%] rounded-2xl px-4 py-2 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere', user ? 'ml-auto rounded-br-sm bg-primary/10' : 'mr-auto rounded-bl-sm bg-muted')}>{children}</p>;
+}
+
+function ThemeAction(proposal: z.infer<typeof themeProps>) {
+  const { t } = useTranslation();
+  const {
+    preferences: { appearance },
+    update,
+  } = usePreferences();
+  const { theme, mode, accent } = proposal;
+  if (!theme && !mode && !accent) {
+    return (
+      <Card className="gap-0 divide-y py-0">
+        <Choices label={t('AskMelody.theme')} options={skins} value={appearance.theme} onChange={(theme) => update({ appearance: { theme } })} render={(id) => t(`Appearance.names.${id}`)} />
+        <Choices label={t('Appearance.mode')} options={modes} value={appearance.mode} onChange={(mode) => update({ appearance: { mode } })} render={(id) => t(`Appearance.${id}`)} />
+      </Card>
+    );
+  }
+  const active = (!theme || theme === appearance.theme) && (!mode || mode === appearance.mode) && (!accent || accent === appearance.accent);
+  const label = [theme && t(`Appearance.names.${theme}`), mode && t(`Appearance.${mode}`), accent && t(`Appearance.accents.${accent}`)].filter(Boolean).join(' · ');
+  return (
+    <Button size="sm" variant={active ? 'outline' : 'default'} className="h-auto min-h-8 max-w-full whitespace-normal" disabled={active} onClick={() => update({ appearance: proposal })}>
+      {active ? <Check /> : <Palette />}
+      {t(active ? 'AskMelody.activeTheme' : 'AskMelody.applyTheme', { label })}
+    </Button>
+  );
 }
 
 const { registry } = defineRegistry(catalog, {
@@ -36,6 +69,7 @@ const { registry } = defineRegistry(catalog, {
     Tracks: ({ props }) => <MusicResults kind="track" {...props} />,
     ExternalSearch: ({ props }) => <ExternalSearch {...props} />,
     Stats: ({ props }) => <ListeningSummary {...props} />,
+    Theme: ({ props }) => <ThemeAction {...props} />,
     Playlist: ({ props }) => <Playlist {...props} />,
   },
 });

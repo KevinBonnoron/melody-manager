@@ -463,7 +463,7 @@ entries per search. The optional `activity` array contains `{search, total}`
 for each lookup. Discard the context when revoking access.
 
 The final response has one to four `blocks` of type `Text`, `Artists`,
-`Albums`, `Tracks`, `ExternalSearch`, `Stats` or `Playlist` with their `props`.
+`Albums`, `Tracks`, `ExternalSearch`, `Stats`, `Playlist` or `Theme` with their `props`.
 The server returns text first. Music cards include `results` with a `name`
 and an `id` for matches in the library. Playlist cards include `trackIds` and
 may offer `fallbackTrackIds` if the filters match nothing. Never start playback
@@ -473,6 +473,8 @@ An `ExternalSearch` includes `results` from compatible connected sources or
 an `error` (`unavailable` or `error`). A targeted search never falls back to
 other sources. Do not repeat searches when displaying history or import
 results without the listener's approval.
+A `Theme` block can propose `theme`, `mode` and `accent` or show a chooser
+with empty `props`. Apply a preference only when the listener selects it.
 
 `410` means the context is no longer valid. Start a new conversation.
 `409` means the provider or model changed: ask again before sending anything.

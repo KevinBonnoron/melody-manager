@@ -6,6 +6,84 @@ import { AdminApi } from './support/api';
 import { authorization, SILENCE_WAV } from './support/playback';
 import { expect, test } from './support/test';
 
+test('discovering Ask Melody settings leaves the chat new and syncs across devices', async ({ page, browser, baseURL }) => {
+  test.skip(!!process.env.E2E_BASE_URL, 'Only change settings on the isolated test server.');
+  const api = new AdminApi(baseURL as string);
+  await api.signIn();
+  await page.goto('/');
+  const headers = await authorization(page);
+  const setup = 'Configure Ask Melody';
+  const fresh = page.getByRole('button', { name: setup });
+  await expect(fresh).toBeVisible();
+  await expect(fresh).not.toHaveAccessibleDescription('New');
+
+  const email = `announce-${crypto.randomUUID()}@melody.test`;
+  const password = 'announcement-e2e-password';
+  const user = await api.create('users', { email, password, passwordConfirm: password, role: 'admin', name: 'Administrator', verified: true, onboardingDone: true, preferences: { seen: { askMelody: false, askMelodySettings: false } } });
+  const admin = await browser.newPage({ baseURL, storageState: { cookies: [], origins: [] } });
+  try {
+    await admin.goto('/login');
+    await admin.getByLabel('Email').fill(email);
+    await admin.getByLabel('Password', { exact: true }).fill(password);
+    await admin.getByRole('button', { name: 'Sign in' }).click();
+    const header = admin.locator('header').getByRole('button', { name: setup });
+    await expect(header).toHaveAccessibleDescription('New');
+    const settings = admin.getByRole('link', { name: 'Settings', exact: true });
+    await expect(settings.getByText('New')).toBeVisible();
+    const toggle = admin.getByRole('button', { name: 'Toggle the sidebar', exact: true });
+    await toggle.click();
+    await expect(settings.getByText('New')).toHaveCount(0);
+    await expect(settings).toHaveAccessibleDescription('New');
+    await toggle.click();
+    await expect(settings.getByText('New')).toBeVisible();
+    await settings.click();
+    const main = admin.getByRole('main');
+    await expect(main.getByText('New', { exact: true })).toBeVisible();
+    await expect(settings.getByText('New')).toBeVisible();
+
+    const mobile = await browser.newPage({ baseURL, storageState: await admin.context().storageState(), viewport: { width: 390, height: 850 } });
+    try {
+      await mobile.goto('/');
+      const mobileSetup = mobile.getByRole('button', { name: setup });
+      await expect(mobileSetup).toHaveAccessibleDescription('New');
+      await main.getByText(setup, { exact: true }).click();
+      const form = admin.getByRole('dialog', { name: setup });
+      await expect(form).toBeVisible();
+      await expect(mobileSetup).not.toHaveAccessibleDescription('New');
+      await admin.keyboard.press('Escape');
+      await expect(form).toBeHidden();
+      await expect(header).not.toHaveAccessibleDescription('New');
+      await expect(settings.getByText('New')).toHaveCount(0);
+      await expect(main.getByText('New', { exact: true })).toHaveCount(0);
+
+      await header.click();
+      await form.getByLabel('API base URL').fill('http://127.0.0.1:8080/v1');
+      await form.getByLabel('Model name').fill('test-model');
+      await form.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(form).toBeHidden();
+      const chat = admin.getByRole('button', { name: 'Ask Melody', exact: true });
+      await expect(chat).toHaveAccessibleDescription('New');
+      await page.reload();
+      const freshChat = page.getByRole('button', { name: 'Ask Melody', exact: true });
+      await expect(freshChat).toBeVisible();
+      await expect(freshChat).not.toHaveAccessibleDescription('New');
+      await mobile.reload();
+      const mobileChat = mobile.getByRole('button', { name: 'Ask Melody', exact: true });
+      await expect(mobileChat).toHaveAccessibleDescription('New');
+      await mobileChat.click();
+      await mobile.getByRole('button', { name: 'Not now' }).click();
+      await expect(chat).not.toHaveAccessibleDescription('New');
+      await expect(mobileChat).not.toHaveAccessibleDescription('New');
+    } finally {
+      await mobile.close();
+    }
+  } finally {
+    await admin.close();
+    await page.request.put('/api/ask-melody/settings', { headers, data: { enabled: false } });
+    await api.delete('users', user.id as string);
+  }
+});
+
 test('only administrators configure Ask Melody, and each listener controls what leaves the library', async ({ page, browser, baseURL, library }) => {
   test.skip(!!process.env.E2E_BASE_URL, 'Only change settings on the isolated test server.');
   test.setTimeout(60_000);
@@ -87,7 +165,7 @@ test('only administrators configure Ask Melody, and each listener controls what 
   await once(provider, 'listening');
   const endpoint = `http://127.0.0.1:${(provider.address() as AddressInfo).port}/v1`;
   try {
-    await api.update('users', user.id as string, { onboardingDone: true, verified: true });
+    await api.update('users', user.id as string, { onboardingDone: true, verified: true, preferences: { seen: { askMelody: false } } });
     await listener.route('**/api/tracks/*/stream?**', (route) => route.fulfill({ body: SILENCE_WAV, contentType: 'audio/wav' }));
     await listener.goto('/login');
     await listener.getByLabel('Email').fill(email);
@@ -134,6 +212,7 @@ test('only administrators configure Ask Melody, and each listener controls what 
     await listener.reload();
     const open = listener.getByRole('button', { name: 'Ask Melody', exact: true });
     await expect(open).toHaveAttribute('title', /Ask Melody \((Ctrl\+I|⌘I)\)/);
+    await expect(open).toHaveAccessibleDescription('New');
     const chat = listener.getByRole('dialog', { name: 'Ask Melody', exact: true });
     await listener.keyboard.press('Control+Alt+i');
     await expect(chat).toHaveCount(0);
@@ -149,6 +228,7 @@ test('only administrators configure Ask Melody, and each listener controls what 
     await expect(discover).toHaveCount(0);
     await chat.getByRole('button', { name: 'Not now' }).click();
     await expect(chat).toBeHidden();
+    await expect(open).not.toHaveAccessibleDescription('New');
     await open.click();
     await consent.click();
     await expect(discover).toBeVisible();
@@ -513,6 +593,29 @@ test('only administrators configure Ask Melody, and each listener controls what 
       { type: 'playlist', query: 'jazz', source: 'spotify' },
     ]);
     expect(imports).toEqual([{ url: origin }]);
+    const root = listener.locator('html');
+    await ask('Switch to Vinyl in light mode with a cyan accent');
+    const applyTheme = chat.getByRole('button', { name: 'Apply: Vinyl · Light · Cyan' });
+    await expect(applyTheme).toBeVisible();
+    expect(JSON.parse(replies.at(-1) as string)).toEqual({ blocks: [{ type: 'ExternalSearch', props: { query: 'jazz', source: 'spotify', kind: 'playlist' } }] });
+    await expect(root).toHaveAttribute('data-skin', 'melody');
+    await expect(root).toHaveClass(/\bdark\b/);
+    await applyTheme.click();
+    await expect(root).toHaveAttribute('data-skin', 'vinyl');
+    await expect(root).toHaveAttribute('data-accent', 'cyan');
+    await expect(root).toHaveClass(/\blight\b/);
+    await expect(chat.getByRole('button', { name: 'Active: Vinyl · Light · Cyan' })).toBeDisabled();
+    await ask('Change the theme');
+    await chat.getByRole('button', { name: 'Studio', exact: true }).click();
+    await chat.getByRole('button', { name: 'Dark', exact: true }).click();
+    await expect(root).toHaveAttribute('data-skin', 'studio');
+    await expect(root).toHaveClass(/\bdark\b/);
+    await listener.keyboard.press('Escape');
+    await open.click();
+    await expect(applyTheme).toBeEnabled();
+    await expect(root).toHaveAttribute('data-skin', 'studio');
+    await expect(root).toHaveAttribute('data-accent', 'cyan');
+    await expect(root).toHaveClass(/\bdark\b/);
     await api.update('users', user.id as string, { preferences: { regional: { language: 'fr' } } });
     await listener.reload();
     await open.click();
@@ -609,6 +712,10 @@ function reply(prompt: string) {
       return [{ type: 'ExternalSearch', props: { query: 'jazz', source: 'bandcamp', kind: 'artist' } }];
     case 'Look up a jazz playlist on Spotify':
       return [{ type: 'ExternalSearch', props: { query: 'jazz', source: 'spotify', kind: 'playlist' } }];
+    case 'Switch to Vinyl in light mode with a cyan accent':
+      return [{ type: 'Theme', props: { theme: 'vinyl', mode: 'light', accent: 'cyan' } }];
+    case 'Change the theme':
+      return [{ type: 'Theme', props: {} }];
     case 'That ranking surprises me!':
       return [{ type: 'Text', props: { text: 'Who did you expect to see first?' } }];
     case 'My stats':
