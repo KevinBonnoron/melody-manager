@@ -125,11 +125,44 @@ func saveAskMelodyConfig(e *core.RequestEvent) error {
 	if *body.Enabled && body.Model == "" {
 		return e.BadRequestError("A model is required.", nil)
 	}
+	return persistAskMelodyConfig(e, body, nil)
+}
+
+func connectOpenRouter(e *core.RequestEvent) error {
+	if !isAdmin(e) {
+		return e.ForbiddenError("admin only", nil)
+	}
+	var body struct {
+		Code         string  `json:"code"`
+		CodeVerifier string  `json:"codeVerifier"`
+		Revision     *string `json:"revision"`
+	}
+	if decodeAskRequest(e, 8<<10, &body) != nil || strings.TrimSpace(body.Code) == "" || len(body.CodeVerifier) < 43 || len(body.CodeVerifier) > 128 || body.Revision == nil {
+		return e.BadRequestError("Invalid OpenRouter authorization.", nil)
+	}
+	stored, _, err := loadAskMelodyConfig(e.App)
+	if err != nil {
+		return e.InternalServerError("Could not load Ask Melody settings.", nil)
+	}
+	if *body.Revision != stored.Revision {
+		return e.Error(http.StatusConflict, "Ask Melody settings changed during authorization.", nil)
+	}
+	cfg, err := askmelody.ConnectOpenRouter(e.Request.Context(), body.Code, body.CodeVerifier)
+	if err != nil {
+		return e.Error(http.StatusBadGateway, "Could not connect OpenRouter.", nil)
+	}
+	return persistAskMelodyConfig(e, askMelodySettingsInput{Enabled: new(true), BaseURL: cfg.BaseURL, Model: cfg.Model, APIKey: &cfg.APIKey}, body.Revision)
+}
+
+func persistAskMelodyConfig(e *core.RequestEvent, body askMelodySettingsInput, expected *string) error {
 	var cfg askmelody.Config
-	err = e.App.RunInTransaction(func(tx core.App) error {
+	err := e.App.RunInTransaction(func(tx core.App) error {
 		stored, param, err := loadAskMelodyConfig(tx)
 		if err != nil {
 			return err
+		}
+		if expected != nil && *expected != stored.Revision {
+			return e.Error(http.StatusConflict, "Ask Melody settings changed during authorization.", nil)
 		}
 		if !*body.Enabled {
 			if param.IsNew() {
@@ -139,7 +172,7 @@ func saveAskMelodyConfig(e *core.RequestEvent) error {
 		}
 		cfg = body.config(stored)
 		cfg.Revision = stored.Revision
-		if cfg.Revision == "" || cfg.BaseURL != stored.BaseURL || cfg.Model != stored.Model {
+		if expected != nil || cfg.Revision == "" || cfg.BaseURL != stored.BaseURL || cfg.Model != stored.Model {
 			cfg.Revision = rand.Text()
 		}
 		param.Value, err = json.Marshal(cfg)
@@ -149,6 +182,9 @@ func saveAskMelodyConfig(e *core.RequestEvent) error {
 		return tx.Save(param)
 	})
 	if err != nil {
+		if apiErr, ok := errors.AsType[*router.ApiError](err); ok {
+			return apiErr
+		}
 		return e.InternalServerError("Could not save Ask Melody settings.", nil)
 	}
 	return e.JSON(http.StatusOK, askSettings(cfg))
@@ -168,6 +204,7 @@ func registerAskMelody(g *router.RouterGroup[*core.RequestEvent], reg *providers
 	})
 	g.PUT("/ask-melody/settings", saveAskMelodyConfig)
 	g.POST("/ask-melody/settings/test", testAskMelodyConfig)
+	g.POST("/ask-melody/settings/openrouter", connectOpenRouter)
 	g.POST("/ask-melody/settings/models", listAskMelodyModels)
 	g.GET("/ask-melody", func(e *core.RequestEvent) error {
 		cfg, _, err := loadAskMelodyConfig(e.App)

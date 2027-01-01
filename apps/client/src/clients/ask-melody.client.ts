@@ -29,8 +29,9 @@ type Connection = Endpoint & { model: string };
 export const askMelodyClient = universalClient(
   withHttpDelegate(config.server.url),
   withMethods(({ http }) => ({
-    status: (signal: AbortSignal) => http.get<AskProvider>('/ask-melody', { signal }),
+    status: (signal?: AbortSignal) => http.get<AskProvider>('/ask-melody', { signal }),
     settings: () => http.get<AskSettings>('/ask-melody/settings'),
+    connectOpenRouter: (body: { code: string; codeVerifier: string; revision: string }) => http.post<AskSettings>('/ask-melody/settings/openrouter', body),
     updateSettings: (body: { enabled: false } | Connection) => http.put<AskSettings>('/ask-melody/settings', body),
     testConnection: (body: Connection, signal: AbortSignal) => http.post<{ success: true }>('/ask-melody/settings/test', body, { signal }),
     listModels: (body: Endpoint, signal: AbortSignal) => http.post<{ models: string[] }>('/ask-melody/settings/models', body, { signal }),
