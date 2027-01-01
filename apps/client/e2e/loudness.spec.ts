@@ -3,10 +3,10 @@ import { AdminApi } from './support/api';
 import { authorization, playerState, SILENCE_WAV } from './support/playback';
 import { expect, test } from './support/test';
 
-type Heard = { level?: number; loaded?: string };
+type Heard = { level?: number; on?: string; loaded?: string };
 
 // Turns the setting on in the session the browser starts from, and notes in
-// order every level set and every stream loaded.
+// order every stream loaded and every level set, with the stream it is set on.
 const WATCH = `
   const key = 'pb_auth_melody-manager';
   const session = JSON.parse(localStorage.getItem(key) ?? '{}');
@@ -16,10 +16,18 @@ const WATCH = `
   }
 
   window.heard = [];
+  const elements = new Map();
+  const connect = AudioNode.prototype.connect;
+  AudioNode.prototype.connect = function (...args) {
+    if (this.mediaElement && args[0].gain) {
+      elements.set(args[0].gain, this.mediaElement);
+    }
+    return connect.apply(this, args);
+  };
   for (const name of ['setValueAtTime', 'setTargetAtTime']) {
     const original = AudioParam.prototype[name];
     AudioParam.prototype[name] = function (...args) {
-      window.heard.push({ level: args[0] });
+      window.heard.push({ level: args[0], on: elements.get(this)?.src });
       return original.apply(this, args);
     };
   }
@@ -67,10 +75,11 @@ test('the level changes with the track loaded, not with the one the record names
     const before = (await heard()).length;
     await page.request.post('/api/player/next', { headers });
     await expect.poll(async () => (await heard()).slice(before).some((event) => event.loaded?.includes(quiet)), { timeout: 15_000 }).toBe(true);
-    await expect.poll(async () => (await heard()).at(-1)?.level).toBeGreaterThan(1);
+    const levelsOf = async (track: string, from = 0) => (await heard()).slice(from).flatMap((event) => (event.level !== undefined && event.on?.includes(track) ? [event.level] : []));
+    await expect.poll(async () => (await levelsOf(quiet)).at(-1)).toBeGreaterThan(1);
 
-    const after = (await heard()).slice(before);
-    expect(after[0].loaded).toContain(quiet);
+    expect((await levelsOf(loud)).at(-1)).toBeLessThan(1);
+    expect((await levelsOf(loud, before)).every((level) => level < 1)).toBe(true);
   } finally {
     await page.request.post('/api/player/devices', { headers, data: { deviceIds: [] } });
     await api.update('users', user, { normalizeLoudness: false });

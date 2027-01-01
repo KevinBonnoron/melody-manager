@@ -19,6 +19,7 @@ var errBadBody = errors.New("invalid body")
 func registerPlayer(se *core.ServeEvent, g *router.RouterGroup[*core.RequestEvent], deps *app.Deps) {
 	library := player.NewLibrary(se.App)
 	service := player.NewService(player.NewStore(se.App), newPlayout(se.App, deps), library)
+	service.WarmWith(newWarmer(se.App, deps))
 	deps.Player = service
 	skipIgnored(se.App, service)
 	se.App.OnTerminate().BindFunc(func(e *core.TerminateEvent) error {

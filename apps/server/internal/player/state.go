@@ -636,6 +636,19 @@ func (s State) Ended(now time.Time) State {
 	return s.Next(now)
 }
 
+// Upcoming is the track that follows when this one runs out on its own, or
+// empty when playback stops there or plays the same track again.
+func (s State) Upcoming() string {
+	if !s.Playing || s.Track == "" {
+		return ""
+	}
+	next := s.Ended(s.PositionAt)
+	if !next.Playing || next.Track == s.Track {
+		return ""
+	}
+	return next.Track
+}
+
 // SetShuffle rearranges the order without disturbing the track being played,
 // which stays where the playhead is and is not shuffled away under it. When
 // what is playing has outlived the list, nothing queued has been heard yet, so

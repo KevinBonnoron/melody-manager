@@ -177,6 +177,146 @@ func service(state State) (*Service, *records, *output, *supply) {
 	return svc, store, out, more
 }
 
+type warmed struct {
+	mu    sync.Mutex
+	asked []string
+}
+
+func (w *warmed) Warm(_ string, devices []string, _, trackID string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.asked = append(w.asked, trackID+"@"+fmt.Sprint(devices))
+}
+
+func (w *warmed) seen() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]string(nil), w.asked...)
+}
+
+func TestStartingWarmsTheTrackThatFollows(t *testing.T) {
+	svc, _, _, _ := service(State{Devices: []string{"phone"}})
+	warm := &warmed{}
+	svc.WarmWith(warm)
+	if _, err := svc.Start(context.Background(), "u1", []string{"a", "b", "c"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := warm.seen(); !reflect.DeepEqual(got, []string{"b@[phone]"}) {
+		t.Fatalf("warmed %v", got)
+	}
+}
+
+func TestATrackIsWarmedOnceWhileItStaysNext(t *testing.T) {
+	svc, _, _, _ := service(State{Devices: []string{"phone"}})
+	warm := &warmed{}
+	svc.WarmWith(warm)
+	ctx := context.Background()
+	if _, err := svc.Start(ctx, "u1", []string{"a", "b", "c"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Seek(ctx, "u1", 30); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Next(ctx, "u1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := warm.seen(); !reflect.DeepEqual(got, []string{"b@[phone]", "c@[phone]"}) {
+		t.Fatalf("warmed %v", got)
+	}
+}
+
+// playings keeps what was playing each time something was asked to be warmed.
+type playings struct{ seen []string }
+
+func (p *playings) Warm(_ string, _ []string, playing, trackID string) {
+	p.seen = append(p.seen, playing+">"+trackID)
+}
+
+func TestReplacingOnlyTheCurrentTrackIsHeardByTheWarmer(t *testing.T) {
+	svc, _, _, _ := service(State{Devices: []string{"phone"}})
+	warm := &playings{}
+	svc.WarmWith(warm)
+	ctx := context.Background()
+	if _, err := svc.Start(ctx, "u1", []string{"a", "b", "c"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Next(ctx, "u1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Start(ctx, "u1", []string{"d", "c"}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"a>b", "b>c", "d>c"}; !reflect.DeepEqual(warm.seen, want) {
+		t.Fatalf("warmed %v, want %v", warm.seen, want)
+	}
+}
+
+func TestAQueueEditWarmsWhatNowFollows(t *testing.T) {
+	svc, _, _, _ := service(State{Devices: []string{"phone"}})
+	warm := &warmed{}
+	svc.WarmWith(warm)
+	ctx := context.Background()
+	if _, err := svc.Start(ctx, "u1", []string{"a", "b", "c"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AddNext(ctx, "u1", "c"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Remove(ctx, "u1", "c"); err != nil {
+		t.Fatal(err)
+	}
+	if got := warm.seen(); !reflect.DeepEqual(got, []string{"b@[phone]", "c@[phone]", "b@[phone]"}) {
+		t.Fatalf("warmed %v", got)
+	}
+}
+
+func TestMovingToASpeakerWarmsTheNextTrackAgain(t *testing.T) {
+	svc, _, _, _ := service(State{Devices: []string{"phone"}})
+	warm := &warmed{}
+	svc.WarmWith(warm)
+	ctx := context.Background()
+	if _, err := svc.Start(ctx, "u1", []string{"a", "b"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.On(ctx, "u1", []string{"sonos"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := warm.seen(); !reflect.DeepEqual(got, []string{"b@[phone]", "b@[sonos]"}) {
+		t.Fatalf("warmed %v", got)
+	}
+}
+
+func TestPausingDropsWhatWasBeingWarmed(t *testing.T) {
+	svc, _, _, _ := service(State{Devices: []string{"phone"}})
+	warm := &warmed{}
+	svc.WarmWith(warm)
+	ctx := context.Background()
+	if _, err := svc.Start(ctx, "u1", []string{"a", "b"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Pause(ctx, "u1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Resume(ctx, "u1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := warm.seen(); !reflect.DeepEqual(got, []string{"b@[phone]", "@[phone]", "b@[phone]"}) {
+		t.Fatalf("warmed %v", got)
+	}
+}
+
+func TestNothingIsWarmedWhenNothingFollows(t *testing.T) {
+	svc, _, _, _ := service(State{Devices: []string{"phone"}})
+	warm := &warmed{}
+	svc.WarmWith(warm)
+	if _, err := svc.Start(context.Background(), "u1", []string{"a"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := warm.seen(); len(got) != 0 {
+		t.Fatalf("warmed %v", got)
+	}
+}
+
 func TestStartTellsEveryDeviceTheSoundComesOutOf(t *testing.T) {
 	svc, store, out, _ := service(State{Devices: []string{"sonos", "phone"}})
 	if _, err := svc.Start(context.Background(), "u1", []string{"a", "b"}); err != nil {

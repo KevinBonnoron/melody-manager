@@ -1,6 +1,6 @@
 const SETTLE_S = 1;
 
-type Level = Pick<AudioParam, 'setValueAtTime' | 'setTargetAtTime' | 'cancelScheduledValues'>;
+export type Level = Pick<AudioParam, 'setValueAtTime' | 'setTargetAtTime' | 'cancelScheduledValues'>;
 
 /**
  * LoudnessLevel keeps an element's gain on the track it holds, which is not
@@ -50,5 +50,54 @@ export class LoudnessLevel {
 
   private wanted(): number {
     return this.trackId === null ? 1 : this.gainOf(this.trackId);
+  }
+}
+
+export interface Routed {
+  param: Level;
+  now: () => number;
+}
+
+/**
+ * LoudnessLevels keeps one level per element: while two tracks overlap, each
+ * is heard at its own.
+ */
+export class LoudnessLevels {
+  private readonly levels = new Map<HTMLAudioElement, LoudnessLevel>();
+  private connect: ((audio: HTMLAudioElement) => Routed | null) | null = null;
+
+  public constructor(private gainOf: (trackId: string) => number) {}
+
+  /** hold is called as an element is given a track, before it plays. */
+  public hold(audio: HTMLAudioElement, trackId: string): void {
+    const known = this.levels.get(audio);
+    const level = known ?? new LoudnessLevel(this.gainOf);
+    level.hold(trackId);
+    if (!known) {
+      this.levels.set(audio, level);
+      this.routeOne(audio, level);
+    }
+  }
+
+  /** route passes every element through a gain, those still to come included. */
+  public route(connect: (audio: HTMLAudioElement) => Routed | null): void {
+    this.connect = connect;
+    for (const [audio, level] of this.levels) {
+      this.routeOne(audio, level);
+    }
+  }
+
+  public follow(gainOf: (trackId: string) => number): void {
+    this.gainOf = gainOf;
+    for (const level of this.levels.values()) {
+      level.follow(gainOf);
+    }
+  }
+
+  private routeOne(audio: HTMLAudioElement, level: LoudnessLevel): void {
+    const routed = this.connect?.(audio);
+    if (routed) {
+      level.route(routed.param, routed.now);
+    }
   }
 }

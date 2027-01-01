@@ -5,8 +5,7 @@ import type { Page } from '@playwright/test';
  * that do not exist, and this stands in for one so the record stays playing
  * once it starts. Written by hand because the runners do not carry ffmpeg.
  */
-export const SILENCE_WAV = (() => {
-  const seconds = 30;
+export function silence(seconds: number): Buffer {
   const rate = 44_100;
   const data = Buffer.alloc(seconds * rate * 2);
   const wav = Buffer.alloc(44 + data.length);
@@ -25,7 +24,9 @@ export const SILENCE_WAV = (() => {
   wav.writeUInt32LE(data.length, 40);
   data.copy(wav, 44);
   return wav;
-})();
+}
+
+export const SILENCE_WAV = silence(30);
 
 /**
  * The signed-in user's credentials for a direct API call: the API answers

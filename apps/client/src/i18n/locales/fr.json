@@ -1131,6 +1131,13 @@
     "ignored": "Ignoré",
     "unignore": "Ne plus ignorer"
   },
+  "Crossfade": {
+    "title": "Fondu enchaîné",
+    "about": "Mélange la fin d'une piste avec le début de la suivante. Enregistré sur cet appareil.",
+    "off": "Désactivé",
+    "seconds_one": "{{count}} seconde",
+    "seconds_other": "{{count}} secondes"
+  },
   "Appearance": {
     "intro": "Vos modifications sont enregistrées automatiquement.",
     "names": { "melody": "Melody", "studio": "Studio", "vinyl": "Vinyl", "prism": "Prism" },
