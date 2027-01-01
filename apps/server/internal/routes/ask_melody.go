@@ -1,0 +1,223 @@
+package routes
+
+import (
+	"crypto/rand"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/router"
+
+	"github.com/KevinBonnoron/melody-manager/api/internal/askmelody"
+)
+
+func loadAskMelodyConfig(app core.App) (askmelody.Config, *core.Param, error) {
+	var cfg askmelody.Config
+	param := &core.Param{}
+	err := app.ModelQuery(param).Model("askMelody", param)
+	if errors.Is(err, sql.ErrNoRows) {
+		param.Id = "askMelody"
+		return cfg, param, nil
+	}
+	if err == nil {
+		err = json.Unmarshal(param.Value, &cfg)
+		if cfg.Revision == "" {
+			cfg.Revision = param.Updated.String()
+		}
+	}
+	return cfg, param, err
+}
+
+func askSettings(cfg askmelody.Config) map[string]any {
+	return map[string]any{"baseUrl": cfg.BaseURL, "model": cfg.Model, "hasKey": cfg.APIKey != ""}
+}
+
+type askMelodySettingsInput struct {
+	Enabled *bool   `json:"enabled"`
+	BaseURL string  `json:"baseUrl"`
+	Model   string  `json:"model"`
+	APIKey  *string `json:"apiKey"`
+}
+
+func readAskMelodySettings(e *core.RequestEvent) (askMelodySettingsInput, error) {
+	var body askMelodySettingsInput
+	if !isAdmin(e) {
+		return body, e.ForbiddenError("admin only", nil)
+	}
+	if err := decodeAskRequest(e, 16<<10, &body); err != nil || body.Enabled == nil {
+		return body, e.BadRequestError("Invalid Ask Melody settings.", nil)
+	}
+	if *body.Enabled {
+		base, err := url.Parse(strings.TrimSpace(body.BaseURL))
+		body.Model = strings.TrimSpace(body.Model)
+		if err != nil || base.Hostname() == "" || (base.Scheme != "https" && base.Scheme != "http") ||
+			base.User != nil || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" {
+			return body, e.BadRequestError("A valid API base URL is required.", nil)
+		}
+		body.BaseURL = strings.TrimRight(base.String(), "/")
+	}
+	return body, nil
+}
+
+func (body askMelodySettingsInput) config(stored askmelody.Config) askmelody.Config {
+	cfg := askmelody.Config{BaseURL: body.BaseURL, Model: body.Model}
+	if body.APIKey != nil {
+		cfg.APIKey = strings.TrimSpace(*body.APIKey)
+	} else if cfg.BaseURL == stored.BaseURL {
+		cfg.APIKey = stored.APIKey
+	}
+	return cfg
+}
+
+func askMelodyDraft(e *core.RequestEvent) (askmelody.Config, error) {
+	body, err := readAskMelodySettings(e)
+	if err != nil {
+		return askmelody.Config{}, err
+	}
+	if !*body.Enabled {
+		return askmelody.Config{}, e.BadRequestError("A connection is required.", nil)
+	}
+	stored, _, err := loadAskMelodyConfig(e.App)
+	if err != nil {
+		return askmelody.Config{}, e.InternalServerError("Could not load Ask Melody settings.", nil)
+	}
+	return body.config(stored), nil
+}
+
+func listAskMelodyModels(e *core.RequestEvent) error {
+	cfg, err := askMelodyDraft(e)
+	if err != nil {
+		return err
+	}
+	models, err := cfg.Models(e.Request.Context())
+	if err != nil {
+		return e.Error(http.StatusBadGateway, "Could not list models.", nil)
+	}
+	e.Response.Header().Set("Cache-Control", "no-store")
+	return e.JSON(http.StatusOK, map[string]any{"models": models})
+}
+
+func testAskMelodyConfig(e *core.RequestEvent) error {
+	cfg, err := askMelodyDraft(e)
+	if err != nil {
+		return err
+	}
+	if cfg.Model == "" {
+		return e.BadRequestError("A model is required.", nil)
+	}
+	if err := cfg.Test(e.Request.Context()); err != nil {
+		return askMelodyFailure(e, err)
+	}
+	return e.JSON(http.StatusOK, map[string]bool{"success": true})
+}
+
+func saveAskMelodyConfig(e *core.RequestEvent) error {
+	body, err := readAskMelodySettings(e)
+	if err != nil {
+		return err
+	}
+	if *body.Enabled && body.Model == "" {
+		return e.BadRequestError("A model is required.", nil)
+	}
+	var cfg askmelody.Config
+	err = e.App.RunInTransaction(func(tx core.App) error {
+		stored, param, err := loadAskMelodyConfig(tx)
+		if err != nil {
+			return err
+		}
+		if !*body.Enabled {
+			if param.IsNew() {
+				return nil
+			}
+			return tx.Delete(param)
+		}
+		cfg = body.config(stored)
+		cfg.Revision = stored.Revision
+		if cfg.Revision == "" || cfg.BaseURL != stored.BaseURL || cfg.Model != stored.Model {
+			cfg.Revision = rand.Text()
+		}
+		param.Value, err = json.Marshal(cfg)
+		if err != nil {
+			return err
+		}
+		return tx.Save(param)
+	})
+	if err != nil {
+		return e.InternalServerError("Could not save Ask Melody settings.", nil)
+	}
+	return e.JSON(http.StatusOK, askSettings(cfg))
+}
+
+func registerAskMelody(g *router.RouterGroup[*core.RequestEvent]) {
+	g.GET("/ask-melody/settings", func(e *core.RequestEvent) error {
+		if !isAdmin(e) {
+			return e.ForbiddenError("admin only", nil)
+		}
+		cfg, _, err := loadAskMelodyConfig(e.App)
+		if err != nil {
+			return e.InternalServerError("Could not load Ask Melody settings.", nil)
+		}
+		e.Response.Header().Set("Cache-Control", "no-store")
+		return e.JSON(http.StatusOK, askSettings(cfg))
+	})
+	g.PUT("/ask-melody/settings", saveAskMelodyConfig)
+	g.POST("/ask-melody/settings/test", testAskMelodyConfig)
+	g.POST("/ask-melody/settings/models", listAskMelodyModels)
+	g.GET("/ask-melody", func(e *core.RequestEvent) error {
+		cfg, _, err := loadAskMelodyConfig(e.App)
+		if err != nil {
+			return e.InternalServerError("Could not load Ask Melody settings.", nil)
+		}
+		e.Response.Header().Set("Cache-Control", "no-store")
+		return e.JSON(http.StatusOK, map[string]any{"configured": cfg.BaseURL != "", "revision": cfg.Revision})
+	})
+	g.POST("/ask-melody", func(e *core.RequestEvent) error {
+		cfg, _, err := loadAskMelodyConfig(e.App)
+		if err != nil {
+			return e.InternalServerError("Could not load Ask Melody settings.", nil)
+		}
+		if cfg.BaseURL == "" {
+			return e.Error(http.StatusServiceUnavailable, "Ask Melody is not configured.", nil)
+		}
+		var body askmelody.Request
+		if err := decodeAskRequest(e, 256<<10, &body); err != nil {
+			return e.BadRequestError("Invalid Ask Melody request.", nil)
+		}
+		if body.Revision == "" || body.Revision != cfg.Revision {
+			return e.Error(http.StatusConflict, "The Ask Melody provider or model has changed.", nil)
+		}
+		result, err := cfg.Ask(e.Request.Context(), e.App, userID(e), body)
+		switch {
+		case errors.Is(err, askmelody.ErrPrompt):
+			return e.BadRequestError("Invalid Ask Melody request.", nil)
+		case errors.Is(err, askmelody.ErrContext):
+			return e.Error(http.StatusGone, "Start a new conversation.", nil)
+		case err != nil:
+			return askMelodyFailure(e, err)
+		}
+		e.Response.Header().Set("Cache-Control", "no-store")
+		return e.JSON(http.StatusOK, result)
+	})
+}
+
+func decodeAskRequest(e *core.RequestEvent, limit int64, dst any) error {
+	decoder := json.NewDecoder(http.MaxBytesReader(e.Response, e.Request.Body, limit))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(dst); err != nil {
+		return err
+	}
+	if decoder.Decode(new(any)) != io.EOF {
+		return errors.New("expected a single JSON object")
+	}
+	return nil
+}
+
+func askMelodyFailure(e *core.RequestEvent, err error) error {
+	e.App.Logger().Warn("Ask Melody request failed", "reason", err.Error())
+	return e.Error(http.StatusBadGateway, "Ask Melody could not get a valid response from the provider.", nil)
+}

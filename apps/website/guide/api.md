@@ -427,6 +427,42 @@ without guessing. Administrators only.
 The source manifests, each saying what it can do and whether it is missing
 configuration.
 
+### `GET /api/ask-melody/settings` · `PUT /api/ask-melody/settings`
+
+Administrators only. `GET` returns `baseUrl`, `model` and `hasKey`, never
+the API key. `PUT` with `enabled: true` saves `baseUrl`, `model` and an
+optional `apiKey`. Omit the key to keep it at the same endpoint, or send an
+empty string to clear it. A different endpoint never inherits a key.
+`enabled: false` deletes the configuration. Changes take effect immediately.
+
+### `POST /api/ask-melody/settings/models` · `POST /api/ask-melody/settings/test`
+
+Administrators only. Send `enabled: true`, `baseUrl` and an optional `apiKey`
+with the same key handling as `PUT`. `models` calls the provider's `GET /models`
+and returns `models`, an array of model IDs. `test` also requires `model` and
+sends a fixed Chat Completions prompt. It returns `{"success":true}` for a
+valid Ask Melody response or `502` on provider failure. Neither operation
+saves changes or resets consent.
+
+### `GET /api/ask-melody` · `POST /api/ask-melody`
+
+For signed-in listeners. `GET` returns only `configured` and an opaque
+`revision` without contacting the provider. With the listener's agreement,
+send that `revision` and one `prompt` of up to 1,000 characters. For a follow-up,
+include the opaque `context` from the last successful response. Keep it in memory
+only. The server sends at most five prompts from this conversation and the
+previous model reply, never the resolved cards. Omit `context` to start over.
+
+The final response has one to four `blocks` of type `Text`, `Artists`,
+`Albums` or `Tracks` with their `props`.
+The server returns text first. Music cards include `results` with a `name`
+and an `id` for matches in the library.
+
+`410` means the context is no longer valid. Start a new conversation.
+`409` means the provider or model changed: ask again before sending anything.
+`503` means no provider is configured; `502` means it could not produce a
+valid answer. See [Ask Melody](./configuration.md#ask-melody).
+
 ### `GET /api/stats/overview`
 
 Plays, listening time, top tracks, artists, albums and genres.

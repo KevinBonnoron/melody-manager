@@ -8,8 +8,7 @@ thing.
   will not start.
 - **The database**, for what belongs to the installation and to the people using
   it: source credentials, connections, speakers.
-- **The environment**, for the five things that have to be known before any of
-  the above can be read.
+- **The environment**, for startup settings.
 
 ## config.json
 
@@ -44,8 +43,6 @@ reverse proxy, the address to put here is the proxy's.
 
 ## Environment variables
 
-Five, and no more. Everything else is in the file above.
-
 | Variable | What it does |
 |---|---|
 | `CONFIG_FILE` | Where `config.json` lives. The image sets it to `/config/config.json`. |
@@ -60,6 +57,52 @@ Earlier versions took `SERVER_URL`, `CACHE_DIR`, `CACHE_MAX_FILES` and
 compose file, the values belong in `config.json` now, and the ones left in the
 environment do nothing.
 :::
+
+## Ask Melody
+
+Ask Melody is optional. Until it is configured, only administrators see
+the sparkle icon next to the bell. Select it for initial setup, or go to
+**Admin → Settings → Ask Melody** to configure or change the connection.
+Enter the API base URL and, if required, an API key. Choose **Browse** to
+search the provider's model list, or type the model name if the provider
+does not support listing. A model name is required.
+
+**Test connection** sends a short test prompt with the current form values
+and checks that the model returns a compatible response. This may incur a
+provider charge. Neither browsing nor testing changes the active settings.
+Choose **Save** to apply them immediately. No restart is needed.
+
+The model must support OpenAI-compatible Chat Completions with JSON output.
+Melody requests a JSON schema and can use JSON object mode if the provider
+rejects that format. Use a URL reachable from the server, including the API prefix but
+not `/chat/completions`. For example, for an Ollama service named `ollama`
+on the same Docker network, enter `http://ollama:11434/v1` and the name of
+an installed model such as `qwen3:8b`. Use HTTPS for remote services.
+
+The server stores the key in its database and never returns it to the app.
+Leaving the field blank retains it for the same address only. To disconnect,
+turn off **Offer Ask Melody to listeners** and save. This deletes the settings
+and key. All signed-in users can make requests billed to the configured key.
+
+Use **Ctrl+I** (**⌘I** on Mac) to open or close Ask Melody.
+
+When you first open Ask Melody, review what the AI service selected by
+your administrator receives. Only administrators see the connection settings.
+Choose **Not now** to close the dialog or **I agree** to start a conversation
+on this device. Select a suggestion to send it immediately, or type your own
+question and press **Send**. Only sending a message contacts the provider.
+It receives up to five recent prompts, the previous model reply and the
+assistant instructions. Closing the dialog or following a link in an answer
+keeps your conversation and draft in memory in this tab. Reopen Ask Melody
+to continue. **New conversation**, reloading the tab or signing out clears
+the thread. If the server restarts, start a new conversation to continue.
+
+To stop using Ask Melody, select the shield and confirm **Withdraw consent**.
+This clears the conversation. Changing the endpoint
+or model requires fresh consent.
+
+Ask a music question, discover artists and albums, or find a track locally.
+Suggestions outside your library open a search when selected.
 
 ## Sign-in with OIDC
 
