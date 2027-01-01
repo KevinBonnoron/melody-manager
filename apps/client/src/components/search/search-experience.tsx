@@ -36,7 +36,7 @@ import { cn, formatDuration } from '@/lib/utils';
 import type { Album, Artist, SearchResult, Track } from '@/shared';
 import { isAlbumResult, isArtistResult, isPlaylistResult, isTrackResult } from '@/shared';
 import { announcedPreview, shownPreviews, supportsTrackPreview } from './track-preview';
-import { TrackPreviewPanel } from './track-preview-panel';
+import { TrackPreviewButton, TrackPreviewPanel } from './track-preview-panel';
 
 type Scope = string;
 const ALL: Scope = 'all';
@@ -590,21 +590,7 @@ export function SearchExperience({ variant = 'page', initialQuery = '', onNaviga
                       </div>
                     </div>
                     {showExternalProvider && <ProviderChip provider={result.provider} iconOnly />}
-                    {canPreview ? (
-                      <button
-                        type="button"
-                        aria-expanded={isPreviewOpen}
-                        aria-controls={isPreviewOpen ? previewId : undefined}
-                        onClick={() => togglePreview(result.origin)}
-                        className={cn('grid h-8 w-8 shrink-0 place-items-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-muted/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50', isPreviewOpen && 'bg-muted/60 text-foreground')}
-                        title={t('SearchPage.previewTracks')}
-                        aria-label={t('SearchPage.previewTracksFor', { title })}
-                      >
-                        <ListMusic className="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
-                    ) : (
-                      <span className="h-8 w-8 shrink-0" aria-hidden="true" />
-                    )}
+                    {canPreview ? <TrackPreviewButton title={title} expanded={isPreviewOpen} controls={previewId} onToggle={() => togglePreview(result.origin)} /> : <span className="h-8 w-8 shrink-0" aria-hidden="true" />}
                     <a
                       href={result.origin}
                       target="_blank"

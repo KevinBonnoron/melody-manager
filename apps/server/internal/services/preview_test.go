@@ -27,9 +27,12 @@ func TestUnconfiguredProviderCannotSearchPreviewOrImport(t *testing.T) {
 	registry := providers.NewRegistry()
 	const url = "https://soundcloud.com/artist/track"
 
-	results, providerErrors := SearchProviders(context.Background(), app, registry, "track", domain.ResultTrack, "listener")
-	if len(results) != 0 || len(providerErrors) != 0 {
-		t.Fatalf("unconfigured search returned results=%d errors=%d", len(results), len(providerErrors))
+	results, providerErrors, err := SearchProviders(context.Background(), app, registry, "track", domain.ResultTrack, "listener", "")
+	if err != nil || len(results) != 0 || len(providerErrors) != 0 {
+		t.Fatalf("unconfigured search returned results=%d errors=%d err=%v", len(results), len(providerErrors), err)
+	}
+	if _, _, err := SearchProviders(context.Background(), app, registry, "track", domain.ResultTrack, "listener", "youtube"); !errors.Is(err, ErrProviderUnavailable) {
+		t.Fatalf("scoped search error = %v, want ErrProviderUnavailable", err)
 	}
 	if _, err := PreviewTracks(context.Background(), app, registry, url, "listener"); !errors.Is(err, ErrProviderUnavailable) {
 		t.Fatalf("preview error = %v, want ErrProviderUnavailable", err)

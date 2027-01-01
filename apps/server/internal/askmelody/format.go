@@ -2,8 +2,11 @@ package askmelody
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/KevinBonnoron/melody-manager/api/internal/providers"
 )
 
 type libraryMode int
@@ -13,6 +16,8 @@ const (
 	libraryAsk
 	librarySearch
 )
+
+var searchKinds = []string{"track", "album", "artist", "playlist"}
 
 var formats = [...]json.RawMessage{
 	libraryPrivate: buildFormat(libraryPrivate),
@@ -53,6 +58,7 @@ func buildFormat(mode libraryMode) json.RawMessage {
 		block("Artists", schema{"anyOf": []schema{suggestions, object(schema{"query": name}, "query")}}),
 		block("Albums", schema{"anyOf": []schema{suggestions, lookup}}),
 		block("Tracks", lookup),
+		block("ExternalSearch", object(schema{"query": name, "kind": schema{"enum": searchKinds}, "source": name}, "query")),
 		block("Stats", object(schema{"focus": schema{"enum": []string{"overview", "artists", "genres", "albums", "tracks"}}}, "focus")),
 		block("Playlist", playlist),
 	}}
@@ -79,6 +85,7 @@ func (a *answer) valid() bool {
 	if len(a.Blocks) < 1 || len(a.Blocks) > 4 {
 		return false
 	}
+	hasExternalSearch := false
 	for _, block := range a.Blocks {
 		switch block.Type {
 		case "Text":
@@ -89,6 +96,11 @@ func (a *answer) valid() bool {
 			if !validMusicLookup(block.Type, block.Props) {
 				return false
 			}
+		case "ExternalSearch":
+			if hasExternalSearch || !validExternalSearch(block.Props) {
+				return false
+			}
+			hasExternalSearch = true
 		case "Stats":
 			if block.Props == nil || len(block.Props) > 1 {
 				return false
@@ -131,6 +143,31 @@ func validNames(names []any, limit int) bool {
 		}
 	}
 	return true
+}
+
+func validExternalSearch(props map[string]any) bool {
+	query, _ := props["query"].(string)
+	if strings.TrimSpace(query) == "" || utf8.RuneCountInString(query) > 200 {
+		return false
+	}
+	kind := "track"
+	fields := 1
+	if value, ok := props["kind"]; ok {
+		kind, _ = value.(string)
+		if !slices.Contains(searchKinds, kind) {
+			return false
+		}
+		fields++
+	}
+	if value, ok := props["source"]; ok {
+		source, _ := value.(string)
+		mf := providers.ManifestByID(source)
+		if mf == nil || !slices.Contains(mf.SearchTypes, kind) {
+			return false
+		}
+		fields++
+	}
+	return len(props) == fields
 }
 
 func validMusicLookup(kind string, props map[string]any) bool {

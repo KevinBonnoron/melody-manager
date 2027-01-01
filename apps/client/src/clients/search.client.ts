@@ -7,7 +7,7 @@ export const searchClient = universalClient(
   withHttpDelegate(config.server.url),
   withMethods(({ http }) => {
     return {
-      search: (query: string, type: SearchType, options?: { signal?: AbortSignal }) => http.post<SearchResponse>('/search', { query, type }, options),
+      search: (query: string, type: SearchType, { source, signal }: { source?: string; signal?: AbortSignal } = {}) => http.post<SearchResponse>('/search', { query, type, source }, { signal }),
     };
   }),
 );

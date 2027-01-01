@@ -19,6 +19,7 @@ test('only administrators configure Ask Melody, and each listener controls what 
   const headers = await authorization(page);
   const calls: string[][] = [];
   const replies: (string | undefined)[] = [];
+  let instructions = '';
   const searchEnabled: boolean[] = [];
   const mobile = fr.AskMelody;
   const tonight = mobile.mix;
@@ -46,6 +47,7 @@ test('only administrators configure Ask Melody, and each listener controls what 
     const probe = messages[0] === 'Recommend two jazz artists for a quiet evening.';
     if (!probe) {
       calls.push(messages);
+      instructions = history[0].content;
       replies.push(history.find((message) => message.role === 'assistant')?.content);
       searchEnabled.push(JSON.stringify(request.response_format).includes('searchLibrary'));
     }
@@ -141,7 +143,7 @@ test('only administrators configure Ask Melody, and each listener controls what 
     const consent = chat.getByRole('button', { name: 'I agree' });
     const discover = chat.getByRole('button', { name: 'Help me discover new artists' });
     await expect(chat).not.toContainText('local-model');
-    await expect(chat.getByText(/recent messages.*AI service/)).toBeVisible();
+    await expect(chat.getByText(/recent messages.*searchable sources.*AI service/)).toBeVisible();
     await expect(chat).not.toContainText('127.0.0.1');
     await expect(input).toHaveCount(0);
     await expect(discover).toHaveCount(0);
@@ -355,6 +357,162 @@ test('only administrators configure Ask Melody, and each listener controls what 
     await empty.getByRole('button', { name: 'Try without filters' }).click();
     await expect(empty.getByText('Stella Magica')).toBeVisible();
     expect(calls.at(-1)?.at(-1)).toBe('Only songs by a missing artist');
+    const searches: unknown[] = [];
+    const imports: unknown[] = [];
+    const origin = 'https://www.youtube.com/watch?v=fixture01';
+    const previews: unknown[] = [];
+    await listener.route('**/api/tracks/preview', (route) => {
+      previews.push(route.request().postDataJSON());
+      if (previews.length === 1) {
+        return route.fulfill({ status: 502, json: { message: 'Unavailable.' } });
+      }
+      return route.fulfill({
+        json: {
+          tracks: [
+            { title: 'Opening', duration: 90, metadata: { startTime: 0, endTime: 90 } },
+            { title: 'After dark', duration: 140, metadata: { startTime: 90, endTime: 230 } },
+          ],
+        },
+      });
+    });
+    const soundcloud = { type: 'track', provider: 'soundcloud', title: 'Sunset Drive', origin: 'https://soundcloud.com/fixture/sunset' };
+    const bandcamp = { type: 'track', provider: 'bandcamp', title: 'First Light', origin: 'https://fixture.bandcamp.com/track/light' };
+    await listener.route('**/api/search', async (route) => {
+      const request = route.request().postDataJSON();
+      searches.push(request);
+      if (request.query === 'jazz') {
+        if (request.source === 'bandcamp') {
+          const album = request.type === 'album';
+          const result = { type: request.type, provider: 'bandcamp', name: album ? 'Midnight Studio' : 'Night Quartet', origin: album ? 'https://fixture.bandcamp.com/album/studio' : 'https://fixture.bandcamp.com' };
+          return route.fulfill({ json: { results: [result], providerErrors: [] } });
+        }
+        if (request.source === 'spotify') {
+          return route.fulfill({ json: { results: [{ type: 'playlist', provider: 'spotify', name: 'Jazz picks', origin: 'https://open.spotify.com/playlist/fixture' }], providerErrors: [] } });
+        }
+        return route.fulfill({ json: { results: [soundcloud], providerErrors: [] } });
+      }
+      const results = [
+        { type: 'track', provider: 'youtube', title: 'Quiet Horizon', artist: 'Evening Lights', origin, duration: 230 },
+        { type: 'track', provider: 'youtube', title: 'Old Favorite', origin: 'https://www.youtube.com/watch?v=fixture02', libraryStatus: { isInLibrary: true } },
+      ];
+      await route.fulfill({ json: { results, providerErrors: [] } });
+    });
+    await listener.route('**/api/tracks/add', (route) => {
+      imports.push(route.request().postDataJSON());
+      return route.fulfill({ status: 202, json: { taskId: 'test-import' } });
+    });
+    await ask('Find new music on YouTube');
+    const youtube = chat.getByRole('region', { name: 'YouTube · Tracks · instrumental jazz' });
+    await expect(privateMode).toBeVisible();
+    await expect(youtube.getByText('Search · YouTube · Tracks · instrumental jazz', { exact: true })).toBeVisible();
+    expect(instructions).not.toContain('id: youtube');
+    await expect(youtube.getByRole('link', { name: 'Manage sources' })).toHaveAttribute('href', '/sources');
+    expect(searches).toEqual([]);
+    await youtube.getByRole('button', { name: 'Try again' }).click();
+    await expect(youtube.getByText('Search · YouTube · Tracks · instrumental jazz · 2 matches', { exact: true })).toBeVisible();
+    await expect(youtube.getByText('Quiet Horizon')).toBeVisible();
+    const search = { type: 'track', source: 'youtube', query: 'instrumental jazz' };
+    expect(searches).toEqual([search]);
+    expect(imports).toEqual([]);
+    const add = youtube.getByRole('button', { name: 'Add to library' });
+    await expect(add.last()).toBeInViewport({ ratio: 1 });
+    await expect(add.last()).toBeDisabled();
+    const preview = youtube.getByRole('button', { name: 'Preview the tracks of "Quiet Horizon"' });
+    await expect(preview).toHaveAttribute('aria-expanded', 'false');
+    expect(previews).toEqual([]);
+    await preview.press('Enter');
+    await expect(youtube.getByText('This video is no longer available')).toBeVisible();
+    await youtube.getByRole('button', { name: 'Try again' }).press('Enter');
+    const segments = youtube.getByRole('list', { name: 'Tracks of "Quiet Horizon"' });
+    await expect(segments.getByRole('listitem')).toHaveCount(2);
+    await expect(segments.getByText('After dark')).toBeVisible();
+    await expect(segments.getByText('1:30 – 3:50')).toBeInViewport({ ratio: 1 });
+    await expect(preview).toBeInViewport({ ratio: 1 });
+    await preview.press('Enter');
+    await expect(segments).toHaveCount(0);
+    await preview.click();
+    await expect(segments).toBeVisible();
+    expect(previews).toEqual([{ url: origin }, { url: origin }]);
+    expect(imports).toEqual([]);
+    await preview.click();
+    await add.first().click();
+    await expect(add.first()).toBeDisabled();
+    await expect.poll(() => imports).toEqual([{ url: origin }]);
+    await listener.keyboard.press('Escape');
+    await open.click();
+    await expect(youtube.getByText('Quiet Horizon')).toBeVisible();
+    await expect(add.first()).toBeDisabled();
+    expect(searches).toEqual([search]);
+    await ask('Find ambient music on YouTube instead');
+    const ambient = chat.getByRole('region', { name: 'YouTube · Tracks · ambient music' });
+    await ambient.getByRole('button', { name: 'Try again' }).click();
+    await expect(ambient.getByText('Quiet Horizon')).toBeVisible();
+    await expect(ambient.getByRole('button', { name: 'Add to library' }).first()).toBeDisabled();
+    expect(searches).toEqual([search, { ...search, query: 'ambient music' }]);
+    expect(imports).toEqual([{ url: origin }]);
+    await listener.route(
+      '**/api/ask-melody',
+      async (route) => {
+        const response = await route.fetch();
+        const json = await response.json();
+        expect(json.blocks).toEqual([{ type: 'ExternalSearch', props: { query: 'jazz', results: [] } }]);
+        json.blocks[0].props.results = [soundcloud, bandcamp];
+        await route.fulfill({ response, json });
+      },
+      { times: 1 },
+    );
+    await ask('Find me some jazz');
+    const all = chat.getByRole('region', { name: 'All sources · Tracks · jazz' });
+    await expect(all.getByRole('img', { name: 'SoundCloud' })).toBeVisible();
+    await expect(all.getByRole('img', { name: 'Bandcamp' })).toBeVisible();
+    expect(searches).toHaveLength(2);
+    expect(JSON.parse(replies.at(-1) as string)).toEqual({ blocks: [{ type: 'ExternalSearch', props: { query: 'ambient music', source: 'youtube' } }] });
+    await ask('Only on SoundCloud');
+    const scoped = chat.getByRole('region', { name: 'SoundCloud · Tracks · jazz' });
+    await scoped.getByRole('button', { name: 'Try again' }).click();
+    expect(JSON.parse(replies.at(-1) as string)).toEqual({ blocks: [{ type: 'ExternalSearch', props: { query: 'jazz' } }] });
+    await expect(scoped.getByText('Sunset Drive')).toBeVisible();
+    await expect(scoped.getByRole('button', { name: /Preview the tracks/ })).toHaveCount(0);
+    const marks = scoped.getByRole('img', { name: 'SoundCloud' }).or(scoped.getByRole('button'));
+    await expect(marks).toHaveCount(3);
+    const centers = await marks.evaluateAll((elements) =>
+      elements.map((element) => {
+        const { top, height } = element.getBoundingClientRect();
+        return top + height / 2;
+      }),
+    );
+    expect(Math.max(...centers) - Math.min(...centers)).toBeLessThan(1);
+    await expect(scoped.getByText('First Light')).toHaveCount(0);
+    await expect(all.getByText('First Light')).toBeVisible();
+    await ask('Find a jazz album on Bandcamp');
+    const album = chat.getByRole('region', { name: 'Bandcamp · Albums · jazz' });
+    await album.getByRole('button', { name: 'Try again' }).click();
+    await expect(album.getByText('Midnight Studio')).toBeVisible();
+    await expect(album.getByRole('button', { name: 'Add to library' })).toBeEnabled();
+    await ask('Find a jazz artist on Bandcamp');
+    const artist = chat.getByRole('region', { name: 'Bandcamp · Artists · jazz' });
+    await artist.getByRole('button', { name: 'Try again' }).click();
+    await expect(artist.getByText('Night Quartet')).toBeVisible();
+    await expect(album.getByText('Midnight Studio')).toBeVisible();
+    for (const type of ['soundcloud', 'bandcamp', 'spotify']) {
+      await api.create('connections', { type, user: user.id, enabled: true, config: { token: 'private-connection-secret' } });
+    }
+    await ask('Look up a jazz playlist on Spotify');
+    const playlist = chat.getByRole('region', { name: 'Spotify · Playlists · jazz' });
+    await playlist.getByRole('button', { name: 'Try again' }).click();
+    await expect(playlist.getByText('Jazz picks')).toBeVisible();
+    await expect(playlist.getByRole('button', { name: 'Add to library' })).toHaveCount(0);
+    expect(instructions).toContain('SoundCloud (id: soundcloud): track');
+    expect(instructions).toContain('Bandcamp (id: bandcamp): track, album, artist');
+    expect(instructions).not.toContain('id: spotify');
+    expect(instructions).not.toContain('private-connection-secret');
+    expect(searches.slice(2)).toEqual([
+      { type: 'track', query: 'jazz', source: 'soundcloud' },
+      { type: 'album', query: 'jazz', source: 'bandcamp' },
+      { type: 'artist', query: 'jazz', source: 'bandcamp' },
+      { type: 'playlist', query: 'jazz', source: 'spotify' },
+    ]);
+    expect(imports).toEqual([{ url: origin }]);
     await api.update('users', user.id as string, { preferences: { regional: { language: 'fr' } } });
     await listener.reload();
     await open.click();
@@ -437,6 +595,20 @@ function reply(prompt: string) {
       return [{ type: 'Playlist', props: { title: 'Deep cuts', artists: ['Missing Artist'] } }];
     case 'Mix':
       return [{ type: 'Playlist', props: { title: 'Recent picks', fromYear: 2024 } }];
+    case 'Find new music on YouTube':
+      return [{ type: 'ExternalSearch', props: { query: 'instrumental jazz', source: 'youtube' } }];
+    case 'Find ambient music on YouTube instead':
+      return [{ type: 'ExternalSearch', props: { query: 'ambient music', source: 'youtube' } }];
+    case 'Find me some jazz':
+      return [{ type: 'ExternalSearch', props: { query: 'jazz' } }];
+    case 'Only on SoundCloud':
+      return [{ type: 'ExternalSearch', props: { query: 'jazz', source: 'soundcloud' } }];
+    case 'Find a jazz album on Bandcamp':
+      return [{ type: 'ExternalSearch', props: { query: 'jazz', source: 'bandcamp', kind: 'album' } }];
+    case 'Find a jazz artist on Bandcamp':
+      return [{ type: 'ExternalSearch', props: { query: 'jazz', source: 'bandcamp', kind: 'artist' } }];
+    case 'Look up a jazz playlist on Spotify':
+      return [{ type: 'ExternalSearch', props: { query: 'jazz', source: 'spotify', kind: 'playlist' } }];
     case 'That ranking surprises me!':
       return [{ type: 'Text', props: { text: 'Who did you expect to see first?' } }];
     case 'My stats':

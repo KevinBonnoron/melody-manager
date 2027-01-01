@@ -51,13 +51,19 @@ const (
 	codeCredentialsRequired = "CREDENTIALS_REQUIRED"
 )
 
-// SearchProviders queries every enabled provider that supports search and that the user can
-// use, marking results already present in the library.
-func SearchProviders(ctx context.Context, app core.App, reg *providers.Registry, query string, typ domain.SearchResultType, userID string) ([]domain.SearchResult, []ProviderError) {
+func CanSearch(app core.App, userID string, mf providers.Manifest) bool {
+	return len(mf.SearchTypes) > 0 && slices.Contains(mf.Features, "search") && pbx.ProviderUsable(app, userID, mf.ID, "search")
+}
+
+// SearchProviders searches one usable source, or all usable sources when source is empty.
+func SearchProviders(ctx context.Context, app core.App, reg *providers.Registry, query string, typ domain.SearchResultType, userID, source string) ([]domain.SearchResult, []ProviderError, error) {
 	var out []domain.SearchResult
 	errs := make([]ProviderError, 0)
 	for _, mf := range providers.Manifests() {
-		if !slices.Contains(mf.Features, "search") || !pbx.ProviderUsable(app, userID, mf.ID, "search") {
+		if source != "" && mf.ID != source {
+			continue
+		}
+		if !slices.Contains(mf.SearchTypes, string(typ)) || !CanSearch(app, userID, mf) {
 			continue
 		}
 		s := reg.Searcher(mf.ID)
@@ -69,6 +75,11 @@ func SearchProviders(ctx context.Context, app core.App, reg *providers.Registry,
 		if err != nil {
 			if code := authErrorCode(mf.ID, err); code != "" {
 				errs = append(errs, ProviderError{Provider: mf.ID, Code: code})
+				if source != "" {
+					return nil, errs, nil
+				}
+			} else if source != "" {
+				return nil, nil, err
 			} else {
 				app.Logger().Warn("provider search failed", "provider", mf.ID, "error", err)
 			}
@@ -77,9 +88,42 @@ func SearchProviders(ctx context.Context, app core.App, reg *providers.Registry,
 		for i := range results {
 			results[i].InLibrary = inLibrary(app, results[i].Origin)
 		}
+		if source != "" {
+			return results, errs, nil
+		}
 		out = append(out, results...)
 	}
-	return out, errs
+	if source != "" {
+		return nil, nil, ErrProviderUnavailable
+	}
+	return out, errs, nil
+}
+
+func SearchResults(results []domain.SearchResult) []map[string]any {
+	mapped := make([]map[string]any, 0, len(results))
+	for _, r := range results {
+		m := map[string]any{
+			"type":          string(r.Type),
+			"provider":      r.Source,
+			"origin":        r.Origin,
+			"coverUrl":      r.CoverURL,
+			"libraryStatus": map[string]any{"isInLibrary": r.InLibrary},
+		}
+		if r.Type == domain.ResultTrack {
+			m["title"] = r.Title
+			m["artist"] = r.Subtitle
+			m["duration"] = r.Duration
+		} else {
+			m["name"] = r.Title
+			if r.Type == domain.ResultAlbum {
+				m["artist"] = r.Subtitle
+			} else if r.Type == domain.ResultPlaylist {
+				m["owner"] = r.Subtitle
+			}
+		}
+		mapped = append(mapped, m)
+	}
+	return mapped
 }
 
 func authErrorCode(provider string, err error) string {

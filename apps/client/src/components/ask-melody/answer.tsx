@@ -3,10 +3,11 @@ import { defineRegistry, JSONUIProvider, Renderer } from '@json-render/react';
 import { schema } from '@json-render/react/schema';
 import { z } from 'zod';
 import { cn } from '@/lib/utils';
+import { ExternalSearch } from './external-search';
 import { ListeningSummary } from './listening-summary';
 import { MusicResults } from './music-results';
 import { Playlist } from './playlist';
-import { type Answer, albumProps, artistProps, playlistProps, statsProps, textProps, trackProps } from './response';
+import { type Answer, albumProps, artistProps, externalSearchProps, playlistProps, statsProps, textProps, trackProps } from './response';
 
 const catalog = defineCatalog(schema, {
   components: {
@@ -15,6 +16,7 @@ const catalog = defineCatalog(schema, {
     Artists: { props: artistProps, description: 'Discover or find artists' },
     Albums: { props: albumProps, description: 'Discover or find albums' },
     Tracks: { props: trackProps, description: 'Find tracks in the library' },
+    ExternalSearch: { props: externalSearchProps, description: 'Search connected music sources' },
     Stats: { props: statsProps, description: 'Local listening insights' },
     Playlist: { props: playlistProps, description: 'A selection from the listener’s library' },
   },
@@ -32,6 +34,7 @@ const { registry } = defineRegistry(catalog, {
     Artists: ({ props }) => <MusicResults kind="artist" {...props} />,
     Albums: ({ props }) => <MusicResults kind="album" {...props} />,
     Tracks: ({ props }) => <MusicResults kind="track" {...props} />,
+    ExternalSearch: ({ props }) => <ExternalSearch {...props} />,
     Stats: ({ props }) => <ListeningSummary {...props} />,
     Playlist: ({ props }) => <Playlist {...props} />,
   },

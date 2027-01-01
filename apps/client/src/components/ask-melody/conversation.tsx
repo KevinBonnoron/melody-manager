@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button';
 import { DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { MelodyAnswer, MessageBubble } from './answer';
+import { ChatSearchContext, useChatSearch } from './external-search';
 import { type LibraryAccess, LibraryAccessButton } from './library-access';
 import { answer } from './response';
 import { SearchActivity } from './search-activity';
@@ -80,6 +81,7 @@ export default function Conversation({ open, retryStatus, revision, access, onAc
   const [expired, setExpired] = useState(false);
   const [pending, setPending] = useState<{ resolve: (granted: boolean) => void }>();
   const declined = useRef(false);
+  const external = useChatSearch();
   const shared = useRef(access !== 'off');
   useLayoutEffect(() => {
     shared.current = access !== 'off';
@@ -133,6 +135,7 @@ export default function Conversation({ open, retryStatus, revision, access, onAc
   function clearConversation() {
     context.current = undefined;
     setExpired(false);
+    external.clear();
     clear();
   }
 
@@ -237,29 +240,31 @@ export default function Conversation({ open, retryStatus, revision, access, onAc
             </div>
           </div>
         )}
-        {messages.map((message) => (
-          <div key={message.id} ref={!isLoading && message === messages[messages.length - 1] ? revealTurn : undefined} className="space-y-3">
-            {message.parts.map((part) => {
-              if (message.role === 'user' && part.type === 'text') {
-                return (
-                  <MessageBubble key={part.type} user>
-                    {part.content}
-                  </MessageBubble>
-                );
-              }
-              if (part.type === 'tool-call' && part.name === 'searchLibrary' && part.input) {
-                const info = part.metadata;
-                if (info && typeof info === 'object' && 'total' in info && typeof info.total === 'number') {
-                  return <SearchActivity key={part.id} search={part.input} total={info.total} />;
+        <ChatSearchContext value={external}>
+          {messages.map((message) => (
+            <div key={message.id} ref={!isLoading && message === messages[messages.length - 1] ? revealTurn : undefined} className="space-y-3">
+              {message.parts.map((part) => {
+                if (message.role === 'user' && part.type === 'text') {
+                  return (
+                    <MessageBubble key={part.type} user>
+                      {part.content}
+                    </MessageBubble>
+                  );
                 }
-              }
-              if (part.type === 'structured-output' && part.status === 'complete') {
-                return <MelodyAnswer key={part.type} blocks={part.data.blocks} />;
-              }
-              return null;
-            })}
-          </div>
-        ))}
+                if (part.type === 'tool-call' && part.name === 'searchLibrary' && part.input) {
+                  const info = part.metadata;
+                  if (info && typeof info === 'object' && 'total' in info && typeof info.total === 'number') {
+                    return <SearchActivity key={part.id} search={part.input} total={info.total} />;
+                  }
+                }
+                if (part.type === 'structured-output' && part.status === 'complete') {
+                  return <MelodyAnswer key={part.type} blocks={part.data.blocks} />;
+                }
+                return null;
+              })}
+            </div>
+          ))}
+        </ChatSearchContext>
         {pending ? (
           <div key="access" ref={revealTurn} className="max-w-lg space-y-3 rounded-2xl rounded-bl-sm bg-muted px-4 py-3">
             <p className="text-sm">{t('AskMelody.requestAccess')}</p>

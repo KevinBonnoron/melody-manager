@@ -160,7 +160,7 @@ func Register(se *core.ServeEvent, deps *app.Deps) {
 	registerPlayer(se, g, deps)
 	registerArtwork(g, deps)
 	registerOIDC(g)
-	registerAskMelody(g)
+	registerAskMelody(g, deps.Registry)
 
 	g.DELETE("/sessions/current", signOutCurrentSession)
 	g.DELETE("/sessions/{id}", revokeAuthSession)
@@ -274,7 +274,13 @@ func Register(se *core.ServeEvent, deps *app.Deps) {
 		if typ == "" {
 			typ = domain.ResultTrack
 		}
-		results, provErrs := services.SearchProviders(e.Request.Context(), e.App, deps.Registry, body.Query, typ, userID(e))
+		results, provErrs, err := services.SearchProviders(e.Request.Context(), e.App, deps.Registry, body.Query, typ, userID(e), body.Source)
+		if errors.Is(err, services.ErrProviderUnavailable) {
+			return e.ForbiddenError("providerUnavailable", err)
+		}
+		if err != nil {
+			return e.Error(http.StatusBadGateway, "Search failed.", err)
+		}
 		return e.JSON(http.StatusOK, toSearchResponse(results, provErrs))
 	})
 
@@ -1098,26 +1104,8 @@ func union(a, b []string) []string {
 }
 
 func toSearchResponse(results []domain.SearchResult, provErrs []services.ProviderError) map[string]any {
-	mapped := make([]map[string]any, 0, len(results))
-	for _, r := range results {
-		m := map[string]any{
-			"type":          string(r.Type),
-			"provider":      r.Source,
-			"origin":        r.Origin,
-			"coverUrl":      r.CoverURL,
-			"libraryStatus": map[string]any{"isInLibrary": r.InLibrary},
-		}
-		if r.Type == domain.ResultTrack {
-			m["title"] = r.Title
-			m["artist"] = r.Subtitle
-			m["duration"] = r.Duration
-		} else {
-			m["name"] = r.Title
-		}
-		mapped = append(mapped, m)
-	}
 	if provErrs == nil {
 		provErrs = []services.ProviderError{}
 	}
-	return map[string]any{"results": mapped, "providerErrors": provErrs}
+	return map[string]any{"results": services.SearchResults(results), "providerErrors": provErrs}
 }
