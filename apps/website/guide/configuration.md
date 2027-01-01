@@ -97,12 +97,29 @@ keeps your conversation and draft in memory in this tab. Reopen Ask Melody
 to continue. **New conversation**, reloading the tab or signing out clears
 the thread. If the server restarts, start a new conversation to continue.
 
+**Library access** is off by default. Melody can ask in the conversation
+before recommending music. **No access** keeps the catalog
+private from the AI. Melody Manager can still build playlists on your server.
+If no tracks match, review the filters and choose **Try without filters**.
+Choose **This conversation** to share until you start a new conversation,
+reload, close the tab or sign out. Closing Ask Melody before sending a message
+also ends temporary access. Once you have sent a message, reopening the same
+conversation keeps its permission. **Always on this device** remembers your
+choice across conversations for your account. With permission the assistant can search your entire
+catalog by keyword, artist, album, genre or year. No catalog sample is sent
+with your question. Each lookup returns the match count and up to 12 matching
+titles with artists, albums, genres and years. The assistant can refine or page
+through results, up to four lookups per question. Audio, ratings and listening
+history are not included. **Off** stops sharing and clears the conversation.
 To stop using Ask Melody, select the shield and confirm **Withdraw consent**.
-This clears the conversation. Changing the endpoint
+This clears the conversation and revokes library access. Changing the endpoint
 or model requires fresh consent.
 
-Ask a music question, discover artists and albums, or find a track locally.
-Suggestions outside your library open a search when selected.
+Ask a music question, discover artists and albums, find a track or explore
+your listening habits. Melody Manager looks up your music and statistics on your server.
+Suggestions outside your library open a search when selected. For a playlist,
+try “Make me a 30-minute mix of my recent additions”, then “Only my favorites”.
+Nothing plays or gets saved until you choose an action.
 
 ## Sign-in with OIDC
 

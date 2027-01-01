@@ -51,7 +51,7 @@ func (cfg Config) Test(ctx context.Context) error {
 	_, err := cfg.complete(ctx, []message{
 		{Role: "system", Content: instructions},
 		{Role: "user", Content: "Recommend two jazz artists for a quiet evening."},
-	})
+	}, libraryPrivate)
 	return err
 }
 
@@ -80,6 +80,12 @@ type Block struct {
 
 type answer struct {
 	Blocks []Block `json:"blocks"`
+}
+
+type reply struct {
+	*answer
+	SearchLibrary        *libraryQuery `json:"searchLibrary,omitempty"`
+	RequestLibraryAccess *bool         `json:"requestLibraryAccess,omitempty"`
 }
 
 var errSchemaUnsupported = errors.New("provider rejected response format")
@@ -119,7 +125,7 @@ func (cfg Config) request(ctx context.Context, method, path string, body io.Read
 	return nil
 }
 
-func (cfg Config) complete(ctx context.Context, messages []message) (*answer, error) {
+func (cfg Config) complete(ctx context.Context, messages []message, mode libraryMode) (*reply, error) {
 	var completion struct {
 		Choices []struct {
 			Message      message `json:"message"`
@@ -137,7 +143,7 @@ func (cfg Config) complete(ctx context.Context, messages []message) (*answer, er
 		}
 		return cfg.request(ctx, http.MethodPost, "/chat/completions", bytes.NewReader(payload), 128<<10, &completion)
 	}
-	err := send(format)
+	err := send(formats[mode])
 	if errors.Is(err, errSchemaUnsupported) {
 		err = send(json.RawMessage(`{"type":"json_object"}`))
 	}
@@ -164,9 +170,23 @@ func (cfg Config) complete(ctx context.Context, messages []message) (*answer, er
 	var output struct {
 		answer
 		Block
+		SearchLibrary        libraryQuery `json:"searchLibrary"`
+		RequestLibraryAccess bool         `json:"requestLibraryAccess"`
 	}
 	if err := json.Unmarshal([]byte(content), &output); err != nil {
 		return nil, errors.New("model output is not a JSON object")
+	}
+	if output.RequestLibraryAccess {
+		if mode != libraryAsk || output.SearchLibrary != nil || output.Blocks != nil || output.Type != "" {
+			return nil, errors.New("invalid library access request")
+		}
+		return &reply{RequestLibraryAccess: &output.RequestLibraryAccess}, nil
+	}
+	if output.SearchLibrary != nil {
+		if mode != librarySearch || !output.SearchLibrary.valid() || output.Blocks != nil || output.Type != "" {
+			return nil, errors.New("invalid or unauthorized library search")
+		}
+		return &reply{SearchLibrary: &output.SearchLibrary}, nil
 	}
 	if output.Blocks == nil && output.Type != "" {
 		output.Blocks = []Block{output.Block}
@@ -174,5 +194,5 @@ func (cfg Config) complete(ctx context.Context, messages []message) (*answer, er
 	if !output.valid() {
 		return nil, errors.New("model output violates the Ask Melody block schema")
 	}
-	return &output.answer, nil
+	return &reply{answer: &output.answer}, nil
 }

@@ -23,7 +23,10 @@ requires fresh consent. Opening the assistant, consenting and using the rest of 
 app make no request to a model.
 
 With consent, Ask Melody sends recent prompts, the previous model reply and instructions.
-Audio, listening history and ratings stay local.
+Audio, listening history and ratings stay local. Read-only catalog search requires a
+separate, revocable choice for the current conversation or this account and device. The
+permission is scoped to the configured connection. Only bounded search results are
+shared, not the whole library or a sample attached to every question.
 All clients use the same server-side conversation and tool rules. The model can
 propose only a fixed set of components. The server validates the proposal and
 resolves it for the signed-in listener. It never feeds the rendered cards back

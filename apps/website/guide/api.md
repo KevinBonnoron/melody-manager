@@ -453,10 +453,20 @@ include the opaque `context` from the last successful response. Keep it in memor
 only. The server sends at most five prompts from this conversation and the
 previous model reply, never the resolved cards. Omit `context` to start over.
 
+`libraryAccess` defaults to `off`. Use `ask` to let Melody request permission.
+On `{"requestLibraryAccess":true}`, ask the listener and resend the same turn
+with `allow` only if they agree, otherwise `off`. With permission, the server
+handles up to four searches per turn, sharing the count and up to 12 catalog
+entries per search. The optional `activity` array contains `{search, total}`
+for each lookup. Discard the context when revoking access.
+
 The final response has one to four `blocks` of type `Text`, `Artists`,
-`Albums` or `Tracks` with their `props`.
+`Albums`, `Tracks`, `Stats` or `Playlist` with their `props`.
 The server returns text first. Music cards include `results` with a `name`
-and an `id` for matches in the library.
+and an `id` for matches in the library. Playlist cards include `trackIds` and
+may offer `fallbackTrackIds` if the filters match nothing. Never start playback
+or save a playlist without an explicit user action. A `Stats` card contains a
+`summary` with totals and named rankings for the signed-in listener.
 
 `410` means the context is no longer valid. Start a new conversation.
 `409` means the provider or model changed: ask again before sending anything.

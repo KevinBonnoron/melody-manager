@@ -3,8 +3,10 @@ import { defineRegistry, JSONUIProvider, Renderer } from '@json-render/react';
 import { schema } from '@json-render/react/schema';
 import { z } from 'zod';
 import { cn } from '@/lib/utils';
+import { ListeningSummary } from './listening-summary';
 import { MusicResults } from './music-results';
-import { type Answer, albumProps, artistProps, textProps, trackProps } from './response';
+import { Playlist } from './playlist';
+import { type Answer, albumProps, artistProps, playlistProps, statsProps, textProps, trackProps } from './response';
 
 const catalog = defineCatalog(schema, {
   components: {
@@ -13,6 +15,8 @@ const catalog = defineCatalog(schema, {
     Artists: { props: artistProps, description: 'Discover or find artists' },
     Albums: { props: albumProps, description: 'Discover or find albums' },
     Tracks: { props: trackProps, description: 'Find tracks in the library' },
+    Stats: { props: statsProps, description: 'Local listening insights' },
+    Playlist: { props: playlistProps, description: 'A selection from the listener’s library' },
   },
   actions: {},
 });
@@ -28,6 +32,8 @@ const { registry } = defineRegistry(catalog, {
     Artists: ({ props }) => <MusicResults kind="artist" {...props} />,
     Albums: ({ props }) => <MusicResults kind="album" {...props} />,
     Tracks: ({ props }) => <MusicResults kind="track" {...props} />,
+    Stats: ({ props }) => <ListeningSummary {...props} />,
+    Playlist: ({ props }) => <Playlist {...props} />,
   },
 });
 

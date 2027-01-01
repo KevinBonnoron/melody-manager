@@ -1,7 +1,7 @@
 import { EventType, type StreamChunk } from '@tanstack/ai/client';
 import { type ChatFetcherInput, type ChatFetcherOptions, useChat } from '@tanstack/ai-react';
-import { ArrowUp, Compass, Loader2, MessageSquarePlus, Search, ShieldOff, Sparkles } from 'lucide-react';
-import { useId, useRef, useState } from 'react';
+import { ArrowUp, ChartNoAxesColumn, Compass, ListMusic, Loader2, MessageSquarePlus, Search, ShieldOff, Sparkles } from 'lucide-react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { HttpError } from 'universal-client';
 import { askMelodyClient } from '@/clients/ask-melody.client';
@@ -11,7 +11,9 @@ import { Button } from '@/components/ui/button';
 import { DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { MelodyAnswer, MessageBubble } from './answer';
+import { type LibraryAccess, LibraryAccessButton } from './library-access';
 import { answer } from './response';
+import { SearchActivity } from './search-activity';
 
 function revealTurn(node: HTMLDivElement | null) {
   if (node?.parentElement) {
@@ -20,19 +22,42 @@ function revealTurn(node: HTMLDivElement | null) {
 }
 
 interface Props {
+  open: boolean;
   retryStatus?: () => void;
   revision: string;
+  access: LibraryAccess;
+  onAccessChange: (access: LibraryAccess) => void;
   onRevoke: () => void;
 }
 
-async function* askMelody(revision: string, context: { current: string | undefined }, { messages, threadId, runId }: ChatFetcherInput, { signal }: ChatFetcherOptions): AsyncGenerator<StreamChunk> {
+type RequestAccess = (signal: AbortSignal) => Promise<boolean>;
+
+async function* askMelody(revision: string, context: { current: string | undefined }, shared: boolean, requestAccess: RequestAccess | undefined, { messages, threadId, runId }: ChatFetcherInput, { signal }: ChatFetcherOptions): AsyncGenerator<StreamChunk> {
   const prompt = messages[messages.length - 1]?.parts.find((part) => part.type === 'text')?.content;
   if (!prompt) {
     throw new Error('Missing prompt');
   }
   yield { type: EventType.RUN_STARTED, threadId, runId };
   const request = { revision, prompt, context: context.current };
-  const reply = await askMelodyClient.ask(request, signal);
+  let reply = await askMelodyClient.ask({ ...request, libraryAccess: shared ? 'allow' : requestAccess ? 'ask' : 'off' }, signal);
+  if ('requestLibraryAccess' in reply) {
+    if (!requestAccess) {
+      throw new Error('Unexpected access request');
+    }
+    const granted = await requestAccess(signal);
+    signal.throwIfAborted();
+    reply = await askMelodyClient.ask({ ...request, libraryAccess: granted ? 'allow' : 'off' }, signal);
+    if ('requestLibraryAccess' in reply) {
+      throw new Error('Repeated access request');
+    }
+  }
+  for (const [index, result] of (reply.activity ?? []).entries()) {
+    const toolCallId = `${runId}:search:${index}`;
+    yield { type: EventType.TOOL_CALL_START, toolCallId, toolCallName: 'searchLibrary', parentMessageId: runId, metadata: { total: result.total } };
+    yield { type: EventType.TOOL_CALL_ARGS, toolCallId, delta: JSON.stringify(result.search) };
+    yield { type: EventType.TOOL_CALL_END, toolCallId, input: result.search };
+    yield { type: EventType.TOOL_CALL_RESULT, toolCallId, messageId: `${toolCallId}:result`, content: String(result.total) };
+  }
   signal.throwIfAborted();
   const object = answer.parse({ blocks: reply.blocks });
   context.current = reply.context;
@@ -43,18 +68,51 @@ async function* askMelody(revision: string, context: { current: string | undefin
 
 const suggestions = [
   ['discover', Compass],
+  ['insights', ChartNoAxesColumn],
   ['find', Search],
+  ['mix', ListMusic],
 ] as const;
 
-export default function Conversation({ retryStatus, revision, onRevoke }: Props) {
+export default function Conversation({ open, retryStatus, revision, access, onAccessChange, onRevoke }: Props) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState('');
   const context = useRef<string | undefined>(undefined);
   const [expired, setExpired] = useState(false);
+  const [pending, setPending] = useState<{ resolve: (granted: boolean) => void }>();
+  const declined = useRef(false);
+  const shared = useRef(access !== 'off');
+  useLayoutEffect(() => {
+    shared.current = access !== 'off';
+  }, [access]);
   const input = useRef<HTMLTextAreaElement>(null);
+  const requestAccess: RequestAccess = (signal) =>
+    new Promise((resolve, reject) => {
+      signal.throwIfAborted();
+      const abort = () => {
+        setPending(undefined);
+        reject(signal.reason);
+      };
+      signal.addEventListener('abort', abort, { once: true });
+      setPending({
+        resolve: (granted) => {
+          signal.removeEventListener('abort', abort);
+          setPending(undefined);
+          resolve(granted);
+        },
+      });
+    });
+
+  function decide(mode: LibraryAccess) {
+    declined.current = mode === 'off';
+    if (!declined.current) {
+      onAccessChange(mode);
+    }
+    pending?.resolve(!declined.current);
+  }
+
   const { messages, sendMessage, clear, reload, error, isLoading } = useChat({
     threadId: useId(),
-    fetcher: (request, options) => askMelody(revision, context, request, options),
+    fetcher: (request, options) => askMelody(revision, context, shared.current, shared.current || declined.current ? undefined : requestAccess, request, options),
     outputSchema: answer,
     queue: 'drop',
     onError: (cause) => {
@@ -66,6 +124,12 @@ export default function Conversation({ retryStatus, revision, onRevoke }: Props)
     },
   });
 
+  useLayoutEffect(() => {
+    if (!open && messages.length === 0 && access === 'conversation') {
+      onAccessChange('off');
+    }
+  }, [open, messages.length, access, onAccessChange]);
+
   function clearConversation() {
     context.current = undefined;
     setExpired(false);
@@ -74,6 +138,10 @@ export default function Conversation({ retryStatus, revision, onRevoke }: Props)
 
   function resetConversation() {
     setDraft('');
+    declined.current = false;
+    if (access === 'conversation') {
+      onAccessChange('off');
+    }
     clearConversation();
     input.current?.focus();
   }
@@ -111,6 +179,18 @@ export default function Conversation({ retryStatus, revision, onRevoke }: Props)
             <span className="sm:hidden">{t('AskMelody.resetShort')}</span>
           </Button>
         )}
+        <LibraryAccessButton
+          value={access}
+          disabled={isLoading}
+          onChange={(mode) => {
+            declined.current = mode === 'off';
+            if (mode === 'off' && access !== 'off') {
+              setDraft('');
+              clearConversation();
+            }
+            onAccessChange(mode);
+          }}
+        />
         <AlertDialog>
           <Tooltip>
             <TooltipTrigger asChild>
@@ -167,6 +247,12 @@ export default function Conversation({ retryStatus, revision, onRevoke }: Props)
                   </MessageBubble>
                 );
               }
+              if (part.type === 'tool-call' && part.name === 'searchLibrary' && part.input) {
+                const info = part.metadata;
+                if (info && typeof info === 'object' && 'total' in info && typeof info.total === 'number') {
+                  return <SearchActivity key={part.id} search={part.input} total={info.total} />;
+                }
+              }
               if (part.type === 'structured-output' && part.status === 'complete') {
                 return <MelodyAnswer key={part.type} blocks={part.data.blocks} />;
               }
@@ -174,11 +260,29 @@ export default function Conversation({ retryStatus, revision, onRevoke }: Props)
             })}
           </div>
         ))}
-        {isLoading && (
-          <div ref={revealTurn} className="flex items-center gap-2 text-sm text-muted-foreground">
-            <Loader2 className="size-4 animate-spin" />
-            {t('AskMelody.thinking')}
+        {pending ? (
+          <div key="access" ref={revealTurn} className="max-w-lg space-y-3 rounded-2xl rounded-bl-sm bg-muted px-4 py-3">
+            <p className="text-sm">{t('AskMelody.requestAccess')}</p>
+            <p className="text-xs leading-relaxed text-muted-foreground">{t('AskMelody.librarySharing')}</p>
+            <div className="flex flex-wrap gap-1.5 sm:gap-2 max-sm:[&>button]:px-2 max-sm:[&>button]:text-xs">
+              <Button size="sm" onClick={() => decide('conversation')}>
+                {t('AskMelody.accessConversation')}
+              </Button>
+              <Button size="sm" variant="outline" title={t('AskMelody.accessAlways')} onClick={() => decide('always')}>
+                {t('AskMelody.alwaysShort')}
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => decide('off')}>
+                {t('AskMelody.continuePrivate')}
+              </Button>
+            </div>
           </div>
+        ) : (
+          isLoading && (
+            <div ref={revealTurn} className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Loader2 className="size-4 animate-spin" />
+              {t('AskMelody.thinking')}
+            </div>
+          )
         )}
       </div>
       <form
