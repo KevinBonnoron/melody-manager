@@ -48,7 +48,7 @@ func runAuth(ctx context.Context, args []string, input io.Reader, out io.Writer)
 		return fmt.Errorf("usage: melody auth %s", args[0])
 	}
 	if args[0] == "logout" {
-		return logout(out)
+		return logout(ctx, out)
 	}
 	c, account, err := authenticatedClient(ctx)
 	if err != nil {
@@ -223,19 +223,45 @@ func readLine(in *bufio.Reader) (string, error) {
 	return strings.TrimSuffix(strings.TrimSuffix(value, "\n"), "\r"), nil
 }
 
-func logout(out io.Writer) error {
-	path, err := configPath(sessionFile)
+func logout(ctx context.Context, out io.Writer) error {
+	session, err := loadSession()
+	if err == nil {
+		err = newClient(session).signOut(ctx)
+	} else {
+		err = removeSession()
+	}
 	if err != nil {
-		return err
-	}
-	if session, loadErr := loadSession(); loadErr == nil {
-		if err := newClient(session).send(http.MethodDelete, "/api/sessions/current", nil, nil); err != nil {
-			return fmt.Errorf("server sign-out failed: %w", err)
-		}
-	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	_, err = fmt.Fprintln(out, "Signed out.")
 	return err
+}
+
+func (c *client) signOut(ctx context.Context) error {
+	if err := c.sendContext(ctx, http.MethodDelete, "/api/sessions/current", nil, nil); err != nil {
+		return fmt.Errorf("server sign-out failed: %w", err)
+	}
+	// A second terminal may have signed in since this player started.
+	session, err := loadSession()
+	if errors.Is(err, errNotLoggedIn) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if session.Token != c.token || strings.TrimRight(session.Server, "/") != c.server {
+		return nil
+	}
+	return removeSession()
+}
+
+func removeSession() error {
+	path, err := configPath(sessionFile)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }

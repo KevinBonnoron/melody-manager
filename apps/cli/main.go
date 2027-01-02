@@ -291,14 +291,8 @@ func (m *playerModel) Init() tea.Cmd {
 		watchSharedState(m.ctx, m.client, m.sharedEvents)
 	}()
 	return tea.Batch(
-		func() tea.Msg {
-			library, err := loadLibrary(m.client)
-			return libraryLoaded{library, err}
-		},
-		func() tea.Msg {
-			ratings, err := loadTrackRatings(m.client)
-			return ratingsLoaded{ratings: ratings, err: err}
-		},
+		m.reloadLibrary,
+		m.reloadRatings,
 		m.waitShared(),
 		m.checkAsk(),
 		m.startAnimation(),
@@ -888,6 +882,16 @@ func (m *playerModel) playIDs(ids []string) tea.Cmd {
 	}
 }
 
+func (m *playerModel) reloadLibrary() tea.Msg {
+	library, err := loadLibrary(m.client)
+	return libraryLoaded{library, err}
+}
+
+func (m *playerModel) reloadRatings() tea.Msg {
+	ratings, err := loadTrackRatings(m.client)
+	return ratingsLoaded{ratings: ratings, err: err}
+}
+
 func (m *playerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.ensureComponents()
 	switch msg := msg.(type) {
@@ -896,8 +900,7 @@ func (m *playerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case askAnswered:
 		return m, m.askAnswered(msg)
 	case askApplied:
-		m.askApplied(msg)
-		return m, nil
+		return m, m.askApplied(msg)
 	case spinner.TickMsg:
 		m.animationRunning = false
 		m.animationFrame++
@@ -957,7 +960,7 @@ func (m *playerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = "Track " + msg.rating.Value + "d."
 		}
 		if m.ask.mode == askApplying && m.ask.selected.kind == "player" && m.ask.selected.target == msg.trackID {
-			m.askApplied(askApplied{msg.err})
+			return m, m.askApplied(askApplied{err: msg.err})
 		}
 	case artworkMsg:
 		return m, m.updateArtwork(msg)

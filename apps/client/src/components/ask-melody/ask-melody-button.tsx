@@ -1,5 +1,5 @@
-import { Loader2, Sparkles } from 'lucide-react';
-import { Component, lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { Sparkles } from 'lucide-react';
+import { Component, type ComponentProps, lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { type AskProvider, askMelodyClient } from '@/clients/ask-melody.client';
 import { NewBadge, useNewFeature } from '@/components/atoms/new-feature';
@@ -11,7 +11,7 @@ import { config } from '@/lib/config';
 import { readPreference, writePreference } from '@/lib/preference-cache';
 import { getModifierKey } from '@/lib/utils';
 import { AskSettingsButton } from './ask-settings-button';
-import type { LibraryAccess } from './library-access';
+import { ConversationPanel } from './conversation-panel';
 
 const Conversation = lazy(() => import('./conversation'));
 
@@ -27,9 +27,32 @@ class AssistantBoundary extends Component<{ children: ReactNode; fallback: React
   }
 }
 
+function ConversationDialog(props: Omit<ComponentProps<typeof Conversation>, 'panel'>) {
+  const [panel, setPanel] = useState<HTMLDivElement | null>(null);
+  return (
+    <>
+      <DialogContent
+        ref={setPanel}
+        showCloseButton={false}
+        aria-describedby={undefined}
+        className="z-[200] flex h-dvh max-w-full flex-col gap-0 overflow-hidden rounded-none border-0 p-0 pt-[env(safe-area-inset-top)] motion-safe:data-[state=open]:slide-in-from-bottom-3 motion-safe:data-[state=open]:duration-300 motion-safe:data-[state=open]:ease-out motion-reduce:animate-none! sm:h-auto sm:max-h-[85dvh] sm:max-w-[min(42rem,92vw)] sm:rounded-2xl sm:border sm:has-[[data-chat-active]]:h-[min(76dvh,680px)]"
+        onOpenAutoFocus={(event) => {
+          if (window.matchMedia('(pointer: fine)').matches) {
+            event.preventDefault();
+          }
+        }}
+      />
+      {/* The session outlives the Radix portal so closing the dialog keeps drafts and in-flight replies. */}
+      <Suspense fallback={<ConversationPanel panel={panel} />}>
+        <Conversation {...props} panel={panel} />
+      </Suspense>
+    </>
+  );
+}
+
 export function AskMelodyButton() {
   const user = useAuthUser();
-  return <Assistant key={user.id} preference={`melody-manager-ask:v2:${config.server.url}:${user.id}`} admin={user.role === 'admin'} />;
+  return <Assistant key={user.id} preference={`melody-manager-ask:v3:${config.server.url}:${user.id}`} admin={user.role === 'admin'} />;
 }
 
 function Assistant({ preference, admin }: { preference: string; admin: boolean }) {
@@ -40,20 +63,17 @@ function Assistant({ preference, admin }: { preference: string; admin: boolean }
   const request = useRef<AbortController | null>(null);
   const { open, hasOpened, setOpen, handleOpenChange } = useCommandDialog(status?.configured ? 'i' : undefined);
   const { isNew } = useNewFeature('askMelody', status?.configured && open);
-  const accessKey = `${preference}:library-search`;
-  const [access, setAccess] = useState<{ revision: string | null; mode: LibraryAccess }>(() => ({ revision: readPreference(accessKey), mode: 'always' }));
 
   useEffect(() => {
     function sync(event: StorageEvent) {
-      if (event.key === preference || event.key === accessKey || event.key === null) {
+      if (event.key === preference || event.key === null) {
         setConsent(readPreference(preference));
-        setAccess({ revision: readPreference(accessKey), mode: 'always' });
         setOpen(undefined);
       }
     }
     window.addEventListener('storage', sync);
     return () => window.removeEventListener('storage', sync);
-  }, [preference, accessKey, setOpen]);
+  }, [preference, setOpen]);
 
   const refresh = useCallback(() => {
     request.current?.abort();
@@ -64,6 +84,9 @@ function Assistant({ preference, admin }: { preference: string; admin: boolean }
         if (!controller.signal.aborted) {
           setStatus(result);
           setRefreshFailed(false);
+          if (!result.configured) {
+            setOpen(undefined);
+          }
         }
       },
       () => {
@@ -72,7 +95,7 @@ function Assistant({ preference, admin }: { preference: string; admin: boolean }
         }
       },
     );
-  }, []);
+  }, [setOpen]);
 
   useEffect(() => {
     refresh();
@@ -112,19 +135,20 @@ function Assistant({ preference, admin }: { preference: string; admin: boolean }
         </Button>
       </DialogTrigger>
       {!agreed ? (
-        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-md">
-          <DialogHeader className="gap-3 text-left">
+        <DialogContent className="flex max-h-[90dvh] flex-col sm:max-w-md">
+          <DialogHeader className="min-h-0 gap-3 text-left">
             <DialogTitle className="flex items-center gap-2">
               <Sparkles className="size-5 text-primary" /> Ask Melody
             </DialogTitle>
             <DialogDescription asChild>
-              <div className="space-y-3 text-sm leading-relaxed">
+              <div className="space-y-3 overflow-y-auto overscroll-contain text-sm leading-relaxed">
                 <p className="text-foreground">{t('AskMelody.intro')}</p>
                 <p>{t('AskMelody.privacy')}</p>
+                <p>{t('AskMelody.librarySharing')}</p>
               </div>
             </DialogDescription>
           </DialogHeader>
-          <DialogFooter>
+          <DialogFooter className="shrink-0 flex-row flex-wrap justify-end">
             <DialogClose asChild>
               <Button variant="ghost">{t('AskMelody.later')}</Button>
             </DialogClose>
@@ -144,31 +168,15 @@ function Assistant({ preference, admin }: { preference: string; admin: boolean }
               </DialogContent>
             }
           >
-            <Suspense
-              fallback={
-                <DialogContent aria-describedby={undefined}>
-                  <DialogTitle className="sr-only">Ask Melody</DialogTitle>
-                  <Loader2 className="m-auto size-5 animate-spin text-muted-foreground" aria-label={t('AskMelody.thinking')} />
-                </DialogContent>
-              }
-            >
-              <Conversation
-                open={open}
-                retryStatus={refreshFailed ? refresh : undefined}
-                revision={status.revision}
-                access={access.revision === status.revision ? access.mode : 'off'}
-                onAccessChange={(mode) => {
-                  writePreference(accessKey, mode === 'always' ? status.revision : null);
-                  setAccess({ revision: status.revision, mode });
-                }}
-                onRevoke={() => {
-                  remember(null);
-                  writePreference(accessKey, null);
-                  setAccess({ revision: null, mode: 'off' });
-                  setOpen(undefined);
-                }}
-              />
-            </Suspense>
+            <ConversationDialog
+              open={open}
+              retryStatus={refreshFailed ? refresh : undefined}
+              revision={status.revision}
+              onRevoke={() => {
+                remember(null);
+                setOpen(undefined);
+              }}
+            />
           </AssistantBoundary>
         )
       )}

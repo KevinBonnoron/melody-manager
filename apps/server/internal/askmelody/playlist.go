@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf16"
 
@@ -82,8 +83,8 @@ func (index *catalogIndex) matchingOne(value any, normalizeName func(string) str
 	return index.matching([]string{term}, normalizeName)
 }
 
-func withinYears(year float64, from, to int) bool {
-	return (from == 0 || year >= float64(from)) && (to == 0 || year != 0 && year <= float64(to))
+func withinYears(year, from, to int) bool {
+	return (from == 0 || year >= from) && (to == 0 || year != 0 && year <= to)
 }
 
 func (c *Catalog) loadPlays() error {
@@ -103,7 +104,34 @@ func (c *Catalog) loadPlays() error {
 	return nil
 }
 
-func (c *Catalog) Playlist(block Block) (map[string]any, error) {
+func (c *Catalog) trackCard(block Block) (map[string]any, error) {
+	p := block.Props
+	album, _ := p["album"].(string)
+	if !rankedTracks(block) || album == "" {
+		return c.Selection(block)
+	}
+	if track, ok := p["track"].(string); ok && normalizeFilter(track) == normalizeFilter(album) {
+		p = maps.Clone(p)
+		delete(p, "track")
+		block.Props = p
+	}
+	result, err := c.Selection(block)
+	if err != nil || len(result["results"].([]musicResult)) != 0 || len(p) == 2 || len(p) == 3 && p["limit"] != nil {
+		return result, err
+	}
+	scope := map[string]any{"order": p["order"], "album": album}
+	if limit, ok := p["limit"]; ok {
+		scope["limit"] = limit
+	}
+	albumRanking, err := c.Selection(Block{Type: "Tracks", Props: scope})
+	if err != nil || len(albumRanking["results"].([]musicResult)) == 0 {
+		return result, err
+	}
+	albumRanking["albumOnly"] = true
+	return albumRanking, nil
+}
+
+func (c *Catalog) Selection(block Block) (map[string]any, error) {
 	props := block.Props
 	artistNames, genreNames := catalogStrings(props["artists"]), catalogStrings(props["genres"])
 	from, to := catalogNumber(props["fromYear"]), catalogNumber(props["toYear"])
@@ -113,7 +141,7 @@ func (c *Catalog) Playlist(block Block) (map[string]any, error) {
 	if err := c.loadRatings(); err != nil {
 		return nil, err
 	}
-	if props["order"] == "popular" || props["order"] == "forgotten" {
+	if playCountOrder(props["order"]) || props["order"] == "forgotten" {
 		if err := c.loadPlays(); err != nil {
 			return nil, err
 		}
@@ -126,32 +154,47 @@ func (c *Catalog) Playlist(block Block) (map[string]any, error) {
 	title := normalizeFilter(track)
 	liked, checkLiked := props["liked"].(bool)
 	minutes := catalogNumber(props["minutes"])
+	maxYear := time.Now().Year() + 1
 	matches := func(t *catalogTrack, rating string) bool {
-		if minutes != 0 && t.Duration == 0 || checkLiked && liked != (rating == "like") {
+		if minutes != 0 && t.Duration == 0 || checkLiked && liked != (rating == "like") || track != "" && title == "" {
 			return false
 		}
 		if albums != nil && !albums[t.Album] || !artists.intersects(t.Artists) || !genres.intersects(t.Genres) {
 			return false
 		}
-		if from != 0 || to != 0 {
-			year := t.Year
-			if year == 0 {
-				if album := c.albums.lookup(t.Album); album != nil {
-					year = album.Year
-				}
-			}
-			if !withinYears(year, from, to) {
-				return false
-			}
+		if (from != 0 || to != 0) && !withinYears(t.releaseYear(c.albums.lookup(t.Album), maxYear), from, to) {
+			return false
 		}
 		return title == "" || strings.Contains(normalizeFilter(t.Title), title)
 	}
 
-	ids := c.selectTracks(props, minutes, matches)
+	selected, tied := c.selectTracks(block, minutes, matches)
 	resolved := maps.Clone(props)
-	resolved["trackIds"] = ids
-	if len(ids) == 0 && (artists != nil || albums != nil || genres != nil || track != "" || from != 0 || to != 0 || checkLiked || minutes != 0) {
-		resolved["fallbackTrackIds"] = c.selectTracks(props, 0, nil)
+	if block.Type == "Tracks" {
+		if tied > 1 {
+			resolved["tied"] = tied
+		}
+		results := make([]musicResult, len(selected))
+		for i, r := range selected {
+			results[i] = musicResult{ID: r.track.ID, Name: r.track.Title}
+			if playCountOrder(props["order"]) {
+				results[i].Plays = c.plays[r.track.ID].Count
+			}
+		}
+		resolved["results"] = results
+		return resolved, nil
+	}
+	ids := func(rows []rankedTrack) []string {
+		ids := make([]string, len(rows))
+		for i, r := range rows {
+			ids[i] = r.track.ID
+		}
+		return ids
+	}
+	resolved["trackIds"] = ids(selected)
+	if len(selected) == 0 && (artists != nil || albums != nil || genres != nil || track != "" || from != 0 || to != 0 || checkLiked || minutes != 0) {
+		fallback, _ := c.selectTracks(block, 0, nil)
+		resolved["fallbackTrackIds"] = ids(fallback)
 	}
 	return resolved, nil
 }
@@ -175,33 +218,30 @@ type rankedTrack struct {
 	date  string
 }
 
-func (c *Catalog) selectTracks(props map[string]any, minutes int, matches func(*catalogTrack, string) bool) []string {
-	order, _ := props["order"].(string)
-	var seed uint32
-	if order == "" || order == "shuffle" {
-		seed = playlistHash(strings.TrimSpace(props["title"].(string)), 2166136261)
+func (c *Catalog) selectTracks(block Block, minutes int, matches func(*catalogTrack, string) bool) ([]rankedTrack, int) {
+	order, _ := block.Props["order"].(string)
+	title, _ := block.Props["title"].(string)
+	if order == "" && block.Type == "Playlist" {
+		order = "shuffle"
 	}
-	var ranked []rankedTrack
-	for i := range c.tracks {
-		t := &c.tracks[i]
-		rating := c.ratings[t.ID]
-		if rating == "dislike" || matches != nil && !matches(t, rating) {
-			continue
-		}
-		r := rankedTrack{track: t}
-		switch order {
-		case "popular":
-			r.rank = -c.plays[t.ID].Count
-		case "forgotten":
-			r.date = c.plays[t.ID].Last
-		case "recent":
-			r.date = t.Created
+	limit := catalogNumber(block.Props["limit"])
+	if limit == 0 {
+		switch {
+		case minutes != 0:
+			limit = 100
+		case block.Type == "Playlist":
+			limit = 20
+		case playCountOrder(order):
+			limit = 1
 		default:
-			r.rank = int(int32(playlistHash(t.ID, seed)))
+			limit = 6
 		}
-		ranked = append(ranked, r)
 	}
-	slices.SortFunc(ranked, func(a, b rankedTrack) int {
+	var seed uint32
+	if order == "shuffle" {
+		seed = playlistHash(strings.TrimSpace(title), 2166136261)
+	}
+	compare := func(a, b rankedTrack) int {
 		if a.rank != b.rank {
 			return cmp.Compare(a.rank, b.rank)
 		}
@@ -212,35 +252,76 @@ func (c *Catalog) selectTracks(props map[string]any, minutes int, matches func(*
 			return cmp.Compare(a.date, b.date)
 		}
 		return cmp.Compare(a.track.ID, b.track.ID)
-	})
-
-	limit := catalogNumber(props["limit"])
-	if limit == 0 {
-		limit = 20
-		if minutes != 0 {
-			limit = 100
-		}
 	}
-	selected := make([]string, 0, min(limit, len(ranked)))
-	remaining := float64(minutes * 60)
-	var extra *catalogTrack
-	var extraAt int
-	for _, r := range ranked {
-		t := r.track
-		if minutes != 0 && t.Duration > remaining {
-			if extra == nil || t.Duration < extra.Duration {
-				extra, extraAt = t, len(selected)
+	var ranked []rankedTrack
+	tied := 0
+	for i := range c.tracks {
+		t := &c.tracks[i]
+		rating := c.ratings[t.ID]
+		if rating == "dislike" || matches != nil && !matches(t, rating) {
+			continue
+		}
+		r := rankedTrack{track: t}
+		switch order {
+		case "popular", "leastPlayed":
+			r.rank = c.plays[t.ID].Count
+			if r.rank == 0 {
+				continue
+			}
+			if order == "popular" {
+				r.rank = -r.rank
+			}
+			if limit == 1 && minutes == 0 {
+				if len(ranked) == 0 || r.rank < ranked[0].rank {
+					tied = 1
+				} else if r.rank == ranked[0].rank {
+					tied++
+				}
+			}
+		case "forgotten":
+			r.date = c.plays[t.ID].Last
+		case "recent":
+			r.date = t.Created
+		case "shuffle":
+			r.rank = int(int32(playlistHash(t.ID, seed)))
+		}
+		if limit == 1 && minutes == 0 && len(ranked) == 1 {
+			if compare(r, ranked[0]) < 0 {
+				ranked[0] = r
 			}
 			continue
 		}
-		selected = append(selected, t.ID)
+		ranked = append(ranked, r)
+		if order == "" && minutes == 0 && len(ranked) == limit {
+			return ranked, tied
+		}
+	}
+	if order != "" {
+		slices.SortFunc(ranked, compare)
+	}
+	if minutes == 0 {
+		return ranked[:min(limit, len(ranked))], tied
+	}
+	selected := ranked[:0]
+	remaining := float64(minutes * 60)
+	var extra rankedTrack
+	var extraAt int
+	for _, r := range ranked {
+		t := r.track
+		if t.Duration > remaining {
+			if extra.track == nil || t.Duration < extra.track.Duration {
+				extra, extraAt = r, len(selected)
+			}
+			continue
+		}
+		selected = append(selected, r)
 		remaining -= t.Duration
-		if len(selected) == limit || minutes != 0 && remaining <= 0 {
+		if len(selected) == limit || remaining <= 0 {
 			break
 		}
 	}
-	if extra != nil && len(selected) < limit && (len(selected) == 0 || extra.Duration-remaining < remaining) {
-		selected = slices.Insert(selected, extraAt, extra.ID)
+	if extra.track != nil && len(selected) < limit && (len(selected) == 0 || extra.track.Duration-remaining < remaining) {
+		selected = slices.Insert(selected, extraAt, extra)
 	}
-	return selected
+	return selected, tied
 }

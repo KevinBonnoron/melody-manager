@@ -45,7 +45,7 @@ function formatDuration(totalSeconds: number): string {
   return `${minutes}m`;
 }
 
-export function HistoryPage() {
+export function HistoryPage({ initialPeriod = 'all' }: { initialPeriod?: PeriodFilter }) {
   const { t } = useTranslation();
   const { data: trackPlays = [] } = useLiveQuery({ query: (q) => q.from({ trackPlays: trackPlayCollection }) });
   const { data: tracks = [] } = useLiveQuery({ query: (q) => q.from({ tracks: trackCollection }) });
@@ -57,7 +57,7 @@ export function HistoryPage() {
   const artistMap = useMemo(() => new Map((artists as Artist[]).map((a) => [a.id, a])), [artists]);
 
   const [sourceFilter, setSourceFilter] = useState<string>('all');
-  const [periodFilter, setPeriodFilter] = useState<PeriodFilter>('all');
+  const [periodFilter, setPeriodFilter] = useState<PeriodFilter>(initialPeriod);
   const [query, setQuery] = useState('');
 
   const now = useMemo(() => new Date(), []);

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -12,7 +12,7 @@ import type { User } from '@/shared';
 
 type PlaybackFields = Partial<Pick<User, 'normalizeLoudness' | 'loudnessTarget'>>;
 
-export function LoudnessSettings() {
+export function useLoudnessSettings() {
   const { t } = useTranslation();
   const user = useAuthUser();
   const [saving, setSaving] = useState(false);
@@ -30,16 +30,24 @@ export function LoudnessSettings() {
     }
   };
 
+  return { enabled, target, save, saving };
+}
+
+export function LoudnessSettings() {
+  const { t } = useTranslation();
+  const id = useId();
+  const { enabled, target, save, saving } = useLoudnessSettings();
+
   return (
     <div className="space-y-4 p-4">
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <Label htmlFor="normalize-loudness" className="font-semibold">
+          <Label htmlFor={id} className="font-semibold">
             {t('Playback.normalize')}
           </Label>
           <p className="text-[13px] leading-snug text-muted-foreground">{t('Playback.normalizeAbout')}</p>
         </div>
-        <Switch id="normalize-loudness" checked={enabled} disabled={saving} onCheckedChange={(checked) => void save({ normalizeLoudness: checked })} />
+        <Switch id={id} checked={enabled} disabled={saving} onCheckedChange={(checked) => void save({ normalizeLoudness: checked })} />
       </div>
 
       <div className={cn('space-y-2', !enabled && 'opacity-50')}>

@@ -12,7 +12,10 @@ import (
 	"time"
 )
 
-const askPath = "/api/ask-melody"
+const (
+	askPath           = "/api/ask-melody"
+	askConsentVersion = 2
+)
 
 type askStatus struct {
 	Configured bool   `json:"configured"`
@@ -20,11 +23,10 @@ type askStatus struct {
 }
 
 type askRequest struct {
-	Client        string `json:"client"`
-	Revision      string `json:"revision"`
-	Prompt        string `json:"prompt"`
-	Context       string `json:"context,omitempty"`
-	LibraryAccess string `json:"libraryAccess"`
+	Client   string `json:"client"`
+	Revision string `json:"revision"`
+	Prompt   string `json:"prompt"`
+	Context  string `json:"context,omitempty"`
 }
 
 func (c *client) askStatus(ctx context.Context) (askStatus, error) {
@@ -41,8 +43,19 @@ func (c *client) ask(ctx context.Context, req askRequest) (askResponse, error) {
 	turn.http = &httpClient
 	req.Client = "cli"
 	var response askResponse
-	err := turn.sendContext(ctx, http.MethodPost, askPath, req, &response)
-	return response, err
+	if err := turn.sendContext(ctx, http.MethodPost, askPath, req, &response); err != nil {
+		return askResponse{}, err
+	}
+	for i := range response.Blocks {
+		b := &response.Blocks[i]
+		if b.needsPlaylists() {
+			var err error
+			response.playlists, err = c.askPlaylists(ctx)
+			response.playlistsUnavailable = err != nil
+			break
+		}
+	}
+	return response, nil
 }
 
 func (c *client) applyAskAction(ctx context.Context, action askAction) error {
@@ -65,8 +78,8 @@ func (c *client) applyAskAction(ctx context.Context, action askAction) error {
 }
 
 type askPermission struct {
+	Version  int    `json:"version"`
 	Revision string `json:"revision"`
-	Always   bool   `json:"always"`
 }
 
 func (c *client) askConsentFile() (string, error) {
@@ -77,31 +90,30 @@ func (c *client) askConsentFile() (string, error) {
 	return fmt.Sprintf("ask-%x.json", scope), nil
 }
 
-func (c *client) askConsent(revision string) (accepted, always bool, err error) {
+func (c *client) askConsent(revision string) (bool, error) {
 	name, err := c.askConsentFile()
 	if err != nil {
-		return false, false, err
+		return false, err
 	}
 	path, err := configPath(name)
 	if err != nil {
-		return false, false, err
+		return false, err
 	}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, false, nil
+		return false, nil
 	}
 	if err != nil {
-		return false, false, err
+		return false, err
 	}
 	var consent askPermission
 	if err := json.Unmarshal(data, &consent); err != nil {
-		return false, false, err
+		return false, nil
 	}
-	accepted = revision != "" && consent.Revision == revision
-	return accepted, accepted && consent.Always, nil
+	return consent.Version == askConsentVersion && revision != "" && consent.Revision == revision, nil
 }
 
-func (c *client) saveAskConsent(revision string, accepted, always bool) error {
+func (c *client) saveAskConsent(revision string, accepted bool) error {
 	name, err := c.askConsentFile()
 	if err != nil {
 		return err
@@ -119,5 +131,5 @@ func (c *client) saveAskConsent(revision string, accepted, always bool) error {
 	if revision == "" {
 		return errors.New("missing Ask Melody provider revision")
 	}
-	return saveConfig(name, askPermission{Revision: revision, Always: always})
+	return saveConfig(name, askPermission{Version: askConsentVersion, Revision: revision})
 }

@@ -135,6 +135,7 @@ type track struct {
 	Album        string   `json:"album"`
 	Artists      []string `json:"artists"`
 	Source       string   `json:"source"`
+	Origin       string   `json:"origin"`
 	Availability string   `json:"availability"`
 	Metadata     struct {
 		TrackNumber *int     `json:"trackNumber"`
@@ -152,6 +153,10 @@ type page[T any] struct {
 }
 
 func listRecords[T any](c *client, collection string, query url.Values) ([]T, error) {
+	return listRecordsContext[T](context.Background(), c, collection, query)
+}
+
+func listRecordsContext[T any](ctx context.Context, c *client, collection string, query url.Values) ([]T, error) {
 	params := url.Values{}
 	for key, values := range query {
 		params[key] = append([]string(nil), values...)
@@ -163,7 +168,7 @@ func listRecords[T any](c *client, collection string, query url.Values) ([]T, er
 	var items []T
 	for {
 		var result page[T]
-		if err := c.get("/api/collections/"+collection+"/records?"+params.Encode(), &result); err != nil {
+		if err := c.sendContext(ctx, http.MethodGet, "/api/collections/"+collection+"/records?"+params.Encode(), nil, &result); err != nil {
 			return nil, err
 		}
 		items = append(items, result.Items...)

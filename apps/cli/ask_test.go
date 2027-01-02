@@ -36,11 +36,7 @@ func TestAskFromRunningPlayerPreservesPlaybackAndResumes(t *testing.T) {
 			t.Errorf("unexpected request: %s", r.URL.Path)
 		}
 		requests = append(requests, req)
-		if req.LibraryAccess == "ask" {
-			io.WriteString(w, `{"requestLibraryAccess":true}`)
-			return
-		}
-		io.WriteString(w, `{"context":"opaque","blocks":[{"type":"Text","props":{"text":"Try a live album."}}]}`)
+		io.WriteString(w, `{"context":"opaque","activity":[{"search":{"genre":"jazz"},"total":3}],"blocks":[{"type":"Text","props":{"text":"Try a live album."}}]}`)
 	})
 	m.playing, m.paused, m.position, m.albumIndex = true, true, 17, 3
 	press := func(msg tea.Msg) {
@@ -69,17 +65,11 @@ func TestAskFromRunningPlayerPreservesPlaybackAndResumes(t *testing.T) {
 		t.Fatal("consent must leave the question editable until Enter")
 	}
 	press(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if len(requests) != 1 || requests[0].LibraryAccess != "ask" || !strings.Contains(view(), "This conversation") || !strings.Contains(view(), "You · Find an album") {
-		t.Fatalf("catalog was not gated: %+v", requests)
+	if len(requests) != 1 || requests[0] != (askRequest{Client: "cli", Revision: "v1", Prompt: "Find an album"}) || !strings.Contains(view(), "Try a live album.") || strings.Count(view(), "You · Find an album") != 1 {
+		t.Fatalf("expected a single turn after consent: %+v", requests)
 	}
-	press(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if len(requests) != 1 {
-		t.Fatal("Enter alone must not grant access")
-	}
-	press(tea.KeyPressMsg{Code: tea.KeyTab})
-	press(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if len(requests) != 2 || requests[1].Prompt != "Find an album" || requests[1].LibraryAccess != "allow" || !strings.Contains(view(), "Try a live album.") || strings.Count(view(), "You · Find an album") != 1 {
-		t.Fatalf("permission failed to resume the same turn: %+v", requests)
+	if !strings.Contains(view(), "Library search · jazz · 3 results found") {
+		t.Fatalf("missing library search: %s", view())
 	}
 	press(tea.PasteMsg{Content: "More "})
 	press(tea.KeyPressMsg{Code: tea.KeyEscape})
@@ -94,36 +84,103 @@ func TestAskFromRunningPlayerPreservesPlaybackAndResumes(t *testing.T) {
 		text(string(letter))
 	}
 	press(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if len(requests) != 3 || requests[2] != (askRequest{Client: "cli", Revision: "v1", Prompt: "More quiet?", LibraryAccess: "allow", Context: "opaque"}) || m.helpOpen {
+	if len(requests) != 2 || requests[1] != (askRequest{Client: "cli", Revision: "v1", Prompt: "More quiet?", Context: "opaque"}) || m.helpOpen {
 		t.Fatalf("follow-up reached the wrong destination: %+v", requests)
 	}
 	press(tea.KeyPressMsg{Code: 'n', Mod: tea.ModCtrl})
-	if m.ask.continuation != "" || m.ask.access != "" || strings.Contains(view(), "live album") {
+	if m.ask.continuation != "" || strings.Contains(view(), "live album") {
 		t.Fatal("new conversation retained private state")
 	}
-	press(tea.KeyPressMsg{Code: 'l', Mod: tea.ModCtrl})
-	text("c")
 	press(tea.KeyPressMsg{Code: tea.KeyEscape})
-	text("a")
-	if m.ask.access != "" {
-		t.Fatal("unused temporary grant survived closing the chat")
-	}
-	press(tea.KeyPressMsg{Code: 'l', Mod: tea.ModCtrl})
-	text("a")
-	press(tea.KeyPressMsg{Code: 'n', Mod: tea.ModCtrl})
-	if m.ask.access != "always" {
-		t.Fatal("new conversation revoked permanent access")
+	text(":")
+	press(tea.PasteMsg{Content: "ask Something else"})
+	press(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if len(requests) != 3 || requests[2].Prompt != "Something else" || requests[2].Context != "" || !strings.Contains(view(), "Try a live album.") {
+		t.Fatal("saved consent did not allow a fresh conversation")
 	}
 	press(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
 	text("n")
-	if !m.ask.open || m.ask.access != "always" {
-		t.Fatal("canceling withdrawal revoked access")
+	if !m.ask.open || !strings.Contains(view(), "Try a live album.") {
+		t.Fatal("canceling withdrawal cleared the chat")
 	}
 	press(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
 	text("y")
+	if m.ask.open || m.ask.continuation != "" || len(m.ask.history) != 0 {
+		t.Fatal("withdrawal retained the conversation")
+	}
 	text("a")
-	if !strings.Contains(view(), "I agree") || m.ask.access != "" || len(requests) != 3 {
+	if !strings.Contains(view(), "I agree") || len(requests) != 3 {
 		t.Fatal("withdrawal did not restore the consent gate")
+	}
+}
+
+func TestAskBusyPreservesFollowUp(t *testing.T) {
+	m := askPlayer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		io.WriteString(w, `{"message":"Try again shortly."}`)
+	})
+	m.ask = askChat{open: true, mode: askCompose, draft: "More jazz", continuation: "previous"}
+	m.Update(m.sendAsk()())
+	view := ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "Ask Melody is busy") || !strings.Contains(view, "More jazz") || m.ask.continuation != "previous" || m.ask.draft != "More jazz" {
+		t.Fatal(view)
+	}
+}
+
+func TestAskPlaylistLookupFailureKeepsAnswerAndFollowUp(t *testing.T) {
+	var requests []askRequest
+	var lookups int
+	m := askPlayer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case askPath:
+			var req askRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+			}
+			requests = append(requests, req)
+			if len(requests) > 1 {
+				io.WriteString(w, `{"context":"next","blocks":[{"type":"Text","props":{"text":"More ideas."}}]}`)
+				return
+			}
+			io.WriteString(w, `{"context":"answered","blocks":[
+				{"type":"Text","props":{"text":"Here are some ideas."}},
+				{"type":"LibraryAction","props":{"action":"play","target":{"kind":"playlist","name":"Jazz"}}},
+				{"type":"LibraryAction","props":{"action":"deletePlaylist","playlist":"Old mix"}},
+				{"type":"LibraryAction","props":{"action":"createPlaylist","name":"New mix"}},
+				{"type":"Playlist","props":{"title":"Evening","trackIds":["song"]}}
+			]}`)
+		case "/api/collections/playlists/records":
+			lookups++
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
+		}
+	})
+	m.ask = askChat{open: true, mode: askCompose, draft: "Suggest playlists"}
+	if _, cmd := m.Update(m.sendAsk()()); cmd != nil {
+		t.Fatal("playlist failure restarted a completed turn")
+	}
+	view := ansi.Strip(m.View().Content)
+	for _, want := range []string{"Here are some ideas.", "Could not load playlists", "Jazz", "Old mix", "Create playlist", "New mix", "Play playlist", "Save playlist"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("missing %q: %s", want, view)
+		}
+	}
+	if strings.Contains(view, "No matching playlist") || len(m.ask.buttons) != 3 || lookups != 1 {
+		t.Fatalf("expected only the three independent actions after one lookup: %s", view)
+	}
+	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
+	if _, cmd := m.Update(enter); cmd != nil || m.ask.draft != "" {
+		t.Fatal("Enter offered to replay the successful question")
+	}
+	m.Update(tea.PasteMsg{Content: "More"})
+	_, send := m.Update(enter)
+	if send == nil {
+		t.Fatal("could not continue the conversation")
+	}
+	m.Update(send())
+	if len(requests) != 2 || requests[1].Prompt != "More" || requests[1].Context != "answered" || !strings.Contains(ansi.Strip(m.View().Content), "More ideas.") {
+		t.Fatalf("lost the successful context: %+v", requests)
 	}
 }
 
@@ -137,10 +194,25 @@ func TestAskLaunchConsentAndPendingQuestion(t *testing.T) {
 		}
 		io.WriteString(w, `{"context":"next","blocks":[{"type":"Text","props":{"text":"A live set."}}]}`)
 	})
+	name, err := m.client.askConsentFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saveConfig(name, map[string]any{"revision": "v1", "always": true}); err != nil {
+		t.Fatal(err)
+	}
 	m.ask.open = true
 	m.ask.setQuestion("Suggest music")
-	m.Update(m.checkAsk()())
+	if _, cmd := m.Update(m.checkAsk()()); cmd != nil {
+		t.Fatal("legacy consent authorized a launch question without the new disclosure")
+	}
 	view := func() string { return ansi.Strip(m.View().Content) }
+	disclosure := strings.Join(strings.Fields(strings.ReplaceAll(view(), "│", "")), " ")
+	for _, want := range []string{"chosen by your administrator", "may be external", "recent messages", "last reply", "searchable sources", "read-only search", "match count", "up to 12 matching tracks", "title, artist, album, genre and year", "No audio, ratings or listening history"} {
+		if !strings.Contains(disclosure, want) {
+			t.Fatalf("missing %q from consent: %s", want, view())
+		}
+	}
 	tab := tea.KeyPressMsg{Code: tea.KeyTab}
 	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
@@ -175,8 +247,8 @@ func TestAskLaunchConsentAndPendingQuestion(t *testing.T) {
 	}
 	m.Update(tab)
 	m.Update(enter)
-	if !strings.Contains(view(), "No access") {
-		t.Fatal("Tab and Enter did not reach library access from a text-only reply")
+	if strings.Contains(view(), "A live set.") || m.ask.continuation != "" || !strings.Contains(view(), "Enter send") {
+		t.Fatal("Tab and Enter did not start a new chat from a text-only reply")
 	}
 }
 
@@ -220,33 +292,46 @@ func TestAskCanceledTurnCannotReplaceNewConversation(t *testing.T) {
 	}
 	m.ask.open = true
 	m.ask.newConversation()
-	m.Update(askAnswered{request: old, response: askResponse{RequestLibraryAccess: true}})
-	if m.ask.mode != askCompose || m.ask.notice != "" {
+	m.Update(askAnswered{request: old, response: askResponse{Context: "old", Blocks: []askBlock{{Type: "Text", Props: askProps{Text: "Late reply"}}}}})
+	if m.ask.mode != askCompose || m.ask.notice != "" || m.ask.continuation != "" || len(m.ask.history) != 0 {
 		t.Fatal("late response replaced the new conversation")
 	}
 }
 
-func TestAskAccessChoicesStayClickableAfterWrapping(t *testing.T) {
+func TestAskConsentChoicesStayClickableAfterWrapping(t *testing.T) {
 	for _, size := range [][2]int{{120, 32}, {68, 20}, {34, 12}} {
-		m := &playerModel{width: size[0], height: size[1], ask: askChat{open: true, mode: askLibrary}}
+		m := &playerModel{width: size[0], height: size[1], ask: askChat{open: true, mode: askConsent}}
 		view := m.View()
-		x, y := commandPosition(t, view, "[n] No access")
+		if size[0] == 34 {
+			if !strings.Contains(ansi.Strip(view.Content), "↓ More") {
+				t.Fatal("missing scroll hint for clipped consent")
+			}
+			m.Update(tea.KeyPressMsg{Text: "y"})
+			if m.ask.mode != askConsent {
+				t.Fatal("granted consent before the entire disclosure was visible")
+			}
+			for range 2 {
+				m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+				view = m.View()
+			}
+		}
+		x, y := commandPosition(t, view, "[n] Not now")
 		if size[0] == 120 {
 			_, title := commandPosition(t, view, "Ask Melody")
-			_, description := commandPosition(t, view, "Each search")
-			_, lastLine := commandPosition(t, view, "listening history")
+			_, description := commandPosition(t, view, "The AI service")
+			_, lastLine := commandPosition(t, view, "withdraw consent")
 			_, hint := commandPosition(t, view, "Tab choose")
 			if description <= title+1 || y <= lastLine+1 || hint <= y+1 {
-				t.Fatalf("access dialog lacks space between sections: %s", view.Content)
+				t.Fatalf("consent dialog lacks space between sections: %s", view.Content)
 			}
 		}
 		m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
-		if tx, ty := commandPosition(t, m.View(), "[n] No access"); tx != x || ty != y {
-			t.Fatal("moving focus shifted the access choices")
+		if tx, ty := commandPosition(t, m.View(), "[n] Not now"); tx != x || ty != y {
+			t.Fatal("moving focus shifted the consent choices")
 		}
 		m.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
-		if m.ask.access != "off" || m.ask.mode != askCompose {
-			t.Fatalf("wrong access choice at %v", size)
+		if m.ask.open {
+			t.Fatalf("declining consent did not close the chat at %v", size)
 		}
 	}
 }
@@ -256,19 +341,20 @@ func TestAskControlsStayInsideDialogAndFollowTab(t *testing.T) {
 		m := &playerModel{width: size[0], height: size[1], ask: askChat{open: true, mode: askCompose, draft: "Keep this draft"}}
 		m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 		view := m.View()
-		label := "▌ [Ctrl+L] Library"
+		label := "▌ [Ctrl+N] New"
 		if m.width == 34 {
-			label = "▌ Library"
+			label = "▌ New"
 		}
-		x, y := commandPosition(t, view, label)
+		_, y := commandPosition(t, view, label)
 		_, inputY := commandPosition(t, view, "Keep this draft")
 		lines := strings.Split(ansi.Strip(view.Content), "\n")
 		if y != inputY+2 || !strings.Contains(lines[inputY-1], "────") || !strings.Contains(lines[y], "Withdraw") || !strings.Contains(lines[y+1], "Enter select") || !strings.Contains(lines[y+2], "╰") {
 			t.Fatalf("controls outside the dialog at %v: %s", size, view.Content)
 		}
-		m.Update(tea.MouseClickMsg{X: x + 2, Y: y, Button: tea.MouseLeft})
-		if m.ask.mode != askLibrary {
-			t.Fatalf("click missed library access at %v", size)
+		x, _ := commandPosition(t, view, "Withdraw")
+		m.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
+		if m.ask.mode != askWithdraw {
+			t.Fatalf("click missed withdrawal at %v", size)
 		}
 		m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 		m.Update(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
@@ -334,6 +420,38 @@ func TestAskAlbumUsesExactMatchForPlaybackAndBrowsing(t *testing.T) {
 	}
 }
 
+func TestAskStaleAlbumActionsStayInChat(t *testing.T) {
+	original := &Library{Albums: []LibraryAlbum{{Album: album{ID: "wanted"}, Tracks: []libraryTrack{{track: track{ID: "song"}}}}}}
+	reply := askResponse{Blocks: []askBlock{{Type: "Albums", Props: askProps{Results: []askResult{{ID: "wanted", Name: "World"}}}}}}
+	for _, tc := range []struct {
+		name    string
+		library *Library
+	}{
+		{"missing library", nil},
+		{"removed album", &Library{Albums: []LibraryAlbum{{Album: album{ID: "other"}, Tracks: []libraryTrack{{track: track{ID: "wrong"}}}}}}},
+		{"empty album", &Library{Albums: []LibraryAlbum{{Album: album{ID: "wanted"}}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &playerModel{width: 82, height: 24, deviceID: "cli", library: original}
+			m.ask = askChat{open: true, mode: askCompose, history: reply.lines(original, askTargets{})}
+			m.View()
+			if tc.library == nil {
+				m.library = nil
+			} else {
+				m.Update(libraryLoaded{library: tc.library})
+			}
+			index := m.albumIndex
+			for _, label := range []string{"Play album", "Open album"} {
+				x, y := commandPosition(t, m.View(), label)
+				_, cmd := m.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
+				if cmd != nil || !m.ask.open || m.detail || m.albumIndex != index || !strings.Contains(ansi.Strip(m.View().Content), "Album no longer available") {
+					t.Fatalf("%s changed the player or did not explain the stale action", label)
+				}
+			}
+		})
+	}
+}
+
 func TestAskPlaylistPreviewAndActions(t *testing.T) {
 	ids := []string{"one", "two", "three", "four", "five", "six"}
 	for _, width := range []int{100, 42} {
@@ -382,6 +500,88 @@ func TestAskPlaylistPreviewAndActions(t *testing.T) {
 	}
 }
 
+func TestAskConfirmationScrollsWithoutHidingChoices(t *testing.T) {
+	for _, tc := range []struct {
+		width, height int
+		action        askAction
+		first, last   string
+	}{
+		{34, 9, askAction{kind: "library", label: "Merge " + strings.Repeat("long album name ", 30) + "keep Echo"}, "Merge", "Echo?"},
+		{20, 7, askAction{kind: "save", label: "Save playlist", title: strings.Repeat("Evening ", 40) + "Finale"}, "Save playlist?", "Finale"},
+	} {
+		m := &playerModel{width: tc.width, height: tc.height, ask: askChat{open: true, mode: askCompose}}
+		for range 12 {
+			m.ask.history = append(m.ask.history, askLine{text: "Earlier reply"})
+		}
+		m.ask.history = append(m.ask.history, askLine{actions: []askAction{tc.action}})
+		key := func(code rune) { m.Update(tea.KeyPressMsg{Code: code}) }
+		view := func() string {
+			t.Helper()
+			content := ansi.Strip(m.View().Content)
+			if !strings.Contains(content, "[y] Confirm") || !strings.Contains(content, "[n] Cancel") {
+				t.Fatalf("confirmation choices clipped at %dx%d: %s", m.width, m.height, content)
+			}
+			return content
+		}
+		m.View()
+		key(tea.KeyEnd)
+		m.View()
+		key(tea.KeyTab)
+		key(tea.KeyEnter)
+		start := view()
+		if !strings.Contains(start, tc.first) || strings.Contains(start, tc.last) || !strings.Contains(start, "↑↓ scroll") {
+			t.Fatalf("confirmation did not open at the beginning: %s", start)
+		}
+		key(tea.KeyDown)
+		if strings.Contains(view(), tc.first) {
+			t.Fatal("Down did not scroll the confirmation")
+		}
+		key(tea.KeyUp)
+		if view() != start {
+			t.Fatal("Up did not return to the start")
+		}
+		key(tea.KeyPgDown)
+		if view() == start {
+			t.Fatal("Page Down did not advance")
+		}
+		key(tea.KeyPgUp)
+		if view() != start {
+			t.Fatal("Page Up did not return to the start")
+		}
+		key(tea.KeyEnd)
+		if !strings.Contains(view(), tc.last) {
+			t.Fatal("End did not reveal the full action")
+		}
+		key(tea.KeyHome)
+		if view() != start {
+			t.Fatal("Home did not return to the start")
+		}
+		m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown})
+		if view() == start {
+			t.Fatal("wheel did not advance the confirmation")
+		}
+		m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelUp})
+		if view() != start {
+			t.Fatal("wheel did not return to the start")
+		}
+		key(tea.KeyTab)
+		key(tea.KeyEnd)
+		if !strings.Contains(view(), "▌[y] Confirm") {
+			t.Fatal("scrolling lost confirmation focus")
+		}
+		x, y := commandPosition(t, m.View(), "[n] Cancel")
+		m.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
+		if !m.ask.open || m.ask.mode != askCompose || !strings.Contains(ansi.Strip(m.View().Content), strings.Fields(tc.first)[0]) {
+			t.Fatal("cancel did not return to the original action")
+		}
+		key(tea.KeyTab)
+		key(tea.KeyEnter)
+		if view() != start {
+			t.Fatal("reopening inherited a previous confirmation's scroll position")
+		}
+	}
+}
+
 func TestAskSaveNeedsConfirmationAndCannotBeRepeated(t *testing.T) {
 	var saves int
 	m := askPlayer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -415,7 +615,7 @@ func TestAskSaveNeedsConfirmationAndCannotBeRepeated(t *testing.T) {
 		t.Fatal("save did not complete exactly once")
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
-	if !strings.Contains(ansi.Strip(m.View().Content), "▌ [Ctrl+L] Library") {
+	if !strings.Contains(ansi.Strip(m.View().Content), "▌ [Ctrl+N] New chat") {
 		t.Fatal("Tab should reach the chat controls instead of offering a second save")
 	}
 }

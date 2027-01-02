@@ -12,7 +12,7 @@ import { useShareLinks } from '@/hooks/use-share-links';
 
 export function SharesPage() {
   const { t } = useTranslation();
-  const { data: shareLinks = [], isLoading } = useShareLinks();
+  const { data: shareLinks = [], isLoading, isError } = useShareLinks();
   const tracksById = useTracksById();
   const formatDate = useDateFormatter();
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -26,7 +26,7 @@ export function SharesPage() {
     setDeletingId(confirmId);
     setConfirmId(null);
     try {
-      shareLinkCollection.delete(confirmId);
+      await shareLinkCollection.delete(confirmId).isPersisted.promise;
       toast.success(t('SharesPage.deleteSuccess'));
     } catch {
       toast.error(t('SharesPage.deleteError'));
@@ -63,6 +63,14 @@ export function SharesPage() {
     );
   }
 
+  if (isError) {
+    return (
+      <p role="alert" className="text-sm text-destructive">
+        {t('AppAction.sharesError')}
+      </p>
+    );
+  }
+
   if (shareLinks.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center py-12 text-center">
@@ -91,17 +99,17 @@ export function SharesPage() {
             const expired = isExpired(link.expiresAt);
             return (
               <TableRow key={link.id} className={expired ? 'opacity-50' : undefined}>
-                <TableCell className="font-medium">{tracksById.get(link.track)?.title ?? link.track}</TableCell>
+                <TableCell className="font-medium">{tracksById.get(link.track)?.title ?? t('AppAction.missingTrack')}</TableCell>
                 <TableCell>{formatDate(link.created)}</TableCell>
                 <TableCell>{link.expiresAt ? formatDate(link.expiresAt) : t('SharesPage.never')}</TableCell>
                 <TableCell className="tabular-nums">{link.plays ?? 0}</TableCell>
                 <TableCell>{expired ? <span className="text-destructive text-sm">{t('SharesPage.expired')}</span> : <span className="text-green-600 dark:text-green-400 text-sm">{t('SharesPage.active')}</span>}</TableCell>
                 <TableCell className="text-right">
                   <div className="flex items-center justify-end gap-1">
-                    <Button variant="ghost" size="icon" onClick={() => handleCopy(link.token, link.id)} disabled={expired}>
+                    <Button variant="ghost" size="icon" aria-label={t('AppAction.copyShare')} onClick={() => handleCopy(link.token, link.id)} disabled={expired}>
                       {copiedId === link.id ? <Check className="h-4 w-4 text-green-500" /> : <Copy className="h-4 w-4" />}
                     </Button>
-                    <Button variant="ghost" size="icon" onClick={() => setConfirmId(link.id)} disabled={deletingId === link.id}>
+                    <Button variant="ghost" size="icon" aria-label={t('SharesPage.deleteConfirmTitle')} onClick={() => setConfirmId(link.id)} disabled={deletingId === link.id}>
                       <Trash2 className="h-4 w-4 text-destructive" />
                     </Button>
                   </div>

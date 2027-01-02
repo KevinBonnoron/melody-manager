@@ -8,10 +8,12 @@ import (
 
 type askTargets struct {
 	current, selected, album, albumName string
+	ratings                             map[string]trackRating
+	shared                              sharedState
 }
 
 func (m *playerModel) askTargets() askTargets {
-	t := askTargets{current: m.shared.Track}
+	t := askTargets{current: m.shared.Track, ratings: m.ratings, shared: m.shared}
 	if track := m.selectedTrack(); track != nil {
 		t.selected = track.ID
 	}
@@ -48,6 +50,46 @@ var playerProposals = map[string]struct{ label, key string }{
 }
 
 func (out *askCardLines) player(command string, seconds int, t askTargets, tracks askTracks) {
+	switch command {
+	case "devices":
+		out.appAction(&askProps{Action: "devices"})
+		return
+	case "shuffleOn", "shuffleOff":
+		label := "Turn off shuffle"
+		if command == "shuffleOn" {
+			label = "Turn on shuffle"
+		}
+		out.action(askAction{kind: "queue", command: command, label: label})
+		return
+	case "queue", "clearQueue":
+		state := t.shared
+		if len(state.List) == 0 {
+			out.line("The queue is empty.", true)
+			return
+		}
+		if command == "clearQueue" {
+			out.action(askAction{kind: "queue", command: command, label: "Clear queue · " + askCount(len(state.List), "track"), tracks: state.List})
+			return
+		}
+		out.line("Queue · "+askCount(len(state.List), "track"), false)
+		for i := range state.List {
+			at := i
+			if len(state.Order) == len(state.List) {
+				at = state.Order[i]
+			}
+			if at < 0 || at >= len(state.List) {
+				continue
+			}
+			id := state.List[at]
+			name := cmp.Or(tracks.label(id), id)
+			if id == t.current {
+				out.line("Now playing · "+name, false)
+			} else {
+				out.action(askAction{kind: "queue", command: "skip", target: id, label: "Skip to " + name})
+			}
+		}
+		return
+	}
 	proposal, ok := playerProposals[command]
 	if !ok {
 		out.line("This action is unavailable in the terminal.", true)

@@ -19,12 +19,15 @@ const (
 	askCompose
 	askWaiting
 	askThinking
-	askRequested
-	askLibrary
 	askWithdraw
 	askConfirm
 	askApplying
 )
+
+type askProposal struct {
+	library *askLibraryProposal
+	app     *askAppProposal
+}
 
 type askAction struct {
 	kind, label, title, origin, theme string
@@ -32,6 +35,7 @@ type askAction struct {
 	seconds                           int
 	tracks                            []string
 	list                              *askTrackList
+	proposal                          *askProposal
 	done                              bool
 }
 
@@ -49,7 +53,7 @@ type askTrackList struct {
 type askChat struct {
 	open, configured, checking  bool
 	mode                        askMode
-	revision, access            string
+	revision                    string
 	draft, continuation, notice string
 	submitOnOpen                bool
 	request                     *askRequest
@@ -63,9 +67,9 @@ type askChat struct {
 }
 
 type askChecked struct {
-	status           askStatus
-	accepted, always bool
-	err              error
+	status   askStatus
+	accepted bool
+	err      error
 }
 
 type askAnswered struct {
@@ -74,7 +78,10 @@ type askAnswered struct {
 	err      error
 }
 
-type askApplied struct{ err error }
+type askApplied struct {
+	err    error
+	notice string
+}
 
 func askCommand(query string) (string, bool) {
 	query = strings.TrimSpace(query)
@@ -112,7 +119,7 @@ func (m *playerModel) checkAsk() tea.Cmd {
 		status, err := m.client.askStatus(m.ctx)
 		msg := askChecked{status: status, err: err}
 		if err == nil && status.Configured {
-			msg.accepted, msg.always, msg.err = m.client.askConsent(status.Revision)
+			msg.accepted, msg.err = m.client.askConsent(status.Revision)
 		}
 		return msg
 	}
@@ -129,7 +136,7 @@ func (m *playerModel) askChecked(msg askChecked) tea.Cmd {
 		*a = askChat{open: a.open, notice: "Ask Melody is not configured on this server."}
 		return nil
 	}
-	if a.revision != msg.status.Revision || !msg.accepted || (a.access == "always" && !msg.always) {
+	if a.revision != msg.status.Revision || !msg.accepted {
 		draft := a.draft
 		if a.revision != "" && !a.submitOnOpen {
 			draft = ""
@@ -140,9 +147,6 @@ func (m *playerModel) askChecked(msg askChecked) tea.Cmd {
 	if !msg.accepted {
 		a.mode = askConsent
 		return nil
-	}
-	if msg.always {
-		a.access = "always"
 	}
 	return m.askReady()
 }
@@ -161,9 +165,6 @@ func (a *askChat) newConversation() {
 	a.history, a.liveControls, a.selected, a.askViewport = nil, nil, nil, askViewport{}
 	a.continuation, a.draft, a.notice = "", "", ""
 	a.mode, a.submitOnOpen = askCompose, false
-	if a.access != "always" {
-		a.access = ""
-	}
 }
 
 func (a *askChat) close() {
@@ -174,9 +175,6 @@ func (a *askChat) close() {
 	}
 	if a.mode != askConsent && a.mode != askUnavailable && a.mode != askApplying {
 		a.mode, a.selected = askCompose, nil
-	}
-	if a.access == "conversation" && a.continuation == "" {
-		a.access = ""
 	}
 }
 
@@ -190,7 +188,7 @@ func (m *playerModel) sendAsk() tea.Cmd {
 		a.notice = "Shorten your question to 1,000 characters."
 		return nil
 	}
-	a.request = &askRequest{Revision: a.revision, Prompt: prompt, Context: a.continuation, LibraryAccess: "ask"}
+	a.request = &askRequest{Revision: a.revision, Prompt: prompt, Context: a.continuation}
 	a.targets = m.askTargets()
 	a.draft, a.notice = "", ""
 	a.turnStart = len(a.history)
@@ -216,12 +214,6 @@ func (a *askChat) restoreQuestion() {
 func (m *playerModel) dispatchAsk() tea.Cmd {
 	a := &m.ask
 	req := a.request
-	switch a.access {
-	case "conversation", "always":
-		req.LibraryAccess = "allow"
-	case "off":
-		req.LibraryAccess = "off"
-	}
 	ctx, cancel := context.WithCancel(m.ctx)
 	a.mode, a.cancel, a.notice = askThinking, cancel, ""
 	return func() tea.Msg {
@@ -245,6 +237,9 @@ func (m *playerModel) askAnswered(msg askAnswered) tea.Cmd {
 			case http.StatusConflict, http.StatusServiceUnavailable:
 				*a = askChat{open: true, draft: a.draft}
 				return m.checkAsk()
+			case http.StatusTooManyRequests:
+				a.notice = "Ask Melody is busy. Wait a moment, then press Enter to retry."
+				return nil
 			case http.StatusGone:
 				a.newConversation()
 				a.draft, a.notice = msg.request.Prompt, "Conversation expired. Enter starts a new one."
@@ -252,10 +247,6 @@ func (m *playerModel) askAnswered(msg askAnswered) tea.Cmd {
 			}
 		}
 		a.notice = "No answer. Press Enter to retry or edit your question."
-		return nil
-	}
-	if msg.response.RequestLibraryAccess && msg.request.LibraryAccess == "ask" {
-		a.mode = askRequested
 		return nil
 	}
 	if len(msg.response.Blocks) == 0 || msg.response.Context == "" {
@@ -280,28 +271,10 @@ func (m *playerModel) askAnswered(msg askAnswered) tea.Cmd {
 	return nil
 }
 
-func (m *playerModel) chooseAccess(choice string) tea.Cmd {
-	a := &m.ask
-	if (choice == "always") != (a.access == "always") {
-		if err := m.client.saveAskConsent(a.revision, true, choice == "always"); err != nil {
-			a.notice = "Could not save library access."
-			return nil
-		}
-	}
-	requested := a.mode == askRequested
-	if choice == "off" && (a.access == "conversation" || a.access == "always") {
-		a.newConversation()
-	}
-	a.access, a.mode, a.notice = choice, askCompose, ""
-	if requested {
-		return m.dispatchAsk()
-	}
-	return nil
-}
-
 func (m *playerModel) activateAsk(action *askAction) tea.Cmd {
 	a := &m.ask
 	a.selected, a.notice, a.focus = nil, "", ""
+	a.promptOffset = 0
 	switch action.kind {
 	case "preview":
 		action.list.expanded = !action.list.expanded
@@ -313,29 +286,31 @@ func (m *playerModel) activateAsk(action *askAction) tea.Cmd {
 		}
 	case "player", "transport":
 		return m.activatePlayer(action)
-	case "openAlbum":
+	case "openAlbum", "playAlbum":
+		item := m.library.askAlbum(action.target)
+		if item == nil {
+			a.notice = "Album no longer available."
+			return nil
+		}
+		if action.kind == "playAlbum" {
+			return m.playAskTracks(queueIDs(item.Tracks, 0))
+		}
 		index := m.library.albumIndex[action.target]
 		position := slices.Index(m.filtered, index)
 		for position < 0 && m.searchReturn != nil {
 			m.restoreSearch()
 			position = slices.Index(m.filtered, index)
 		}
+		if position < 0 {
+			a.notice = "Album no longer available."
+			return nil
+		}
 		m.albumIndex = position
 		m.detail, m.trackIndex, m.trackOffset = true, 0, 0
 		a.close()
 		return m.syncArtwork()
-	case "play", "playAlbum":
-		ids := action.tracks
-		if action.kind == "playAlbum" {
-			ids = queueIDs(m.library.albumFor(action.target).Tracks, 0)
-		}
-		cmd := m.playIDs(ids)
-		if cmd == nil {
-			a.notice = m.status
-		} else {
-			a.close()
-		}
-		return cmd
+	case "play":
+		return m.playAskTracks(action.tracks)
 	case "search":
 		if m.library == nil {
 			a.notice = "Library not available."
@@ -353,21 +328,72 @@ func (m *playerModel) activateAsk(action *askAction) tea.Cmd {
 		a.close()
 		m.openCommands()
 		m.commands.query = "theme"
-	case "save", "track", "playlist", "artist", "album":
+	case "queue":
+		if action.command == "clearQueue" {
+			a.mode, a.selected = askConfirm, action
+			return nil
+		}
+		a.close()
+		return func() tea.Msg {
+			if action.command == "skip" {
+				return sharedOrderContext(m.ctx, m.client, "skip", map[string]string{"trackId": action.target})
+			}
+			return sharedOrderContext(m.ctx, m.client, "shuffle", map[string]bool{"shuffle": action.command == "shuffleOn"})
+		}
+	case "browser":
+		address, err := m.client.askPage(action.target)
+		if err != nil {
+			a.notice = "Unknown page."
+		} else if err := openBrowser(address); err != nil {
+			a.notice = "Open in a browser: " + address
+		}
+	case "save", "track", "playlist", "artist", "album", "library", "app":
 		a.mode, a.selected = askConfirm, action
 	}
 	return nil
 }
 
-func (m *playerModel) askApplied(msg askApplied) {
+func (m *playerModel) playAskTracks(ids []string) tea.Cmd {
+	cmd := m.playIDs(ids)
+	if cmd == nil {
+		m.ask.notice = m.status
+	} else {
+		m.ask.close()
+	}
+	return cmd
+}
+
+func (m *playerModel) askApplied(msg askApplied) tea.Cmd {
 	a := &m.ask
 	a.mode = askCompose
 	if msg.err != nil {
 		a.notice = "Could not complete the action: " + cleanText(msg.err.Error())
 		a.selected = nil
-		return
+		return nil
 	}
+	var next tea.Cmd
 	switch a.selected.kind {
+	case "queue":
+		a.notice = "Queue cleared."
+	case "app", "library":
+		if a.selected.kind == "app" && a.selected.command == "signOut" {
+			return m.quit()
+		}
+		a.notice = cleanText(msg.notice)
+		if a.selected.command == "share" {
+			a.history = append(a.history, askLine{text: a.notice})
+			a.notice = ""
+			a.revealTurn = true
+			a.turnStart = len(a.history) - 1
+		}
+		if a.selected.kind == "library" {
+			switch a.selected.command {
+			case "like", "dislike", "clearRating":
+				next = m.reloadRatings
+			case "delete", "merge":
+				next = m.reloadLibrary
+			}
+		}
 	case "save":
 		a.notice = "Playlist saved."
 	case "player":
@@ -389,4 +415,5 @@ func (m *playerModel) askApplied(msg askApplied) {
 		}
 	}
 	a.selected, a.wrapWidth = nil, 0
+	return next
 }

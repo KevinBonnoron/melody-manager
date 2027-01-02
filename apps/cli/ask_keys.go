@@ -2,6 +2,7 @@ package main
 
 import (
 	"image"
+	"slices"
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
@@ -26,7 +27,7 @@ func (m *playerModel) askKey(msg tea.KeyPressMsg) tea.Cmd {
 	}
 	if key == "esc" {
 		a.focus = ""
-		if a.mode == askConfirm || a.mode == askWithdraw || a.mode == askLibrary {
+		if a.mode == askConfirm || a.mode == askWithdraw {
 			a.mode, a.selected, a.notice = askCompose, nil, ""
 		} else {
 			a.close()
@@ -34,6 +35,12 @@ func (m *playerModel) askKey(msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	if a.checking {
+		return nil
+	}
+	if a.scrollKey(key) {
+		return nil
+	}
+	if a.mode == askConsent && a.promptOffset < a.promptEnd && key != "n" {
 		return nil
 	}
 	if key == "tab" || key == "shift+tab" || key == "right" || key == "left" {
@@ -48,25 +55,13 @@ func (m *playerModel) askKey(msg tea.KeyPressMsg) tea.Cmd {
 	}
 	a.focus = ""
 	switch key {
-	case "ctrl+n", "ctrl+l", "ctrl+r":
+	case "ctrl+n", "ctrl+r":
 		a.control(key)
 	case "enter":
 		if a.selected != nil {
 			return m.activateAsk(a.selected)
 		}
 		return m.sendAsk()
-	case "up":
-		a.scroll(-1)
-	case "down":
-		a.scroll(1)
-	case "pgup":
-		a.scroll(-a.page)
-	case "pgdown":
-		a.scroll(a.page)
-	case "home":
-		a.scroll(-len(a.rows))
-	case "end":
-		a.scroll(len(a.rows))
 	case "ctrl+u":
 		a.draft, a.notice, a.selected = "", "", nil
 	case "backspace", "ctrl+h":
@@ -80,6 +75,44 @@ func (m *playerModel) askKey(msg tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
+func (a *askChat) scrollKey(key string) bool {
+	if a.mode == askConsent {
+		switch key {
+		case "up", "pgup":
+			a.scroll(-a.page)
+		case "down", "pgdown":
+			a.scroll(a.page)
+		default:
+			return false
+		}
+		return true
+	}
+	if a.mode != askCompose && a.mode != askConfirm {
+		return false
+	}
+	end := len(a.rows)
+	if a.mode == askConfirm {
+		end = a.promptEnd
+	}
+	switch key {
+	case "up":
+		a.scroll(-1)
+	case "down":
+		a.scroll(1)
+	case "pgup":
+		a.scroll(-a.page)
+	case "pgdown":
+		a.scroll(a.page)
+	case "home":
+		a.scroll(-end)
+	case "end":
+		a.scroll(end)
+	default:
+		return false
+	}
+	return true
+}
+
 func (m *playerModel) askChoice(key string) tea.Cmd {
 	a := &m.ask
 	a.focus = ""
@@ -87,15 +120,6 @@ func (m *playerModel) askChoice(key string) tea.Cmd {
 	case askUnavailable:
 		if key == "enter" {
 			return m.checkAsk()
-		}
-	case askLibrary, askRequested:
-		switch key {
-		case "c":
-			return m.chooseAccess("conversation")
-		case "a":
-			return m.chooseAccess("always")
-		case "n":
-			return m.chooseAccess("off")
 		}
 	case askConsent, askConfirm, askWithdraw:
 		switch key {
@@ -106,12 +130,34 @@ func (m *playerModel) askChoice(key string) tea.Cmd {
 				if a.selected.command == "quit" {
 					return m.quit()
 				}
-				a.mode = askApplying
 				action := *a.selected
-				return func() tea.Msg { return askApplied{m.client.applyAskAction(m.ctx, action)} }
+				if action.kind == "queue" && !slices.Equal(action.tracks, m.shared.List) {
+					a.notice = "The queue changed. Ask again before clearing it."
+					a.mode, a.selected = askCompose, nil
+					return nil
+				}
+				a.mode = askApplying
+				if action.kind == "library" {
+					action.proposal.library.deviceID = m.deviceID
+					action.proposal.library.alone = len(m.shared.Devices) == 1 && m.shared.Devices[0] == m.deviceID
+				}
+				return func() tea.Msg {
+					var result askApplied
+					switch action.kind {
+					case "queue":
+						result.err = sharedOrderContext(m.ctx, m.client, "clear", struct{}{}).err
+					case "app":
+						result.notice, result.err = m.client.applyAskApp(m.ctx, action)
+					case "library":
+						result.notice, result.err = m.client.applyAskLibrary(m.ctx, action)
+					default:
+						result.err = m.client.applyAskAction(m.ctx, action)
+					}
+					return result
+				}
 			}
 			accept := a.mode == askConsent
-			if err := m.client.saveAskConsent(a.revision, accept, false); err != nil {
+			if err := m.client.saveAskConsent(a.revision, accept); err != nil {
 				a.notice = "Could not save your choice."
 				return nil
 			}
@@ -119,7 +165,7 @@ func (m *playerModel) askChoice(key string) tea.Cmd {
 				*a = askChat{configured: true}
 				return nil
 			}
-			a.notice, a.submitOnOpen = "", false
+			a.notice, a.submitOnOpen, a.askViewport = "", false, askViewport{}
 			return m.askReady()
 		}
 	}
@@ -127,7 +173,6 @@ func (m *playerModel) askChoice(key string) tea.Cmd {
 }
 
 var askControls = []struct{ key, shortcut, label, short string }{
-	{"ctrl+l", "[Ctrl+L]", "Library access", "Library"},
 	{"ctrl+n", "[Ctrl+N]", "New chat", "New"},
 	{"ctrl+r", "[Ctrl+R]", "Withdraw consent", "Withdraw"},
 }
@@ -137,8 +182,6 @@ func (a *askChat) control(key string) {
 	switch key {
 	case "ctrl+n":
 		a.newConversation()
-	case "ctrl+l":
-		a.mode = askLibrary
 	case "ctrl+r":
 		a.mode = askWithdraw
 	}

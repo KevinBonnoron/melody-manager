@@ -10,6 +10,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/hook"
+	"github.com/pocketbase/pocketbase/tools/router"
 
 	"github.com/KevinBonnoron/melody-manager/api/internal/app"
 	"github.com/KevinBonnoron/melody-manager/api/internal/config"
@@ -562,7 +564,7 @@ func Register(se *core.ServeEvent, deps *app.Deps) {
 	})
 
 	g.DELETE("/playlists/{id}", func(e *core.RequestEvent) error {
-		rec, errResp := ownedPlaylist(e)
+		rec, errResp := ownedPlaylist(e, e.App)
 		if errResp != nil {
 			return errResp
 		}
@@ -573,7 +575,7 @@ func Register(se *core.ServeEvent, deps *app.Deps) {
 	})
 
 	g.PUT("/playlists/{id}/cover", func(e *core.RequestEvent) error {
-		rec, errResp := ownedPlaylist(e)
+		rec, errResp := ownedPlaylist(e, e.App)
 		if errResp != nil {
 			return errResp
 		}
@@ -700,10 +702,6 @@ func Register(se *core.ServeEvent, deps *app.Deps) {
 	})
 
 	g.PUT("/playlists/{id}", func(e *core.RequestEvent) error {
-		rec, errResp := ownedPlaylist(e)
-		if errResp != nil {
-			return errResp
-		}
 		var body struct {
 			Name        *string   `json:"name"`
 			Description *string   `json:"description"`
@@ -712,56 +710,62 @@ func Register(se *core.ServeEvent, deps *app.Deps) {
 		if err := e.BindBody(&body); err != nil {
 			return e.BadRequestError("invalid body", err)
 		}
-		if body.Name != nil {
-			rec.Set("name", *body.Name)
-		}
-		if body.Description != nil {
-			rec.Set("description", *body.Description)
-		}
-		if body.Tracks != nil {
-			rec.Set("tracks", *body.Tracks)
-		}
-		if err := e.App.Save(rec); err != nil {
-			return e.InternalServerError("update failed", err)
-		}
-		return e.JSON(http.StatusOK, rec)
+		return updatePlaylist(e, func(rec *core.Record) error {
+			if body.Name != nil {
+				rec.Set("name", *body.Name)
+			}
+			if body.Description != nil {
+				rec.Set("description", *body.Description)
+			}
+			if body.Tracks != nil {
+				rec.Set("tracks", *body.Tracks)
+			}
+			return nil
+		})
 	})
 
 	g.POST("/playlists/{id}/tracks", func(e *core.RequestEvent) error {
-		rec, errResp := ownedPlaylist(e)
-		if errResp != nil {
-			return errResp
-		}
 		var body struct {
 			TrackIDs []string `json:"trackIds"`
 		}
 		if err := e.BindBody(&body); err != nil {
 			return e.BadRequestError("invalid body", err)
 		}
-		rec.Set("tracks", union(rec.GetStringSlice("tracks"), body.TrackIDs))
-		if err := e.App.Save(rec); err != nil {
-			return e.InternalServerError("add tracks failed", err)
+		return updatePlaylist(e, func(rec *core.Record) error {
+			rec.Set("tracks", union(rec.GetStringSlice("tracks"), body.TrackIDs))
+			return nil
+		})
+	})
+
+	g.PUT("/playlists/{id}/tracks/{trackId}", func(e *core.RequestEvent) error {
+		var body struct {
+			ExpectedTracks []string `json:"expectedTracks"`
+			Position       int      `json:"position"`
 		}
-		return e.JSON(http.StatusOK, rec)
+		if err := e.BindBody(&body); err != nil || body.ExpectedTracks == nil {
+			return e.BadRequestError("expected tracks and position required", err)
+		}
+		return updatePlaylist(e, func(rec *core.Record) error {
+			tracks := rec.GetStringSlice("tracks")
+			if rec.GetString("type") != "manual" || rec.GetString("origin") != "" || !slices.Equal(tracks, body.ExpectedTracks) {
+				return e.Error(http.StatusConflict, "The playlist changed. Ask again before moving the track.", nil)
+			}
+			id := e.Request.PathValue("trackId")
+			from := slices.Index(tracks, id)
+			if from < 0 || body.Position < 1 || body.Position > len(tracks) {
+				return e.BadRequestError("invalid track or position", nil)
+			}
+			rec.Set("tracks", slices.Insert(slices.Delete(tracks, from, from+1), body.Position-1, id))
+			return nil
+		})
 	})
 
 	g.DELETE("/playlists/{id}/tracks/{trackId}", func(e *core.RequestEvent) error {
-		rec, errResp := ownedPlaylist(e)
-		if errResp != nil {
-			return errResp
-		}
 		trackID := e.Request.PathValue("trackId")
-		kept := make([]string, 0)
-		for _, t := range rec.GetStringSlice("tracks") {
-			if t != trackID {
-				kept = append(kept, t)
-			}
-		}
-		rec.Set("tracks", kept)
-		if err := e.App.Save(rec); err != nil {
-			return e.InternalServerError("remove track failed", err)
-		}
-		return e.JSON(http.StatusOK, rec)
+		return updatePlaylist(e, func(rec *core.Record) error {
+			rec.Set("tracks", slices.DeleteFunc(rec.GetStringSlice("tracks"), func(id string) bool { return id == trackID }))
+			return nil
+		})
 	})
 
 	g.POST("/events", func(e *core.RequestEvent) error {
@@ -1069,13 +1073,35 @@ func editError(e *core.RequestEvent, err error) error {
 	return e.InternalServerError("edit failed", err)
 }
 
-func ownedPlaylist(e *core.RequestEvent) (*core.Record, error) {
+func updatePlaylist(e *core.RequestEvent, change func(*core.Record) error) error {
+	var playlist *core.Record
+	err := e.App.RunInTransaction(func(tx core.App) error {
+		rec, err := ownedPlaylist(e, tx)
+		if err != nil {
+			return err
+		}
+		if err := change(rec); err != nil {
+			return err
+		}
+		playlist = rec
+		return tx.Save(rec)
+	})
+	if err != nil {
+		if apiErr, ok := errors.AsType[*router.ApiError](err); ok {
+			return apiErr
+		}
+		return e.InternalServerError("update failed", err)
+	}
+	return e.JSON(http.StatusOK, playlist)
+}
+
+func ownedPlaylist(e *core.RequestEvent, db core.App) (*core.Record, error) {
 	uid := userID(e)
 	if uid == "" {
 		return nil, e.UnauthorizedError("authentication required", nil)
 	}
 	id := e.Request.PathValue("id")
-	rec, err := e.App.FindRecordById("playlists", id)
+	rec, err := db.FindRecordById("playlists", id)
 	if err != nil {
 		return nil, e.NotFoundError("playlist not found", err)
 	}

@@ -14,7 +14,7 @@ function byId<T extends { id: string }>(rows: readonly T[]): Map<string, T> {
 // collection is not cheap to start: every row goes through a fresh query graph,
 // which on a phone took most of a second each time a page opened. Hooks that
 // want everything read it from here instead of starting their own.
-interface LibraryIndex {
+export interface LibraryIndex {
   albums: Map<string, Album>;
   artists: Map<string, Artist>;
   genres: Map<string, Genre>;

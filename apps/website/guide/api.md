@@ -398,7 +398,12 @@ same person. Administrators only.
 | `PUT` | `/api/playlists/{id}` |
 | `DELETE` | `/api/playlists/{id}` |
 | `POST` | `/api/playlists/{id}/tracks` |
+| `PUT` | `/api/playlists/{id}/tracks/{trackId}` |
 | `DELETE` | `/api/playlists/{id}/tracks/{trackId}` |
+
+To move a track in a manual playlist, send its one-based `position` and
+`expectedTracks`, the ordered list of track IDs you reviewed. If that list
+has changed, the server returns `409` without modifying the playlist.
 
 ## The rest
 
@@ -429,21 +434,24 @@ without guessing. Administrators only.
 The source manifests, each saying what it can do and whether it is missing
 configuration.
 
-### `GET /api/ask-melody/settings` · `PUT /api/ask-melody/settings`
+### `GET /api/ask-melody/settings` · `PUT /api/ask-melody/settings` · `DELETE /api/ask-melody/settings`
 
-Administrators only. `GET` returns `baseUrl`, `model` and `hasKey`, never
-the API key. `PUT` with `enabled: true` saves `baseUrl`, `model` and an
-optional `apiKey`. Omit the key to keep it at the same endpoint, or send an
-empty string to clear it. A different endpoint never inherits a key.
-`enabled: false` deletes the configuration. Changes take effect immediately.
+Administrators only. `GET` returns `enabled`, `baseUrl`, `model` and `hasKey`,
+never the API key. If saved, `nativeTools` indicates the connection's tool mode.
+`PUT` with only `enabled` pauses or resumes the saved
+service without removing its key. To configure a service, include `baseUrl`,
+`model` and an optional `apiKey` alongside `enabled`. Omit the key to keep it
+at the same endpoint, or send an empty string to clear it. A different endpoint
+never inherits a key. `DELETE` removes the settings and key from Melody
+Manager and returns `204`. Changes take effect immediately.
 
 ### `POST /api/ask-melody/settings/openrouter`
 
 Administrators only. After checking the returned OAuth state, send the one-time
 `code`, the PKCE `codeVerifier` (S256) and the `revision` read from
 `GET /api/ask-melody` before sign-in. A changed revision returns `409`.
-The server exchanges the code with OpenRouter and activates `openrouter/auto`
-for this instance. Returns the same fields as `GET /api/ask-melody/settings`,
+The server exchanges the code with OpenRouter and selects `openrouter/auto`.
+A paused service remains paused. Returns the same fields as `GET /api/ask-melody/settings`,
 never the key. An unsuccessful exchange leaves the previous settings in place.
 
 ### `POST /api/ask-melody/settings/models` · `POST /api/ask-melody/settings/test`
@@ -451,9 +459,12 @@ never the key. An unsuccessful exchange leaves the previous settings in place.
 Administrators only. Send `enabled: true`, `baseUrl` and an optional `apiKey`
 with the same key handling as `PUT`. `models` calls the provider's `GET /models`
 and returns `models`, an array of model IDs. `test` also requires `model` and
-sends a fixed Chat Completions prompt. It returns `{"success":true}` for a
-valid Ask Melody response or `502` on provider failure. Neither operation
-saves changes or resets consent.
+checks a fixed Chat Completions prompt and a synthetic function call without
+accessing the catalog. It returns `{"success":true,"nativeTools":true}` for
+a successful round trip, `nativeTools: false` for a compatible JSON-only
+response, or `502` on provider failure. Pass the returned `nativeTools` in
+`PUT` to save this choice for the tested connection. Neither operation saves
+changes or resets consent.
 
 ### `GET /api/ask-melody` · `POST /api/ask-melody`
 
@@ -464,17 +475,30 @@ include the opaque `context` from the last successful response. Keep it in memor
 only. The server sends at most five prompts from this conversation and the
 previous model reply, never the resolved cards. Omit `context` to start over.
 
-`libraryAccess` defaults to `off`. Use `ask` to let Melody request permission.
-On `{"requestLibraryAccess":true}`, ask the listener and resend the same turn
-with `allow` only if they agree, otherwise `off`. With permission, the server
-handles up to four searches per turn, sharing the count and up to 12 catalog
-entries per search. The optional `activity` array contains `{search, total}`
-for each lookup. Discard the context when revoking access.
+Before the first `POST`, obtain consent to share both conversation data and
+matching track details with the configured AI service, which may be external.
+Ask again if the `revision` changes. Discard the context on withdrawal.
+The model can request up to four searches per turn, receiving the match count
+and up to 12 catalog entries per search. Show each lookup from the optional
+`activity` array (`{search, total}`) alongside the answer.
 
 The final response has one to four `blocks` of type `Text`, `Artists`,
-`Albums`, `Tracks`, `ExternalSearch`, `Stats`, `Playlist`, `Player` or `Theme` with their `props`.
+`Albums`, `Tracks`, `ExternalSearch`, `Stats`, `Playlist`, `Player`, `Theme`,
+`LibraryAction` or `AppAction`, with their `props`.
 The server returns text first. Music cards include `results` with a `name`
-and an `id` for matches in the library. Playlist cards include `trackIds` and
+and an `id` for matches in the library. `Tracks` and `Playlist` share the
+filters `track`, `album`, `artists`, `genres`, `fromYear`, `toYear`, `liked`,
+`minutes`, `limit` and `order` (`recent`, `popular`, `leastPlayed`, `forgotten`, `shuffle`).
+`popular` and `leastPlayed` rank tracks the listener has played by descending
+and ascending play count, respectively. `forgotten` sorts by last play date.
+Each play-count `Tracks` result includes `plays`. When a single result is
+requested and several tracks share that rank, `tied` gives the total number
+of tied tracks, including the displayed one. If additional filters rule out every play on a
+requested album, `albumOnly: true` identifies the alternative ranking for
+the same album without those filters. Label this alternative explicitly.
+The server applies these filters locally; it never sends the selection or
+play counts to the model.
+Playlist cards include `trackIds` and
 may offer `fallbackTrackIds` if the filters match nothing. Never start playback
 or save a playlist without an explicit user action. A `Stats` card contains a
 `summary` with totals and named rankings for the signed-in listener.
@@ -483,7 +507,7 @@ an `error` (`unavailable` or `error`). A targeted search never falls back to
 other sources. Each result includes `importable`, the source's ability to
 import that type. Do not repeat searches when displaying history or import
 results without the listener's approval.
-Set `client` to `cli` for the terminal or `web` (default) for the web player.
+Set the required `client` field to `cli` for the terminal or `web` for the web player.
 A `Player` block proposes an `action` such as `like`, `pause` or `next`.
 `seekTo` takes a time in seconds in `value`; web players also support
 `volume` with a percentage. Playback controls follow the live player and queue.
@@ -491,7 +515,18 @@ For ratings, keep the track that was playing when the listener asked.
 Require the listener to choose the action. Never send the current track or ratings to the model.
 A `Theme` block can propose `theme`, `mode` and `accent` or show a chooser
 with empty `props`. Apply a preference only when the listener selects it.
+`LibraryAction` targets a track, album, artist or playlist, for example
+`{"action":"addToQueue","target":{"kind":"track","name":"Stella Magica"}}`.
+`AppAction` opens an application control or proposes a preference such as
+`{"action":"coverSize","value":"large"}`. Resolve names in the signed-in
+client. Use the existing permissions and confirmations, including for
+administrator-only actions. Neither block reports a completed operation.
 
+Chat and connection tests share a limit of one active request per account
+and four per server. Each account can start with 40 requests and recovers
+one every 15 seconds, up to 40. `429` means the server or provider is busy.
+Keep the last successful context and wait at least `Retry-After` seconds
+when present. Do not retry automatically.
 `410` means the context is no longer valid. Start a new conversation.
 `409` means the provider or model changed: ask again before sending anything.
 `503` means no provider is configured; `502` means it could not produce a

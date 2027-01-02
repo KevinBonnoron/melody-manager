@@ -130,7 +130,7 @@ export function SourcesPage() {
         </ProviderSection>
       )}
       {connecting && <ProviderConnectionSheet type={connecting} onClose={() => setConnecting(null)} />}
-      {configuring && <ProviderConfigSheet type={configuring} onClose={() => setConfiguring(null)} />}
+      {isAdmin && configuring && <ProviderConfigSheet type={configuring} onClose={() => setConfiguring(null)} />}
     </div>
   );
 }

@@ -136,6 +136,7 @@ func TestPlaylistOwnerControlsWritesAndVisibility(t *testing.T) {
 	// does not reveal what reading hides.
 	for _, mutation := range []struct{ method, suffix, body string }{
 		{http.MethodPut, "", `{"name":"Stolen","tracks":[]}`},
+		{http.MethodPut, "/tracks/" + track.Id, `{"position":1,"expectedTracks":[]}`},
 		{http.MethodDelete, "", ""},
 		{http.MethodPost, "/tracks", `{"trackIds":["` + track.Id + `"]}`},
 		{http.MethodDelete, "/tracks/" + track.Id, ""},
@@ -168,6 +169,7 @@ func TestPlaylistOwnerControlsWritesAndVisibility(t *testing.T) {
 	for _, token := range []string{aliceToken, bobToken} {
 		for _, mutation := range []struct{ method, suffix, body string }{
 			{http.MethodPut, "", `{"name":"Renamed"}`},
+			{http.MethodPut, "/tracks/" + track.Id, `{"position":1,"expectedTracks":[]}`},
 			{http.MethodDelete, "", ""},
 			{http.MethodPost, "/tracks", `{"trackIds":["` + track.Id + `"]}`},
 			{http.MethodDelete, "/tracks/" + track.Id, ""},
@@ -192,6 +194,38 @@ func TestPlaylistOwnerControlsWritesAndVisibility(t *testing.T) {
 	request(http.MethodPut, path, aliceToken, `{"name":"Renamed"}`, http.StatusOK)
 	request(http.MethodDelete, path+"/tracks/"+track.Id, aliceToken, "", http.StatusOK)
 	request(http.MethodPost, path+"/tracks", aliceToken, `{"trackIds":["`+track.Id+`"]}`, http.StatusOK)
+
+	t.Run("moves only change the reviewed order", func(t *testing.T) {
+		second := create("tracks", map[string]any{"title": "Second"})
+		third := create("tracks", map[string]any{"title": "Third"})
+		move := path + "/tracks/" + track.Id
+		request(http.MethodPost, path+"/tracks", aliceToken, `{"trackIds":["`+second.Id+`"]}`, http.StatusOK)
+		body := `{"position":2,"expectedTracks":["` + track.Id + `","` + second.Id + `"]}`
+		request(http.MethodPut, move, aliceToken, `{"position":2}`, http.StatusBadRequest)
+		request(http.MethodPut, move, aliceToken, strings.Replace(body, `"position":2`, `"position":3`, 1), http.StatusBadRequest)
+		request(http.MethodPut, path+"/tracks/"+third.Id, aliceToken, body, http.StatusBadRequest)
+		request(http.MethodPut, move, aliceToken, body, http.StatusOK)
+		request(http.MethodPut, move, aliceToken, body, http.StatusConflict)
+
+		reviewed := `{"position":1,"expectedTracks":["` + second.Id + `","` + track.Id + `"]}`
+		request(http.MethodPost, path+"/tracks", aliceToken, `{"trackIds":["`+third.Id+`"]}`, http.StatusOK)
+		request(http.MethodPut, move, aliceToken, reviewed, http.StatusConflict)
+		got, err := pb.FindRecordById("playlists", playlist.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ids := got.GetStringSlice("tracks"); !reflect.DeepEqual(ids, []string{second.Id, track.Id, third.Id}) {
+			t.Fatalf("concurrent edit lost: %v", ids)
+		}
+	})
+	if _, err := pb.DB().NewQuery(`CREATE TRIGGER reject_playlist_write BEFORE UPDATE ON playlists
+		BEGIN SELECT RAISE(ABORT, 'playlist write failed'); END`).Execute(); err != nil {
+		t.Fatal(err)
+	}
+	request(http.MethodPut, path, aliceToken, `{"name":"Unsaved"}`, http.StatusInternalServerError)
+	if got, err := pb.FindRecordById("playlists", playlist.ID); err != nil || got.GetString("name") != "Renamed" {
+		t.Fatalf("failed update did not preserve the original playlist: %v, %v", got, err)
+	}
 	request(http.MethodDelete, path, aliceToken, "", http.StatusNoContent)
 	request(http.MethodPut, path, aliceToken, `{"name":"Missing"}`, http.StatusNotFound)
 }

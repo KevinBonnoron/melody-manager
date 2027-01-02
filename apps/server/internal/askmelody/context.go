@@ -26,7 +26,6 @@ var conversationKey = sync.OnceValues(func() (cipher.AEAD, error) {
 type history struct {
 	Prompts  []string
 	Previous string
-	Shared   bool
 }
 
 func resume(token string, scope []byte) (history, error) {
@@ -47,6 +46,44 @@ func resume(token string, scope []byte) (history, error) {
 		return history{}, ErrContext
 	}
 	return h, nil
+}
+
+func singleRanking(blocks []Block) map[string]any {
+	var filters map[string]any
+	for _, block := range blocks {
+		if rankedTracks(block) {
+			if filters != nil {
+				return nil
+			}
+			filters = block.Props
+		}
+	}
+	return filters
+}
+
+func (h history) continueRanking(blocks []Block) {
+	current := singleRanking(blocks)
+	if current == nil || h.Previous == "" {
+		return
+	}
+	for key := range current {
+		if key != "order" && key != "limit" {
+			return
+		}
+	}
+	var previous answer
+	if json.Unmarshal([]byte(h.Previous), &previous) != nil {
+		return
+	}
+	filters := singleRanking(previous.Blocks)
+	if filters == nil || filters["order"] == current["order"] {
+		return
+	}
+	for key, value := range filters {
+		if _, set := current[key]; !set {
+			current[key] = value
+		}
+	}
 }
 
 func (h history) next(scope []byte, prompt string, raw *answer) (string, error) {

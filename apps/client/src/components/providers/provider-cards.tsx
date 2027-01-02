@@ -1,9 +1,10 @@
 import { Link } from '@tanstack/react-router';
 import { type LucideIcon, Plus, SlidersHorizontal } from 'lucide-react';
-import type { CSSProperties, ReactNode } from 'react';
+import { type CSSProperties, type ReactNode, useContext } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { DialogClose, DialogPageContext } from '@/components/ui/dialog';
 import { getSourceColor } from '@/lib/source-colors';
 import { cn } from '@/lib/utils';
 import type { ProviderIcon } from './provider-info';
@@ -60,13 +61,17 @@ interface ActiveProps extends ProviderCardProps {
 }
 
 export function ActiveProviderCard({ type, title, icon, to, status, active, metrics, children }: ActiveProps) {
+  const inDialog = useContext(DialogPageContext);
+  const link = (
+    <Link to={to} params={{ type }} className="flex min-w-0 items-center gap-3 after:absolute after:inset-0 after:rounded-[inherit]">
+      <ProviderMark provider={type} size="lg" icon={icon} className="provider-mark" />
+      <span className="provider-title min-w-0 truncate text-[15px] font-semibold">{title}</span>
+    </Link>
+  );
   return (
     <Card className="provider-card relative gap-3.5 px-[18px] pt-[18px] pb-4 transition-colors hover:border-[var(--plat)]" style={{ '--plat': getSourceColor(type) } as CSSProperties}>
       <div className="flex flex-col gap-1.5">
-        <Link to={to} params={{ type }} className="flex min-w-0 items-center gap-3 after:absolute after:inset-0 after:rounded-[inherit]">
-          <ProviderMark provider={type} size="lg" icon={icon} className="provider-mark" />
-          <span className="provider-title min-w-0 truncate text-[15px] font-semibold">{title}</span>
-        </Link>
+        {inDialog ? <DialogClose asChild>{link}</DialogClose> : link}
         <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
           <span className={cn('size-1.5 rounded-full', active ? 'bg-success shadow-[0_0_6px_var(--success)]' : 'bg-muted-foreground/50')} />
           {status}

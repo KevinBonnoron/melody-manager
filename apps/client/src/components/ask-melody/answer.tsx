@@ -10,7 +10,9 @@ import { Card } from '@/components/ui/card';
 import { modes, skins } from '@/lib/preferences';
 import { cn } from '@/lib/utils';
 import { usePreferences } from '@/providers/PreferencesProvider';
+import { AppAction, appActionProps } from './app-action';
 import { ExternalSearch } from './external-search';
+import { LibraryAction, libraryActionProps } from './library-action';
 import { ListeningSummary } from './listening-summary';
 import { MusicResults } from './music-results';
 import { PlayerAction } from './player-action';
@@ -28,6 +30,8 @@ const catalog = defineCatalog(schema, {
     Stats: { props: statsProps, description: 'Local listening insights' },
     Theme: { props: themeProps, description: 'Choose or apply a theme' },
     Player: { props: playerProps, description: 'Propose a player action' },
+    LibraryAction: { props: libraryActionProps, description: 'Propose an action on music in the library' },
+    AppAction: { props: appActionProps, description: 'Open a Melody Manager control or change a preference' },
     Playlist: { props: playlistProps, description: 'A selection from the listener’s library' },
   },
   actions: {},
@@ -73,6 +77,8 @@ const { registry } = defineRegistry(catalog, {
     Stats: ({ props }) => <ListeningSummary {...props} />,
     Theme: ({ props }) => <ThemeAction {...props} />,
     Player: ({ props }) => <PlayerAction {...props} />,
+    LibraryAction: ({ props }) => <LibraryAction {...props} />,
+    AppAction: ({ props }) => <AppAction {...props} />,
     Playlist: ({ props }) => <Playlist {...props} />,
   },
 });

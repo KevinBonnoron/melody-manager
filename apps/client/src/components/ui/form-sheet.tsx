@@ -1,8 +1,9 @@
 import { type RouterHistory, useRouter } from '@tanstack/react-router';
-import { type ReactNode, type SubmitEvent, useEffect, useRef, useState } from 'react';
+import { type ReactNode, type SubmitEvent, useContext, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from './alert-dialog';
 import { Button } from './button';
+import { DialogPageContext } from './dialog';
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from './sheet';
 
 interface Props {
@@ -14,21 +15,24 @@ interface Props {
   allowPristine?: boolean;
   elevated?: boolean;
   submitLabel?: string;
+  submitAction?: ReactNode;
   savingLabel?: string;
   onSubmit: () => void | Promise<void>;
   onClose: () => void;
   discardRequest?: { proceed: () => void; reset: () => void };
 }
 
-export function FormSheet({ title, description, children, dirty, valid = true, allowPristine = false, elevated, submitLabel, savingLabel, onSubmit, onClose, discardRequest }: Props) {
+export function FormSheet({ title, description, children, dirty, valid = true, allowPristine = false, elevated, submitLabel, submitAction, savingLabel, onSubmit, onClose, discardRequest }: Props) {
   const { t } = useTranslation();
+  const inDialog = useContext(DialogPageContext);
+  const layer = elevated || inDialog ? 'z-[200]' : undefined;
   const [confirming, setConfirming] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
   const history: RouterHistory = useRouter().history;
   const navigation = useRef<{ proceed: () => void; reset?: () => void } | undefined>(undefined);
   const guarded = dirty || saving;
-  const canSubmit = valid && (dirty || allowPristine) && !saving;
+  const canSubmit = submitAction === undefined && valid && (dirty || allowPristine) && !saving;
 
   useEffect(() => {
     if (!guarded) {
@@ -107,8 +111,8 @@ export function FormSheet({ title, description, children, dirty, valid = true, a
     <>
       <Sheet open onOpenChange={(open) => !open && requestClose()}>
         <SheetContent
-          className={`w-full gap-0 sm:max-w-md ${elevated ? 'z-[200]' : ''}`}
-          overlayClassName={elevated ? 'z-[200]' : undefined}
+          className={`w-full gap-0 sm:max-w-md ${layer ?? ''}`}
+          overlayClassName={layer}
           {...(!description && { 'aria-describedby': undefined })}
         >
           <SheetHeader className="shrink-0 border-b px-5 py-5 pr-12">
@@ -124,9 +128,11 @@ export function FormSheet({ title, description, children, dirty, valid = true, a
               <Button type="button" variant="outline" disabled={saving} onClick={requestClose}>
                 {t('common.cancel')}
               </Button>
-              <Button type="submit" disabled={!canSubmit}>
-                {saving ? (savingLabel ?? t('Editor.saving')) : (submitLabel ?? t('Editor.save'))}
-              </Button>
+              {submitAction !== undefined ? submitAction : (
+                <Button type="submit" disabled={!canSubmit}>
+                  {saving ? (savingLabel ?? t('Editor.saving')) : (submitLabel ?? t('Editor.save'))}
+                </Button>
+              )}
             </SheetFooter>
           </form>
         </SheetContent>

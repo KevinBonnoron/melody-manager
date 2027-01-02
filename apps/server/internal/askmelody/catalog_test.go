@@ -92,7 +92,11 @@ func TestCatalogMusic(t *testing.T) {
 	catalog := NewCatalog(f.app, user)
 	check := func(kind string, props map[string]any, want ...musicResult) {
 		t.Helper()
-		got, err := catalog.Music(Block{Type: kind, Props: props})
+		resolve := catalog.Music
+		if kind == "Tracks" {
+			resolve = catalog.Selection
+		}
+		got, err := resolve(Block{Type: kind, Props: props})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -111,6 +115,6 @@ func TestCatalogMusic(t *testing.T) {
 	check("Albums", map[string]any{"query": "deb", "artist": "JOR"}, musicResult{ID: duet, Name: "Début"})
 	check("Albums", map[string]any{"query": "air"})
 	check("Albums", map[string]any{"artist": "missing"})
-	check("Tracks", map[string]any{"query": "LOVE", "artist": "bjork"}, playable[:6]...)
-	check("Tracks", map[string]any{"query": "\u0308"})
+	check("Tracks", map[string]any{"track": "LOVE", "artists": []any{"bjork"}}, playable[:6]...)
+	check("Tracks", map[string]any{"track": "\u0308"})
 }

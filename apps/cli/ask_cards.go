@@ -9,9 +9,10 @@ import (
 
 type askResponse struct {
 	Context              string      `json:"context"`
-	RequestLibraryAccess bool        `json:"requestLibraryAccess"`
 	Blocks               []askBlock  `json:"blocks"`
 	Activity             []askLookup `json:"activity"`
+	playlists            []askPlaylist
+	playlistsUnavailable bool
 }
 
 type askLookup struct {
@@ -32,12 +33,38 @@ type askBlock struct {
 	Props askProps `json:"props"`
 }
 
+func (b *askBlock) needsPlaylists() bool {
+	return b.Type == "LibraryAction" && (b.Props.Playlist != "" || b.Props.Target.Kind == "playlist")
+}
+
+type askTarget struct {
+	Kind    string `json:"kind"`
+	Current bool   `json:"current"`
+	Name    string `json:"name"`
+	Artist  string `json:"artist"`
+}
+
 type askProps struct {
 	Action           string      `json:"action"`
-	Value            int         `json:"value"`
+	Value            any         `json:"value"`
+	Target           askTarget   `json:"target"`
+	Other            askTarget   `json:"other"`
+	Name             string      `json:"name"`
+	Playlist         string      `json:"playlist"`
+	Position         int         `json:"position"`
+	Tab              string      `json:"tab"`
+	Page             string      `json:"page"`
+	Period           string      `json:"period"`
+	Year             int         `json:"year"`
 	Text             string      `json:"text"`
 	Query            string      `json:"query"`
 	Artist           string      `json:"artist"`
+	Artists          []string    `json:"artists"`
+	Album            string      `json:"album"`
+	AlbumOnly        bool        `json:"albumOnly"`
+	Tied             int         `json:"tied"`
+	Track            string      `json:"track"`
+	Order            string      `json:"order"`
 	Kind             string      `json:"kind"`
 	Source           string      `json:"source"`
 	Error            string      `json:"error"`
@@ -52,6 +79,7 @@ type askProps struct {
 }
 
 type askResult struct {
+	Plays         int    `json:"plays"`
 	ID            string `json:"id"`
 	Name          string `json:"name"`
 	Type          string `json:"type"`
@@ -142,7 +170,16 @@ func (r askResponse) lines(library *Library, targets askTargets) []askLine {
 		case "ExternalSearch":
 			out.external(p)
 		case "Player":
-			out.player(p.Action, p.Value, targets, tracks)
+			value, _ := p.Value.(float64)
+			out.player(p.Action, int(value), targets, tracks)
+		case "LibraryAction":
+			if r.playlistsUnavailable && b.needsPlaylists() {
+				out.line(askParts("Could not load playlists. Action unavailable.", cmp.Or(p.Playlist, p.Target.Name)), true)
+				continue
+			}
+			out.libraryAction(p, library, targets, r.playlists)
+		case "AppAction":
+			out.appAction(p)
 		case "Theme":
 			out.line(askParts("Theme", p.Theme, p.Mode, p.Accent), false)
 			palette := "melody-" + p.Accent
@@ -174,11 +211,19 @@ func (r askResponse) trackLabels(library *Library, targets askTargets) askTracks
 		b := &r.Blocks[i]
 		switch b.Type {
 		case "Player":
-			if targets.current != "" {
-				labels[targets.current] = nil
-			}
-			if targets.selected != "" {
-				labels[targets.selected] = nil
+			switch b.Props.Action {
+			case "queue":
+				for _, id := range targets.shared.List {
+					labels[id] = nil
+				}
+			case "like", "dislike", "clearRating":
+				if targets.current != "" {
+					labels[targets.current] = nil
+				}
+			case "likeSelection", "dislikeSelection", "playSelection":
+				if targets.selected != "" {
+					labels[targets.selected] = nil
+				}
 			}
 		case "Playlist":
 			for _, id := range b.Props.playlistIDs() {
@@ -219,10 +264,40 @@ func (out *askCardLines) stats(s *askSummary) {
 	}
 }
 
+func (l *Library) askAlbum(id string) *LibraryAlbum {
+	if l == nil {
+		return nil
+	}
+	item := l.albumFor(id)
+	if item == nil || len(item.Tracks) == 0 {
+		return nil
+	}
+	return item
+}
+
 func (out *askCardLines) music(kind string, p *askProps, tracks askTracks, library *Library) {
-	out.line(askParts(kind, p.Query, p.Artist), false)
+	heading := kind
+	if kind == "Tracks" {
+		switch p.Order {
+		case "popular":
+			heading = "Most played"
+		case "leastPlayed":
+			heading = "Least played"
+		}
+	}
+	out.line(askParts(heading, p.Query, p.Artist, p.Track, p.Album, strings.Join(p.Artists, ", ")), false)
+	if p.AlbumOnly {
+		out.line("No plays match all filters. Showing this album alone.", true)
+	}
+	if p.Tied > 1 {
+		out.line(fmt.Sprintf("%d tracks are tied. Showing one.", p.Tied), true)
+	}
 	if len(p.Results) == 0 {
-		out.line("No matches in your library.", true)
+		if p.Order == "popular" || p.Order == "leastPlayed" {
+			out.line("No plays found for matching tracks.", true)
+		} else {
+			out.line("No matches in your library.", true)
+		}
 	}
 	for _, result := range p.Results {
 		name := strings.TrimSpace(cleanText(result.Name))
@@ -230,11 +305,8 @@ func (out *askCardLines) music(kind string, p *askProps, tracks askTracks, libra
 		case result.ID == "":
 			out.line(name+" · not in your library", true)
 		case kind == "Albums":
-			var item *LibraryAlbum
-			if library != nil {
-				item = library.albumFor(result.ID)
-			}
-			if item == nil || len(item.Tracks) == 0 {
+			item := library.askAlbum(result.ID)
+			if item == nil {
 				out.line(name+" · unavailable", true)
 				continue
 			}
@@ -245,6 +317,10 @@ func (out *askCardLines) music(kind string, p *askProps, tracks askTracks, libra
 			}})
 		case kind == "Tracks":
 			label := cmp.Or(tracks.label(result.ID), name, result.ID)
+			if result.Plays > 0 {
+				out.line(askParts(name, askCount(result.Plays, "play")), false)
+				label = name
+			}
 			out.action(askAction{kind: "play", label: "Play " + label, tracks: []string{result.ID}})
 		default:
 			out.action(askAction{kind: "search", label: "Search library for " + name, title: name})

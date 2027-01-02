@@ -24,9 +24,8 @@ leaves it.
 - **Several people, one server.** Each account has its own library, its own
   playlists and its own connections to the sources it uses.
 - **Optional Ask Melody.** Describe a playlist, refine it and choose whether
-  to play or save it. You decide whether to share messages with the
-  [configured model](apps/website/guide/configuration.md#ask-melody).
-  Sharing catalog search results requires separate permission.
+  to play or save it. Ask Melody needs your agreement to share recent messages
+  and matching track details with the [configured model](apps/website/guide/configuration.md#ask-melody).
   No other feature requires AI.
 - **English and French**, light and dark, and a progressive web app a phone can
   install from the browser. An Android build is attached to each release.
@@ -221,15 +220,19 @@ If your administrator has configured [Ask Melody](apps/website/guide/configurati
 press `a` in the player, or type `:ask Find a jazz album` and press Enter.
 You can also start the player with `melody ask "Find a jazz album"`.
 Use Tab or Shift+Tab to select a choice and Enter to confirm. After the first
-consent prompt, review your question and press Enter to send it. Library
-access is a separate choice: for this conversation, always on this device,
-or not at all. Esc returns to the player. Press `a` to resume the conversation
-and draft until you quit. Use Ctrl+N to start over, Ctrl+L to change library
-access and Ctrl+R to withdraw consent. Use Tab to select a reply action, then
+consent prompt, review your question and press Enter to send it. Melody
+shows library searches in the conversation. Esc returns to the player.
+Press `a` to resume the conversation and draft until you quit. Use Ctrl+N
+to start over and Ctrl+R to withdraw consent. Use Tab to select a reply action, then
 Enter to apply it. Try “Like the current track”, “Skip this song” or “Repeat
 this track”. The player shows the target before you act. Your playing track
 and your library selection are separate. Saving a playlist, importing music
 and quitting require confirmation.
+Ask “Queue this album next”, “Show my queue”, “Add the current track to
+my Drive playlist” or “Change the cover size to large”. The terminal
+identifies the affected item before you confirm. Account preferences
+can affect the web player. For controls that need a form, choose the
+browser action to open the corresponding page on your server.
 Playlist previews show up to four tracks. Choose **Show all** to expand the list.
 Use the left and right arrows to move between actions. Play and save always
 use the full selection.

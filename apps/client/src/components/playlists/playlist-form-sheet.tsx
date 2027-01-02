@@ -14,16 +14,18 @@ const MAX_TRACKS = 9999;
 interface Props {
   onClose: () => void;
   playlist?: Playlist;
+  initialName?: string;
+  onSaved?: (message: string) => void;
   trackIds?: string[];
   elevated?: boolean;
   title?: string;
   description?: string;
 }
 
-export function PlaylistFormSheet({ onClose, playlist, trackIds, elevated, title, description: summary }: Props) {
+export function PlaylistFormSheet({ onClose, playlist, initialName, onSaved, trackIds, elevated, title, description: summary }: Props) {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const [name, setName] = useState(playlist?.name ?? '');
+  const [name, setName] = useState(initialName ?? playlist?.name ?? '');
   const [description, setDescription] = useState(playlist?.description ?? '');
   const trimmedName = name.trim();
   const trimmedDescription = description.trim();
@@ -37,12 +39,16 @@ export function PlaylistFormSheet({ onClose, playlist, trackIds, elevated, title
         name: nameChanged ? trimmedName : undefined,
         description: descriptionChanged ? trimmedDescription : undefined,
       });
-      toast.success(t('PlaylistPage.editSuccess', { name: trimmedName }));
+      const message = t('PlaylistPage.editSuccess', { name: trimmedName });
+      toast.success(message);
+      onSaved?.(message);
       return;
     }
 
     const created = await playlistsClient.create({ name: trimmedName, description: trimmedDescription || undefined, trackIds });
-    toast.success(t('CreatePlaylist.created', { name: trimmedName }));
+    const message = t('CreatePlaylist.created', { name: trimmedName });
+    toast.success(message);
+    onSaved?.(message);
     if (!trackIds) {
       void navigate({ to: '/playlists/$playlistId', params: { playlistId: created.id }, ignoreBlocker: true });
     }

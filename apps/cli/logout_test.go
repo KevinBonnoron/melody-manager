@@ -51,6 +51,27 @@ func TestLogoutRevokesTheSavedSessionBeforeRemovingIt(t *testing.T) {
 	}
 }
 
+func TestLogoutPreservesNewLoginDuringRevocation(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	next := Session{Server: "https://new.invalid", Token: "new-login"}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := saveSession(&next); err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	if err := saveSession(&Session{Server: server.URL, Token: "first-login"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(t.Context(), []string{"auth", "logout"}, nil, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := loadSession(); err != nil || *got != next {
+		t.Fatalf("new login was not retained: %v", err)
+	}
+}
+
 func TestLogoutKeepsSessionWhenRevocationFails(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

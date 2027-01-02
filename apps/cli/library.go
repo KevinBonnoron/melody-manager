@@ -15,9 +15,10 @@ import (
 // Library retains the full track list as well as the albums used for browsing.
 // Tracks with no known album remain available in Tracks.
 type Library struct {
-	Albums     []LibraryAlbum
-	Tracks     []libraryTrack
-	albumIndex map[string]int
+	Albums      []LibraryAlbum
+	Tracks      []libraryTrack
+	albumIndex  map[string]int
+	artistNames map[string]string
 }
 
 func (l *Library) albumFor(id string) *LibraryAlbum {
@@ -71,8 +72,9 @@ func loadLibrary(c *client) (*Library, error) {
 	}
 
 	library := &Library{
-		Albums: make([]LibraryAlbum, 0, len(albums)),
-		Tracks: make([]libraryTrack, 0, len(tracks)),
+		artistNames: artistNames,
+		Albums:      make([]LibraryAlbum, 0, len(albums)),
+		Tracks:      make([]libraryTrack, 0, len(tracks)),
 	}
 	for _, a := range albums {
 		library.Albums = append(library.Albums, LibraryAlbum{Album: a, Artist: namesFor(a.Artists)})

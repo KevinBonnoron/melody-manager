@@ -35,7 +35,6 @@ export const askMelodyClient = universalClient(
     updateSettings: (body: { enabled: false } | Connection) => http.put<AskSettings>('/ask-melody/settings', body),
     testConnection: (body: Connection, signal: AbortSignal) => http.post<{ success: true }>('/ask-melody/settings/test', body, { signal }),
     listModels: (body: Endpoint, signal: AbortSignal) => http.post<{ models: string[] }>('/ask-melody/settings/models', body, { signal }),
-    ask: (body: { revision: string; prompt: string; context?: string; libraryAccess: 'allow' | 'ask' | 'off' }, signal: AbortSignal) =>
-      http.post<{ blocks: unknown[]; context: string; activity?: { search: LibrarySearch; total: number }[] } | { requestLibraryAccess: true }>('/ask-melody', { ...body, client: 'web' }, { signal }),
+    ask: (body: { revision: string; prompt: string; context?: string }, signal: AbortSignal) => http.post<{ blocks: unknown[]; context: string; activity?: { search: LibrarySearch; total: number }[] }>('/ask-melody', { ...body, client: 'web' }, { signal }),
   })),
 );
