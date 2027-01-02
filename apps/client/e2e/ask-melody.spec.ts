@@ -6,6 +6,12 @@ import { AdminApi } from './support/api';
 import { authorization, playerState, SILENCE_WAV } from './support/playback';
 import { expect, test } from './support/test';
 
+test.afterEach(async ({ page }) => {
+  if (!process.env.E2E_BASE_URL) {
+    await page.request.delete('/api/ask-melody/settings', { headers: await authorization(page) });
+  }
+});
+
 test('discovering Ask Melody settings leaves the chat new and syncs across devices', async ({ page, browser, baseURL }) => {
   test.skip(!!process.env.E2E_BASE_URL, 'Only change settings on the isolated test server.');
   const api = new AdminApi(baseURL as string);
@@ -46,17 +52,19 @@ test('discovering Ask Melody settings leaves the chat new and syncs across devic
       await mobile.goto('/');
       const mobileSetup = mobile.getByRole('button', { name: setup });
       await expect(mobileSetup).toHaveAccessibleDescription('New');
-      await main.getByText(setup, { exact: true }).click();
+      await main.getByText('Configure', { exact: true }).click();
       const form = admin.getByRole('dialog', { name: setup });
-      await expect(form).toBeVisible();
+      await expect(admin.getByRole('menuitem', { name: 'Custom server' })).toBeVisible();
+      await expect(form).toBeHidden();
       await expect(mobileSetup).not.toHaveAccessibleDescription('New');
       await admin.keyboard.press('Escape');
-      await expect(form).toBeHidden();
+      await expect(admin.getByRole('menu')).toBeHidden();
       await expect(header).not.toHaveAccessibleDescription('New');
       await expect(settings.getByText('New')).toHaveCount(0);
       await expect(main.getByText('New', { exact: true })).toHaveCount(0);
 
       await header.click();
+      await admin.getByRole('menuitem', { name: 'Custom server' }).click();
       await form.getByLabel('API base URL').fill('http://127.0.0.1:8080/v1');
       await form.getByLabel('Model name').fill('test-model');
       await form.getByRole('button', { name: 'Save', exact: true }).click();
@@ -74,17 +82,194 @@ test('discovering Ask Melody settings leaves the chat new and syncs across devic
       await mobile.getByRole('button', { name: 'Not now' }).click();
       await expect(chat).not.toHaveAccessibleDescription('New');
       await expect(mobileChat).not.toHaveAccessibleDescription('New');
+
+      await api.update('users', user.id as string, { preferences: { regional: { language: 'fr' } } });
+      await mobile.goto('/admin/settings');
+      const edit = mobile.getByRole('button', { name: fr.AskMelody.edit });
+      await expect(mobile.getByText(`${fr.AskMelody.custom} · test-model`)).toBeVisible();
+      await edit.click();
+      const configured = mobile.getByRole('dialog', { name: fr.AskMelody.setup });
+      const service = configured.getByRole('combobox', { name: fr.AskMelody.service, exact: true });
+      await expect(service).toHaveText(fr.AskMelody.custom);
+      await expect(configured.getByRole('combobox', { name: fr.AskMelody.model })).toHaveValue('test-model');
+      await service.click();
+      await mobile.getByRole('option', { name: 'OpenRouter' }).click();
+      await expect(configured.getByRole('button', { name: fr.AskMelody.connectOpenRouter })).toBeVisible();
+      await expect(configured.getByLabel(fr.AskMelody.baseUrl)).toBeHidden();
+      await expect(mobile.getByRole('menu')).toHaveCount(0);
+      await mobile.keyboard.press('Escape');
+      await expect(configured).toBeHidden();
+      await expect(mobile.getByText(`${fr.AskMelody.custom} · test-model`)).toBeVisible();
+      const actions = mobile.getByRole('button', { name: fr.AskMelody.actions });
+      await actions.click();
+      await expect(mobile.getByRole('menuitem', { name: fr.AskMelody.remove })).toBeVisible();
+      await mobile.getByRole('menuitem', { name: fr.AskMelody.pauseService }).click();
+      await mobile.getByRole('dialog', { name: fr.AskMelody.pauseTitle }).getByRole('button', { name: fr.AskMelody.pauseService }).click();
+      await expect(mobile.getByText(fr.AskMelody.inactive, { exact: true })).toBeVisible();
+      await actions.click();
+      await expect(mobile.getByRole('menuitem', { name: fr.AskMelody.resumeService })).toBeVisible();
+      await mobile.keyboard.press('Escape');
+      await page.request.delete('/api/ask-melody/settings', { headers });
+      await mobile.reload();
+      await mobile.getByText(fr.ProviderCardActions.configure, { exact: true }).click();
+      const choices = mobile.getByRole('menuitem');
+      await expect(choices.first()).toHaveText(fr.AskMelody.custom);
+      await expect(choices.last()).toHaveText('OpenRouter');
+      await expect(choices).toHaveCount(2);
+      await expect(choices.last()).toBeInViewport({ ratio: 1 });
+      const heights = await choices.evaluateAll((items) => items.map((item) => item.clientHeight));
+      expect(heights[0]).toBe(heights[1]);
     } finally {
       await mobile.close();
     }
   } finally {
     await admin.close();
-    await page.request.put('/api/ask-melody/settings', { headers, data: { enabled: false } });
     await api.delete('users', user.id as string);
   }
 });
 
-test('only administrators configure Ask Melody, and each listener controls what leaves the library', async ({ page, browser, baseURL, library }) => {
+test('replacing, pausing and removing the service keep the live connection until confirmed', async ({ page }) => {
+  test.skip(!!process.env.E2E_BASE_URL, 'Only change settings on the isolated test server.');
+  await page.goto('/');
+  const headers = await authorization(page);
+  const path = '/api/ask-melody/settings';
+  const settings = async () => (await page.request.get(path, { headers })).json();
+  const provider = createServer((req, res) => {
+    res.setHeader('content-type', 'application/json');
+    if (req.method === 'GET') {
+      res.end(JSON.stringify({ data: [{ id: 'local' }] }));
+    } else if (req.headers.authorization === 'Bearer replacement-key') {
+      const content = JSON.stringify({ blocks: [{ type: 'Text', props: { text: 'Bill Evans and Nina Simone.' } }] });
+      res.end(JSON.stringify({ choices: [{ message: { content } }] }));
+    } else {
+      res.writeHead(401).end();
+    }
+  });
+  provider.listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  const endpoint = `http://127.0.0.1:${(provider.address() as AddressInfo).port}/v1`;
+  try {
+    const original = { enabled: true, baseUrl: 'https://openrouter.ai/api/v1', model: 'openrouter/auto' };
+    await page.request.put(path, { headers, data: { ...original, apiKey: 'original-key' } });
+    await page.goto('/admin/settings');
+    const edit = page.getByRole('button', { name: 'Edit Ask Melody' });
+    const form = page.getByRole('dialog', { name: 'Configure Ask Melody' });
+    const action = (name: string) => page.getByRole('button', { name, exact: true }).click();
+    await expect(page.getByText('OpenRouter · Automatic selection')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Service actions' })).toBeHidden();
+    await edit.click();
+    const service = form.getByRole('combobox', { name: 'Service', exact: true });
+    await expect(service).toHaveText('OpenRouter');
+    await service.click();
+    await page.getByRole('option', { name: 'Custom server' }).click();
+    await expect(form.getByLabel('API base URL')).toHaveValue('');
+    await expect(form.getByLabel('Model name')).toHaveValue('');
+    await form.getByLabel('API base URL').fill(endpoint);
+    await form.getByLabel('Model name').click();
+    await page.getByRole('option', { name: 'local', exact: true }).click();
+    const save = form.getByRole('button', { name: 'Save', exact: true });
+    const check = form.getByRole('button', { name: 'Test connection' });
+    await expect(save).toBeDisabled();
+    await check.click();
+    await expect(form.getByRole('alert')).toContainText('No compatible response');
+    expect(await settings()).toEqual({ ...original, hasKey: true });
+    await form.getByLabel('API key (optional)').fill('replacement-key');
+    await check.click();
+    await expect(save).toBeEnabled();
+    expect(await settings()).toEqual({ ...original, hasKey: true });
+    await service.click();
+    await page.getByRole('option', { name: 'OpenRouter' }).click();
+    await expect(form.getByLabel('Model name')).toHaveValue('openrouter/auto');
+    await expect(save).toBeDisabled();
+    await service.click();
+    await page.getByRole('option', { name: 'Custom server' }).click();
+    await expect(form.getByLabel('API base URL')).toHaveValue(endpoint);
+    await expect(form.getByLabel('Model name')).toHaveValue('local');
+    await expect(save).toBeDisabled();
+    await check.click();
+    await save.click();
+    await expect(page.getByText('Custom server · local')).toBeVisible();
+
+    await edit.click();
+    await expect(service).toHaveText('Custom server');
+    await service.click();
+    await page.getByRole('option', { name: 'OpenRouter' }).click();
+    await expect(form.getByRole('button', { name: 'Connect OpenRouter' })).toBeVisible();
+    await form.getByRole('button', { name: 'Cancel' }).click();
+    for (const [label, enabled] of [
+      ['Disable Ask Melody', false],
+      ['Re-enable Ask Melody', true],
+    ] as const) {
+      await action(label);
+      await page.getByRole('dialog').getByRole('button', { name: label, exact: true }).click();
+      await expect(page.getByText(enabled ? 'Enabled' : 'Disabled', { exact: true })).toBeVisible();
+      expect(await settings()).toEqual({ enabled, baseUrl: endpoint, model: 'local', hasKey: true, nativeTools: false });
+    }
+
+    await edit.click();
+    await check.click();
+    await expect(form.getByText('Connected. Melody will use JSON compatibility mode.')).toBeVisible();
+    await form.getByRole('button', { name: 'Cancel' }).click();
+    await action('Delete configuration');
+    const confirmation = page.getByRole('dialog', { name: 'Delete the Ask Melody configuration?' });
+    await confirmation.getByRole('button', { name: 'Cancel' }).click();
+    expect((await settings()).enabled).toBe(true);
+    await action('Delete configuration');
+    await confirmation.getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect(page.getByText('Configure', { exact: true })).toBeVisible();
+    expect(await settings()).toEqual({ enabled: false, baseUrl: '', model: '', hasKey: false });
+  } finally {
+    provider.closeAllConnections();
+    provider.close();
+  }
+});
+
+test('Ask Melody waits for Retry-After seconds or dates and retries immediately without a delay', async ({ page }) => {
+  const start = Math.floor(Date.now() / 1000) * 1000 + 60_000;
+  await page.clock.install({ time: new Date(start - 60_000) });
+  let retryAfter: string | undefined = '2';
+  await page.route('**/api/ask-melody', (route) => {
+    if (route.request().method() === 'GET') {
+      return route.fulfill({ json: { configured: true, revision: 'rate-limit' } });
+    }
+    return route.fulfill({ status: 429, headers: retryAfter ? { 'Retry-After': retryAfter } : undefined, json: { message: 'Busy' } });
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Ask Melody', exact: true }).click();
+  const chat = page.getByRole('dialog', { name: 'Ask Melody', exact: true });
+  await chat.getByRole('button', { name: 'I agree' }).click();
+  const discover = chat.getByRole('button', { name: 'Help me discover new artists' });
+  const retry = chat.getByRole('button', { name: 'Try again' });
+  await expect(discover).toBeVisible();
+  await page.clock.pauseAt(new Date(start));
+  await discover.click();
+  await expect(chat.getByRole('alert')).toContainText('Ask Melody is busy');
+  await expect(retry).toBeDisabled();
+  await page.clock.fastForward(1999);
+  await expect(retry).toBeDisabled();
+  await page.clock.fastForward(1);
+  await expect(retry).toBeEnabled();
+
+  retryAfter = new Date(start + 5000).toUTCString();
+  await retry.click();
+  await expect(retry).toBeDisabled();
+  await expect(chat.getByRole('textbox')).toBeEditable();
+  await page.clock.fastForward(2999);
+  await expect(retry).toBeDisabled();
+  await page.clock.fastForward(1);
+  await expect(retry).toBeEnabled();
+
+  retryAfter = '60';
+  await retry.click();
+  await expect(retry).toBeDisabled();
+  await chat.getByRole('button', { name: 'New conversation' }).click();
+  retryAfter = undefined;
+  await discover.click();
+  await expect(chat.getByRole('alert')).toContainText('Ask Melody is busy');
+  await expect(retry).toBeEnabled();
+});
+
+test('only administrators configure Ask Melody, and each listener consents before the first library search', async ({ page, browser, baseURL, library }) => {
   test.skip(!!process.env.E2E_BASE_URL, 'Only change settings on the isolated test server.');
   test.setTimeout(60_000);
   const api = new AdminApi(baseURL as string);
@@ -127,14 +312,11 @@ test('only administrators configure Ask Melody, and each listener controls what 
       calls.push(messages);
       instructions = history[0].content;
       replies.push(history.find((message) => message.role === 'assistant')?.content);
+      expect(request.tools).toBeUndefined();
       searchEnabled.push(JSON.stringify(request.response_format).includes('searchLibrary'));
     }
     const last = messages.at(-1);
-    if ((last === 'Surprise me' || last === tonight) && JSON.stringify(request.response_format).includes('requestLibraryAccess')) {
-      res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ requestLibraryAccess: true }) } }] }));
-      return;
-    }
-    if (last === tonight && searchEnabled.at(-1)) {
+    if (last === tonight || last === 'Find my Stellar album') {
       res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ searchLibrary: { album: 'Stellar' } }) } }] }));
       return;
     }
@@ -147,10 +329,6 @@ test('only administrators configure Ask Melody, and each listener controls what 
         ],
       });
       res.end(JSON.stringify({ choices: [{ message: { content } }] }));
-      return;
-    }
-    if (last === 'Find my Stellar album') {
-      res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ searchLibrary: { album: 'Stellar' } }) } }] }));
       return;
     }
     if (last?.startsWith('{') && JSON.parse(last).searches.length === 1) {
@@ -182,33 +360,58 @@ test('only administrators configure Ask Melody, and each listener controls what 
     await configure.click();
     const form = page.getByRole('dialog', { name: 'Configure Ask Melody' });
     const save = form.getByRole('button', { name: 'Save', exact: true });
-    const browse = form.getByRole('button', { name: 'Browse' });
     const check = form.getByRole('button', { name: 'Test connection' });
-    const model = form.getByLabel('Model name');
-    const success = form.getByText('The model responded in the expected format.');
-    await expect(browse).toBeDisabled();
+    const model = form.getByRole('combobox', { name: 'Model name' });
+    const success = form.getByText('Connected. Melody will use JSON compatibility mode.');
+    await expect(form).toBeHidden();
+    const custom = page.getByRole('menuitem', { name: /Custom server/ });
+    const router = page.getByRole('menuitem', { name: /OpenRouter/ });
+    await expect(router).toBeVisible();
+    await custom.click();
+    await expect(form.getByRole('button', { name: 'Show or hide models' })).toBeDisabled();
     await form.getByLabel('API base URL').fill(endpoint);
     await expect(save).toBeDisabled();
     await expect(check).toBeDisabled();
-    await browse.click();
+    await model.click();
     await expect(page.getByText(/Model list unavailable/)).toBeVisible();
-    await page.keyboard.press('Escape');
+    await model.fill('unlisted-model');
+    await expect(check).toBeEnabled();
     await form.getByLabel('API key (optional)').fill('test-key');
-    await browse.click();
-    await page.getByRole('combobox').fill('local');
-    await page.getByRole('option', { name: 'local-model' }).click();
+    await model.click();
+    await expect(page.getByRole('option', { name: 'another-model' })).toBeVisible();
+    await model.fill('LOCAL');
+    await expect(page.getByRole('option', { name: 'another-model' })).toHaveCount(0);
+    await expect(page.getByRole('option', { name: 'local-model' })).toBeVisible();
+    await model.press('ArrowDown');
+    await model.press('Enter');
     await expect(model).toHaveValue('local-model');
+    await expect(model).toHaveAttribute('aria-expanded', 'false');
     await check.click();
     await expect(success).toBeVisible();
     expect((await (await page.request.get('/api/ask-melody', { headers })).json()).configured).toBe(false);
     await model.fill('unknown');
+    await expect(form.getByText(/No matching model/)).toBeVisible();
+    await model.press('Enter');
+    await expect(model).toHaveValue('unknown');
     await expect(success).toHaveCount(0);
     await check.click();
     await expect(form.getByRole('alert')).toContainText('No compatible response');
     await model.fill('local-model');
+    await model.press('Enter');
     await expect(form.getByRole('alert')).toHaveCount(0);
+    await check.click();
+    await expect(success).toBeVisible();
     await save.click();
     await expect(form).toBeHidden();
+    const status = await listener.request.get('/api/ask-melody', { headers: await authorization(listener) });
+    const { revision } = await status.json();
+    await listener.evaluate(
+      ({ key, revision }) => {
+        localStorage.setItem(key, revision);
+        localStorage.setItem(`${key}:library-search`, revision);
+      },
+      { key: `melody-manager-ask:v2:${baseURL}/api:${user.id}`, revision },
+    );
     await listener.reload();
     const open = listener.getByRole('button', { name: 'Ask Melody', exact: true });
     await expect(open).toHaveAttribute('title', /Ask Melody \((Ctrl\+I|⌘I)\)/);
@@ -222,7 +425,8 @@ test('only administrators configure Ask Melody, and each listener controls what 
     const consent = chat.getByRole('button', { name: 'I agree' });
     const discover = chat.getByRole('button', { name: 'Help me discover new artists' });
     await expect(chat).not.toContainText('local-model');
-    await expect(chat.getByText(/recent messages.*searchable sources.*AI service/)).toBeVisible();
+    await expect(chat.getByText(/AI service.*external.*recent messages.*searchable sources/)).toBeVisible();
+    await expect(chat.getByText(/search your library.*matching tracks.*audio files, ratings and listening history/)).toBeVisible();
     await expect(chat).not.toContainText('127.0.0.1');
     await expect(input).toHaveCount(0);
     await expect(discover).toHaveCount(0);
@@ -232,28 +436,28 @@ test('only administrators configure Ask Melody, and each listener controls what 
     await open.click();
     await consent.click();
     await expect(discover).toBeVisible();
-    const privateMode = chat.getByRole('button', { name: 'Library: off' });
-    const temporaryMode = chat.getByRole('button', { name: 'Library: temporary access' });
-    const alwaysMode = chat.getByRole('button', { name: 'Library: always' });
-    await expect(privateMode).toBeVisible();
     expect(calls).toEqual([]);
     await listener.route('**/api/ask-melody', (route) => route.fulfill({ status: 502, json: { message: 'Unavailable' } }), { times: 1 });
+    await listener.route('**/api/ask-melody', (route) => route.fulfill({ status: 429, json: { message: 'Busy' } }), { times: 1 });
     await discover.click();
+    await expect(chat.getByRole('alert')).toContainText('Ask Melody is busy');
+    await chat.getByRole('button', { name: 'Try again' }).click();
+    await expect(chat.getByRole('alert')).toContainText('Couldn’t get a usable answer');
     await chat.getByRole('button', { name: 'Try again' }).click();
     await expect(chat.locator(`a[href="/artists/${library.artists['Couple N']}"]`)).toBeVisible();
     await expect(chat.getByRole('link', { name: /New Artist/ })).toHaveAttribute('href', /\/search\?q=New/);
     expect(calls).toEqual([['Help me discover new artists']]);
-    expect(searchEnabled).toEqual([false]);
-    const continuePrivate = chat.getByRole('button', { name: 'No access' });
-    const ask = async (prompt: string, decline = false) => {
+    expect(searchEnabled).toEqual([true]);
+    const ask = async (prompt: string) => {
       await input.fill(prompt);
       await input.press('Enter');
-      if (decline) {
-        await continuePrivate.click();
-      }
       await expect(input).toBeEditable();
     };
+    await ask('Play my most played track on Stellar');
+    await expect(chat.getByText('No plays found for available tracks matching these filters.')).toBeVisible();
+    await expect(chat.getByRole('button', { name: /^Play / })).toHaveCount(0);
     await ask('Like the current track');
+    expect(JSON.parse(replies.at(-1) as string)).toEqual({ blocks: [{ type: 'Tracks', props: { album: 'Stellar', order: 'popular', limit: 1 } }] });
     await expect(chat.getByText('There was no current track when you asked.')).toBeVisible();
     await ask('Albums');
     await expect(chat.locator(`a[href="/albums/${library.albums.Stellar}"]`)).toBeVisible();
@@ -262,7 +466,7 @@ test('only administrators configure Ask Melody, and each listener controls what 
     await ask('Find Magica');
     await chat.getByRole('button', { name: 'Play Stella Magica' }).click();
     await chat.getByRole('button', { name: 'Pause Stella Magica' }).click();
-    await ask('Mix', true);
+    await ask('Mix');
     await expect(chat.getByRole('region', { name: 'Recent picks' }).getByText('Stella Magica')).toBeVisible();
     await ask('My stats');
     const stats = chat.getByRole('region', { name: 'Your listening statistics' });
@@ -300,9 +504,6 @@ test('only administrators configure Ask Melody, and each listener controls what 
     await expect(chat.getByText('The speed of the music.')).toHaveCount(2);
     expect(calls.at(-1)).toEqual(['Find Magica', 'Mix', 'My stats', 'That ranking surprises me!', 'And the second one?']);
     expect(JSON.parse(replies.at(-1) as string)).toEqual({ blocks: [{ type: 'Text', props: { text: 'Who did you expect to see first?' } }] });
-    await privateMode.click();
-    await listener.getByRole('button', { name: 'This conversation' }).click();
-    await expect(temporaryMode).toBeVisible();
     await ask('What is tempo?');
     await expect(chat.getByText('The speed of the music.')).toHaveCount(3);
     expect(searchEnabled.at(-1)).toBe(true);
@@ -327,6 +528,9 @@ test('only administrators configure Ask Melody, and each listener controls what 
     await expect(chat).toBeHidden();
     await listener.keyboard.press('Meta+i');
     await expect(input).toHaveValue('Keep this draft');
+    await listener.keyboard.insertText('!');
+    await expect(input).toHaveValue('Keep this draft!');
+    await input.press('Backspace');
     const searchDialog = listener.getByRole('dialog', { name: 'Search', exact: true });
     await listener.keyboard.press('Control+k');
     await expect(searchDialog).toBeVisible();
@@ -334,7 +538,6 @@ test('only administrators configure Ask Melody, and each listener controls what 
     await listener.keyboard.press('Control+i');
     await expect(searchDialog).toBeHidden();
     await expect(input).toHaveValue('Keep this draft');
-    await expect(temporaryMode).toBeVisible();
     await listener.route('**/api/ask-melody', (route) => route.abort('failed'), { times: 1 });
     await listener.locator('body').dispatchEvent('focus', { bubbles: true });
     const statusWarning = chat.getByRole('alert').filter({ hasText: 'Couldn’t check whether Ask Melody is available.' });
@@ -349,17 +552,22 @@ test('only administrators configure Ask Melody, and each listener controls what 
       await close();
       await expect(chat).toBeHidden();
       await open.click();
-      await expect(temporaryMode).toBeVisible();
       await expect(input).toHaveValue('Keep this draft');
       await expect(chat.getByText(/Searched library/)).toHaveCount(2);
       await expect(chat.getByText('Find my Stellar album', { exact: true })).toBeVisible();
     }
+    await input.press('Control+a');
+    await input.press('Escape');
+    await expect(chat).toBeHidden();
+    await open.click();
+    await expect(input).toBeFocused();
+    await listener.keyboard.insertText(' for later');
+    await expect(input).toHaveValue('Keep this draft for later');
     await chat.getByRole('button', { name: 'New conversation' }).click();
-    await expect(privateMode).toBeVisible();
     await expect(input).toHaveValue('');
     await expect(chat.getByText(/Searched library/)).toHaveCount(0);
     await ask('What is tempo?');
-    expect(searchEnabled.at(-1)).toBe(false);
+    expect(searchEnabled.at(-1)).toBe(true);
     await ask('Find Summer');
     const magica = (await playerState(listener)).track;
     const rating = () => api.first('track_ratings', `user = "${user.id}"`);
@@ -374,7 +582,7 @@ test('only administrators configure Ask Melody, and each listener controls what 
     );
     const submitted = listener.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/api/ask-melody'));
     await ask('Like the current track');
-    expect((await submitted).postDataJSON()).toEqual({ client: 'web', revision: expect.any(String), context: expect.any(String), prompt: 'Like the current track', libraryAccess: 'ask' });
+    expect((await submitted).postDataJSON()).toEqual({ client: 'web', revision, context: expect.any(String), prompt: 'Like the current track' });
     const like = chat.getByRole('button', { name: 'Like Stella Magica · Couple N' });
     await expect(like).toBeEnabled();
     expect(await rating()).toBeUndefined();
@@ -406,28 +614,17 @@ test('only administrators configure Ask Melody, and each listener controls what 
     await chat.getByRole('button', { name: 'New conversation' }).click();
     for (const draft of ['', 'Not sent']) {
       await input.fill(draft);
-      await privateMode.click();
-      await listener.getByRole('button', { name: 'This conversation' }).click();
-      await expect(temporaryMode).toBeVisible();
       await listener.keyboard.press('Escape');
       await expect(chat).toBeHidden();
       await open.click();
-      await expect(privateMode).toBeVisible();
       await expect(input).toHaveValue(draft);
+      await listener.keyboard.insertText(' yet');
+      await expect(input).toHaveValue(`${draft} yet`);
     }
-    await privateMode.click();
-    await listener.getByRole('button', { name: 'This conversation' }).click();
-    await expect(temporaryMode).toBeVisible();
     await listener.reload();
     await open.click();
     await expect(discover).toBeVisible();
     await expect(input).toHaveValue('');
-    await privateMode.click();
-    await listener.getByRole('button', { name: 'Always on this device' }).click();
-    await expect(alwaysMode).toBeVisible();
-    await listener.reload();
-    await open.click();
-    await expect(alwaysMode).toBeVisible();
     await ask('What is tempo?');
     await input.fill('Keep this draft');
     const withdraw = chat.getByRole('button', { name: 'Withdraw consent' });
@@ -439,46 +636,41 @@ test('only administrators configure Ask Melody, and each listener controls what 
     await expect(confirmation).toBeHidden();
     await expect(input).toHaveValue('Keep this draft');
     await expect(chat.getByText('The speed of the music.')).toBeVisible();
-    await expect(alwaysMode).toBeVisible();
-    await chat.getByRole('button', { name: 'New conversation' }).click();
-    await expect(alwaysMode).toBeVisible();
-    await alwaysMode.click();
-    await listener.getByRole('button', { name: 'Off', exact: true }).click();
-    await expect(privateMode).toBeVisible();
     await listener.setViewportSize({ width: 390, height: 850 });
-    await expect(chat.getByRole('heading', { name: 'How can I help?' })).toBeVisible();
-    await expect(chat).toHaveCSS('width', '390px');
-    await privateMode.click();
-    await listener.getByRole('button', { name: 'Always on this device' }).click();
-    await expect(alwaysMode).toBeVisible();
     await withdraw.click();
     await confirmation.getByRole('button', { name: 'Withdraw consent' }).click();
     await expect(confirmation).toBeHidden();
     await expect(chat).toBeHidden();
+    await listener.setViewportSize({ width: 568, height: 320 });
     await open.click();
     await expect(consent).toBeVisible();
     await expect(input).toHaveCount(0);
     await expect(discover).toHaveCount(0);
+    await expect(chat.getByText(/audio files, ratings and listening history/)).toBeInViewport({ ratio: 1 });
+    await expect(consent).toBeInViewport({ ratio: 1 });
     await consent.click();
-    await expect(input).toBeVisible();
-    await expect(privateMode).toBeVisible();
+    await listener.setViewportSize({ width: 390, height: 850 });
+    await expect(input).toHaveValue('');
+    await expect(chat.getByText('The speed of the music.')).toHaveCount(0);
+    await expect(chat.getByRole('heading', { name: 'What shall we listen to today?' })).toBeVisible();
+    await expect(chat).toHaveCSS('width', '390px');
     await ask('What is tempo?');
     await expect(chat.getByText('The speed of the music.')).toBeVisible();
     expect(calls.at(-1)).toEqual(['What is tempo?']);
-    expect(searchEnabled.at(-1)).toBe(false);
+    expect(searchEnabled.at(-1)).toBe(true);
     await chat.getByRole('button', { name: 'New conversation' }).click();
     await expect(discover).toBeVisible();
     await expect(chat.getByText('The speed of the music.')).toHaveCount(0);
     await ask('Make me a playlist');
     await expect(chat.getByText('What mood would you like, or should I surprise you?')).toBeVisible();
     await expect(chat.getByRole('region')).toHaveCount(0);
-    await ask('Surprise me', true);
+    await ask('Surprise me');
     await expect(chat.getByRole('region', { name: 'Midnight shuffle' }).getByText('Stella Magica')).toBeVisible();
     await expect(chat.getByRole('region', { name: 'Midnight shuffle' }).getByText('Shuffled by Melody Manager')).toBeVisible();
-    expect(searchEnabled.at(-1)).toBe(false);
+    expect(searchEnabled.at(-1)).toBe(true);
     await ask('Only songs by a missing artist');
     const empty = chat.getByRole('region', { name: 'Deep cuts' });
-    await expect(empty.getByText('Filters: Missing Artist')).toBeVisible();
+    await expect(empty.getByText('Filters: Missing Artist', { exact: true })).toBeVisible();
     await empty.getByRole('button', { name: 'Try without filters' }).click();
     await expect(empty.getByText('Stella Magica')).toBeVisible();
     expect(calls.at(-1)?.at(-1)).toBe('Only songs by a missing artist');
@@ -528,7 +720,6 @@ test('only administrators configure Ask Melody, and each listener controls what 
     });
     await ask('Find new music on YouTube');
     const youtube = chat.getByRole('region', { name: 'YouTube · Tracks · instrumental jazz' });
-    await expect(privateMode).toBeVisible();
     await expect(youtube.getByText('Search · YouTube · Tracks · instrumental jazz', { exact: true })).toBeVisible();
     expect(instructions).not.toContain('id: youtube');
     await expect(youtube.getByRole('link', { name: 'Manage sources' })).toHaveAttribute('href', '/sources');
@@ -664,23 +855,19 @@ test('only administrators configure Ask Melody, and each listener controls what 
     await expect(root).toHaveAttribute('data-skin', 'studio');
     await expect(root).toHaveAttribute('data-accent', 'cyan');
     await expect(root).toHaveClass(/\bdark\b/);
+    await chat.getByRole('button', { name: 'New conversation' }).click();
+    await api.create('track_plays', { user: user.id, track: magica, completed: true });
+    await ask('Play my most played track on Stellar');
+    await expect(chat.getByRole('heading', { name: 'Your most played track · Stellar', exact: true })).toBeVisible();
+    await chat.getByRole('button', { name: 'Play Stella Magica' }).click();
+    await chat.getByRole('button', { name: 'Pause Stella Magica' }).click();
+    await ask('What is tempo?');
+    expect(JSON.parse(replies.at(-1) as string)).toEqual({ blocks: [{ type: 'Tracks', props: { album: 'Stellar', order: 'popular', limit: 1 } }] });
     await api.update('users', user.id as string, { preferences: { regional: { language: 'fr' } } });
     await listener.reload();
     await open.click();
     await input.fill('Unsent draft');
     await chat.getByRole('button', { name: tonight }).click();
-    const conversation = chat.getByRole('button', { name: mobile.accessConversation, exact: true });
-    const actions = conversation.or(chat.getByRole('button', { name: mobile.alwaysShort, exact: true })).or(chat.getByRole('button', { name: mobile.continuePrivate, exact: true }));
-    await expect(actions).toHaveCount(3);
-    await expect.poll(() => actions.evaluateAll((buttons) => new Set(buttons.map((button) => button.getBoundingClientRect().top)).size)).toBe(1);
-    expect(calls.at(-1)).toEqual([tonight]);
-    expect(searchEnabled.at(-1)).toBe(false);
-    await expect(chat.getByText(mobile.searchedLibrary)).toHaveCount(0);
-    await listener.keyboard.press('Escape');
-    await expect(chat).toBeHidden();
-    await open.click();
-    await conversation.click();
-    await expect(chat.getByRole('button', { name: mobile.libraryTemporary })).toBeVisible();
     const matches = mobile.searchMatches_other.replace('{{count}}', '2');
     await expect(chat.getByText(`${mobile.searchedLibrary} · Stellar · ${matches}`, { exact: true })).toBeVisible();
     const mix = chat.getByRole('region', { name: 'Evening mix' });
@@ -691,15 +878,32 @@ test('only administrators configure Ask Melody, and each listener controls what 
     expect(calls.at(-2)).toEqual([tonight]);
     expect(searchEnabled.at(-2)).toBe(true);
     await listener.keyboard.press('Escape');
+    await expect(chat).toBeHidden();
+    await open.click();
+    await expect(mix).toBeVisible();
+    await expect(input).toHaveValue('Unsent draft');
+    await ask('Thirty minutes by a missing artist');
+    const duration = mobile.minutes.replace('{{minutes}}', '30');
+    const filters = mobile.appliedFilters.replace('{{criteria}}', `Missing Artist · ${duration}`);
+    await expect(chat.getByRole('region', { name: 'Short mix' }).getByText(filters, { exact: true })).toBeVisible();
+    await listener.keyboard.press('Escape');
 
     await page.goto('/admin/settings');
-    await configure.click();
+    const edit = page.getByRole('button', { name: 'Edit Ask Melody' });
+    await edit.click();
+    await expect(page.getByRole('menu')).toHaveCount(0);
     await expect(form.getByLabel('API base URL')).toHaveValue(endpoint);
     await expect(form.getByLabel('API key (optional)')).toHaveValue('');
     await check.click();
     await expect(success).toBeVisible();
     await expect(save).toBeDisabled();
-    await browse.click();
+    await expect(model).toHaveValue('local-model');
+    await model.click();
+    await expect(page.getByRole('option', { name: 'another-model' })).toBeVisible();
+    await model.press('Escape');
+    await expect(model).toHaveAttribute('aria-expanded', 'false');
+    await expect(model).toHaveValue('local-model');
+    await form.getByRole('button', { name: 'Show or hide models' }).click();
     await page.getByRole('option', { name: 'another-model' }).click();
     await expect(success).toHaveCount(0);
     await save.click();
@@ -709,11 +913,12 @@ test('only administrators configure Ask Melody, and each listener controls what 
     await expect(chat.getByRole('button', { name: mobile.enable })).toBeVisible();
     await expect(chat).not.toContainText('another-model');
     await expect(input).toHaveCount(0);
-    await configure.click();
     const beforeDisconnect = calls.length;
-    await form.getByRole('switch').click();
-    await save.click();
+    await page.getByRole('button', { name: 'Disable Ask Melody', exact: true }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Disable Ask Melody', exact: true }).click();
     await expect(form).toBeHidden();
+    await expect(page.getByText('Custom server · another-model')).toBeVisible();
+    await expect(page.getByText('Disabled', { exact: true })).toBeVisible();
     const disconnected = listener.waitForResponse('**/api/ask-melody');
     await listener.reload();
     expect((await (await disconnected).json()).configured).toBe(false);
@@ -725,7 +930,6 @@ test('only administrators configure Ask Melody, and each listener controls what 
     provider.closeAllConnections();
     provider.close();
     await listener.close();
-    await page.request.put('/api/ask-melody/settings', { headers, data: { enabled: false } });
     await api.delete('users', user.id as string);
   }
 });
@@ -737,9 +941,11 @@ function reply(prompt: string) {
     case 'Albums':
       return [{ type: 'Albums', props: { artist: 'Couple N' } }];
     case 'Find Magica':
-      return [{ type: 'Tracks', props: { query: 'Magica' } }];
+      return [{ type: 'Tracks', props: { track: 'Magica' } }];
+    case 'Play my most played track on Stellar':
+      return [{ type: 'Tracks', props: { album: 'Stellar', order: 'popular', limit: 1 } }];
     case 'Find Summer':
-      return [{ type: 'Tracks', props: { query: 'Thank You Summer' } }];
+      return [{ type: 'Tracks', props: { track: 'Thank You Summer' } }];
     case 'Like the current track':
       return [{ type: 'Player', props: { action: 'like' } }];
     case 'Resume the current track':
@@ -754,6 +960,8 @@ function reply(prompt: string) {
       return [{ type: 'Playlist', props: { title: 'Midnight shuffle', order: 'shuffle' } }];
     case 'Only songs by a missing artist':
       return [{ type: 'Playlist', props: { title: 'Deep cuts', artists: ['Missing Artist'] } }];
+    case 'Thirty minutes by a missing artist':
+      return [{ type: 'Playlist', props: { title: 'Short mix', artists: ['Missing Artist'], minutes: 30 } }];
     case 'Mix':
       return [{ type: 'Playlist', props: { title: 'Recent picks', fromYear: 2024 } }];
     case 'Find new music on YouTube':
@@ -773,7 +981,7 @@ function reply(prompt: string) {
     case 'Switch to Vinyl in light mode with a cyan accent':
       return [{ type: 'Theme', props: { theme: 'vinyl', mode: 'light', accent: 'cyan' } }];
     case 'Change the theme':
-      return [{ type: 'Theme', props: {} }];
+      return [{ type: 'Theme', props: { show: 'choices' } }];
     case 'That ranking surprises me!':
       return [{ type: 'Text', props: { text: 'Who did you expect to see first?' } }];
     case 'My stats':

@@ -4,7 +4,6 @@ import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { configClient } from '@/clients/config.client';
 import { AskSettingsButton } from '@/components/ask-melody/ask-settings-button';
-import { NewBadge, useNewFeature } from '@/components/atoms/new-feature';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
@@ -26,7 +25,6 @@ function isLoopback(rawUrl: string): boolean {
 export function AdminSettings() {
   const { t } = useTranslation();
   const formatDate = useDateFormatter();
-  const askMelodySettings = useNewFeature('askMelodySettings');
   const [config, setConfig] = useState<ServerConfig | null>(null);
   const [path, setPath] = useState('');
   const [build, setBuild] = useState<{ revision: string; builtAt: string } | null>(null);
@@ -136,16 +134,7 @@ export function AdminSettings() {
 
       <AdminOidcSettings registrationAllowed={config.oidcRegistrationAllowed} onRegistrationChange={(allowed) => apply({ oidcRegistrationAllowed: allowed })} />
 
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border bg-card p-4">
-        <div className="min-w-0 flex-1 basis-60">
-          <div className="inline-flex items-center gap-2 text-sm font-medium">
-            Ask Melody
-            {askMelodySettings.isNew && <NewBadge />}
-          </div>
-          <p className="mt-0.5 text-[12.5px] text-muted-foreground">{t('AskMelody.setupDescription')}</p>
-        </div>
-        <AskSettingsButton />
-      </div>
+      <AskSettingsButton />
 
       <div className="overflow-hidden rounded-xl border">
         <div className="bg-card p-4">

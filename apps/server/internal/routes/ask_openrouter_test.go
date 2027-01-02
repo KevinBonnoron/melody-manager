@@ -81,6 +81,10 @@ func TestAskMelodyOpenRouterAuthorization(t *testing.T) {
 	connect(listener, "approved", testVerifier, revision, http.StatusForbidden)
 	connect(admin, "approved", "short", revision, http.StatusBadRequest)
 	connect(admin, "approved", testVerifier, "stale", http.StatusConflict)
+	askSettingsRequest(t, handler, admin, `{"enabled":true,"baseUrl":"https://example.test/v1","model":"previous","apiKey":"rotated-key"}`, http.StatusOK)
+	connect(admin, "approved", testVerifier, revision, http.StatusConflict)
+	revision = askRevision(t, handler, listener)
+	askSettingsRequest(t, handler, admin, `{"enabled":true,"baseUrl":"https://example.test/v1","model":"previous"}`, http.StatusOK)
 	if transport.exchanges != 0 {
 		t.Fatal("exchanged a code without valid settings and admin authorization")
 	}

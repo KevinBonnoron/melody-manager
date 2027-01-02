@@ -62,36 +62,47 @@ environment do nothing.
 
 Ask Melody is optional. Until it is configured, only administrators see
 the sparkle icon next to the bell. Select it for initial setup, or go to
-**Admin → Settings → Ask Melody** to configure or change the connection.
+**Admin → Settings → Ask Melody**. Choose a service from the menu.
+After setup the card shows the status, service and model. **Edit** opens
+the current settings. To switch providers, choose a different **Service**
+in that panel. The current service stays in place until you successfully
+test the new custom server and select **Save**, or authorize OpenRouter.
 
 **OpenRouter**: open Melody Manager in a browser using HTTPS or localhost.
-Choose **OpenRouter → Connect OpenRouter**, sign in and authorize the connection.
+Choose **OpenRouter → Connect OpenRouter** and sign in when the new window opens.
 The account pays for requests from **all listeners**. Set a spending limit
-when authorizing if needed. Returning to Melody Manager activates the connection
-and replaces the previous provider. [Auto Router](https://openrouter.ai/docs/guides/routing/routers/auto-router)
+when authorizing if needed. Approval activates OpenRouter and replaces the previous
+provider without closing the settings panel. [Auto Router](https://openrouter.ai/docs/guides/routing/routers/auto-router)
 chooses a model for each request. You can pick a specific model in settings later.
 There is no key to copy and signing in sends no test prompt.
 
 **Custom server**: enter the API base URL and, if required, an API key.
-Choose **Browse** to search the provider's model list, or type the model name
-if the provider does not support listing. A model name is required.
+Select **Model name** to see available models. Type to filter the list or
+enter a model name directly, even if the server doesn't list it.
 
-**Test connection** sends a short test prompt with the current form values
-and checks that the model returns a compatible response. This may incur a
-provider charge. Neither browsing nor testing changes the active settings.
+**Test connection** checks whether the model can call a tool and answer
+using its result. It uses a test function, not your library. The check can
+make several billable requests. It reports either native tool support or
+JSON compatibility mode. Both modes can search the same catalog.
+Neither browsing nor testing changes the active settings.
 Choose **Save** to apply them immediately. No restart is needed.
 
 The model must support OpenAI-compatible Chat Completions with JSON output.
-Melody requests a JSON schema and can use JSON object mode if the provider
-rejects that format. Use a URL reachable from the server, including the API prefix but
+Melody tries native function calling unless you saved a JSON-only test result.
+If the service rejects tools, Melody requests searches in JSON instead.
+It also falls back to JSON object mode if the service rejects JSON schemas.
+Use a URL reachable from the server, including the API prefix but
 not `/chat/completions`. For example, for an Ollama service named `ollama`
 on the same Docker network, enter `http://ollama:11434/v1` and the name of
 an installed model such as `qwen3:8b`. Use HTTPS for remote services.
 
 The server stores the key in its database and never returns it to the app.
-Leaving the field blank retains it for the same address only. To disconnect,
-turn off **Offer Ask Melody to listeners** and save. This deletes the settings
-and key from Melody Manager. To revoke an OpenRouter key at the provider too,
+Leaving the field blank retains it for the same address only.
+On smaller screens, open the **⋯** menu next to **Edit** for these actions.
+**Disable** hides the assistant and stops new requests without removing the
+settings or key. Use **Re-enable** to restore access. **Delete** permanently removes
+the settings and key from Melody Manager after confirmation.
+To revoke an OpenRouter key at the provider too,
 use [OpenRouter keys](https://openrouter.ai/keys). All signed-in users can
 make requests billed to the configured key.
 Set a spending limit with the provider if needed. Melody Manager allows one
@@ -123,7 +134,7 @@ with artists, albums, genres and years per search, up to four searches per
 question. Audio, ratings and listening history are not sent to the AI.
 
 Select the shield and confirm **Withdraw consent** to clear the conversation
-and stop sharing. Changing the service or model requires fresh consent.
+and stop sharing. Changing the service, model or API key requires fresh consent.
 
 Ask a music question, discover artists and albums, find a track or explore
 your listening habits. Melody Manager looks up your music and statistics on your server.
