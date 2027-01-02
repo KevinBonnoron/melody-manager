@@ -80,7 +80,7 @@ export function DevicesPage() {
         </ProviderSection>
       )}
 
-      {configured && <SpeakerAddressesSheet provider={configured} title={providerInfo[configured.type]?.title ?? configured.type} onClose={() => setConfiguring(null)} />}
+      {user.role === 'admin' && configured && <SpeakerAddressesSheet provider={configured} title={providerInfo[configured.type]?.title ?? configured.type} onClose={() => setConfiguring(null)} />}
     </div>
   );
 }

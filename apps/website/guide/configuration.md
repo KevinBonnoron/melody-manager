@@ -94,13 +94,20 @@ turn off **Offer Ask Melody to listeners** and save. This deletes the settings
 and key from Melody Manager. To revoke an OpenRouter key at the provider too,
 use [OpenRouter keys](https://openrouter.ai/keys). All signed-in users can
 make requests billed to the configured key.
+Set a spending limit with the provider if needed. Melody Manager allows one
+active request per account and four across the server, including connection
+tests. Each account starts with 40 requests and regains one every 15 seconds,
+up to 40. Each model call requests at most 2,048 output tokens. A question
+can involve multiple calls, for example when searching the library.
 
 Use **Ctrl+I** (**⌘I** on Mac) to open or close Ask Melody.
 
-When you first open Ask Melody, review what the AI service selected by
-your administrator receives. Only administrators see the connection settings.
-Choose **Not now** to close the dialog or **I agree** to start a conversation
-on this device. Select a suggestion to send it immediately, or type your own
+When you first open Ask Melody, review what the AI service selected by your
+administrator can receive. This may be an external service. **I agree** covers
+both messages and library searches for your account on this device. Choose
+**Not now** to close the dialog without sharing anything. Every other feature
+works without Ask Melody.
+Select a suggestion to send it immediately, or type your own
 question and press **Send**. Only sending a message contacts the provider.
 It receives up to five recent prompts, the previous model reply and the
 assistant instructions, including which music sources you can search and
@@ -109,23 +116,14 @@ keeps your conversation and draft in memory in this tab. Reopen Ask Melody
 to continue. **New conversation**, reloading the tab or signing out clears
 the thread. If the server restarts, start a new conversation to continue.
 
-**Library access** is off by default. Melody can ask in the conversation
-before recommending music. **No access** keeps the catalog
-private from the AI. Melody Manager can still build playlists on your server.
-If no tracks match, review the filters and choose **Try without filters**.
-Choose **This conversation** to share until you start a new conversation,
-reload, close the tab or sign out. Closing Ask Melody before sending a message
-also ends temporary access. Once you have sent a message, reopening the same
-conversation keeps its permission. **Always on this device** remembers your
-choice across conversations for your account. With permission the assistant can search your entire
-catalog by keyword, artist, album, genre or year. No catalog sample is sent
-with your question. Each lookup returns the match count and up to 12 matching
-titles with artists, albums, genres and years. The assistant can refine or page
-through results, up to four lookups per question. Audio, ratings and listening
-history are not included. **Off** stops sharing and clears the conversation.
-To stop using Ask Melody, select the shield and confirm **Withdraw consent**.
-This clears the conversation and revokes library access. Changing the endpoint
-or model requires fresh consent.
+Melody can search your library by keyword, artist, album, genre or year.
+No catalog sample is sent with your question. Each search appears in the
+conversation. The AI receives the match count and up to 12 matching titles
+with artists, albums, genres and years per search, up to four searches per
+question. Audio, ratings and listening history are not sent to the AI.
+
+Select the shield and confirm **Withdraw consent** to clear the conversation
+and stop sharing. Changing the service or model requires fresh consent.
 
 Ask a music question, discover artists and albums, find a track or explore
 your listening habits. Melody Manager looks up your music and statistics on your server.
@@ -133,12 +131,17 @@ Suggestions outside your library open a search when selected. For a playlist,
 try “Make me a 30-minute mix of my recent additions”, then “Only my favorites”.
 Nothing plays or gets saved until you choose an action.
 
+Try “Play my most played track from this album” or “Show me my five most
+recently added jazz favorites”. Melody Manager applies the filters across
+all matching tracks, even when the assistant has only seen one page of search
+results. Tracks you have never played don't appear in most-played rankings.
+
 Try “Find me some jazz” to search for tracks across your connected sources.
 Name a source to search only there, as in “Find jazz on SoundCloud” or
 “Find a jazz album on Bandcamp”. Ask Melody sends the keywords to the
 matching services right away. You see the sources and results in the chat;
-the AI service does not receive those results. You don't need to grant
-library access. Nothing is imported unless you choose **Add to library**.
+the AI service does not receive those results. Nothing is imported unless
+you choose **Add to library**.
 For YouTube results, select **Preview the tracks** to see how a video
 will be split into tracks before you add it.
 
@@ -151,6 +154,14 @@ current track or your rating to the AI.
 Ask “Change the theme” to see the choices in the chat, or try “Switch to
 Vinyl in light mode”. Select **Apply** to save a suggestion to your profile.
 You can also change the same settings under **Appearance** without using AI.
+
+In the web player or terminal, try “Queue this album next”, “Add this song to my Drive
+playlist”, “Make the album covers larger” or “Show me my sessions”.
+Choose the matching item if more than one has the same name. Review the
+proposal before applying it. For account settings, music sources and
+administration, Melody can open the appropriate controls. Enter passwords
+and keys in those forms, not in chat. Your account permissions still apply.
+The terminal offers browser links for controls that require the web player.
 
 ## Sign-in with OIDC
 

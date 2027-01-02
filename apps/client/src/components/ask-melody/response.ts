@@ -1,25 +1,31 @@
 import { z } from 'zod';
 import { accents, modes, skins } from '@/lib/preferences';
 import type { SearchResult } from '@/shared';
+import { appActionProps } from './app-action';
+import { libraryActionProps } from './library-action';
 
 const name = z.string().trim().min(1).max(200);
-const names = z.array(name).max(12).optional();
+const names = z.array(name).min(1).max(12).optional();
 const year = z.int().min(1000).max(2999).optional();
 const trackIds = z.array(z.string().min(1)).max(100);
 
+const selection = {
+  artists: names,
+  genres: names,
+  album: name.optional(),
+  track: name.optional(),
+  fromYear: year,
+  toYear: year,
+  liked: z.boolean().optional(),
+  limit: z.int().min(1).max(100).optional(),
+  minutes: z.int().min(1).max(480).optional(),
+  order: z.enum(['shuffle', 'recent', 'popular', 'leastPlayed', 'forgotten']).optional(),
+};
+
 export const playlistProps = z
   .strictObject({
+    ...selection,
     title: name,
-    artists: names,
-    genres: names,
-    album: name.optional(),
-    track: name.optional(),
-    fromYear: year,
-    toYear: year,
-    liked: z.boolean().optional(),
-    limit: z.int().min(1).max(100).optional(),
-    minutes: z.int().min(1).max(480).optional(),
-    order: z.enum(['shuffle', 'recent', 'popular', 'forgotten']).optional(),
     trackIds,
     fallbackTrackIds: trackIds.optional(),
   })
@@ -27,12 +33,13 @@ export const playlistProps = z
 export type PlaylistProps = z.infer<typeof playlistProps>;
 
 export const textProps = z.strictObject({ text: z.string().trim().min(1).max(2000) });
-const results = z.array(z.strictObject({ id: z.string().min(1).optional(), name: z.string() })).max(6);
+const musicResult = z.strictObject({ id: z.string().min(1).optional(), name: z.string(), plays: z.int().positive().optional() });
+const results = z.array(musicResult).max(6);
 const suggestions = z.strictObject({ names: z.array(name).min(1).max(6), results });
 export const artistProps = z.union([suggestions, z.strictObject({ query: name, results })]);
-export const trackProps = z.strictObject({ query: name.optional(), artist: name.optional(), results }).refine(({ query, artist }) => !!query || !!artist);
-export const albumProps = z.union([suggestions, trackProps]);
-export type MusicResult = z.infer<typeof results>[number];
+export const albumProps = z.union([suggestions, z.strictObject({ query: name.optional(), artist: name.optional(), results }).refine(({ query, artist }) => !!query || !!artist)]);
+export const trackProps = z.strictObject({ ...selection, albumOnly: z.boolean().optional(), tied: z.int().min(2).optional(), results: z.array(musicResult).max(100) });
+export type MusicResult = z.infer<typeof musicResult>;
 
 export const externalSearchProps = z.strictObject({
   query: name,
@@ -77,6 +84,8 @@ const block = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('Stats'), props: statsProps }),
   z.strictObject({ type: z.literal('Theme'), props: themeProps }),
   z.strictObject({ type: z.literal('Player'), props: playerProps }),
+  z.strictObject({ type: z.literal('LibraryAction'), props: libraryActionProps }),
+  z.strictObject({ type: z.literal('AppAction'), props: appActionProps }),
   z.strictObject({ type: z.literal('Playlist'), props: playlistProps }),
 ]);
 export const answer = z.strictObject({ blocks: z.array(block).min(1).max(4) });

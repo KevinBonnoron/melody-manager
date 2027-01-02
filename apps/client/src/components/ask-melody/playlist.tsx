@@ -30,7 +30,7 @@ export function Playlist(props: PlaylistProps) {
   const { artists, album, genres, track, fromYear, toYear, liked, minutes } = props;
   const criteria =
     ready && !props.trackIds.length && !unfiltered
-      ? [artists?.join(', '), album, genres?.join(', '), track, fromYear || toYear ? `${fromYear ?? '…'}–${toYear ?? '…'}` : undefined, liked !== undefined ? t(liked ? 'AskMelody.likedOnly' : 'AskMelody.unratedOnly') : undefined, minutes && `${minutes} min`].filter(Boolean).join(' · ')
+      ? [artists?.join(', '), album, genres?.join(', '), track, fromYear || toYear ? `${fromYear ?? '…'}–${toYear ?? '…'}` : undefined, liked !== undefined ? t(liked ? 'AskMelody.likedOnly' : 'AskMelody.unratedOnly') : undefined, minutes && t('AskMelody.minutes', { minutes })].filter(Boolean).join(' · ')
       : '';
 
   return (

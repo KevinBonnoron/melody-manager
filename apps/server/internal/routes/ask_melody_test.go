@@ -100,12 +100,12 @@ func TestAskMelodyAdminSettingsApplyImmediatelyAndScopeKeysToEndpoint(t *testing
 		{`{"enabled":true,"baseUrl":"http://localhost:11434/other","model":"b"}`, "http://localhost:11434/other", false},
 		{`{"enabled":true,"baseUrl":"https://example.org/v1","model":"b","apiKey":"private-key"}`, "https://example.org/v1", true},
 		{`{"enabled":true,"baseUrl":"https://example.org/v1","model":"b","apiKey":""}`, "https://example.org/v1", false},
-		{`{"enabled":false}`, "", false},
+		{`{"enabled":false}`, "https://example.org/v1", false},
 	} {
 		saved := askSettingsRequest(t, handler, admin, tc.body, http.StatusOK)
 		loaded := askSettingsRequest(t, handler, admin, "", http.StatusOK)
 		var written, settings map[string]any
-		if json.Unmarshal([]byte(saved), &written) != nil || json.Unmarshal([]byte(loaded), &settings) != nil || !reflect.DeepEqual(written, settings) || len(settings) != 3 || settings["baseUrl"] != tc.base || settings["hasKey"] != tc.hasKey {
+		if json.Unmarshal([]byte(saved), &written) != nil || json.Unmarshal([]byte(loaded), &settings) != nil || !reflect.DeepEqual(written, settings) || settings["baseUrl"] != tc.base || settings["hasKey"] != tc.hasKey || strings.Contains(saved, "private-key") {
 			t.Fatalf("unexpected settings responses: %s / %s", saved, loaded)
 		}
 		got := askMelodyRequest(t, handler, listener, "", http.StatusOK)
@@ -114,6 +114,48 @@ func TestAskMelodyAdminSettingsApplyImmediatelyAndScopeKeysToEndpoint(t *testing
 		}
 	}
 	askMelodyRequest(t, handler, listener, `{"prompt":"play"}`, http.StatusServiceUnavailable)
+}
+
+func TestAskMelodyPauseResumeAndDelete(t *testing.T) {
+	const path = "/api/ask-melody/settings"
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer saved-key" {
+			t.Error("resuming lost the stored credential")
+		}
+		io.WriteString(w, `{"choices":[{"message":{"content":"{\"blocks\":[{\"type\":\"Text\",\"props\":{\"text\":\"Jazz\"}}]}"}}]}`)
+	}))
+	defer provider.Close()
+	handler, listener := askMelodyHandler(t, provider.URL, "active", "saved-key")
+	admin := sessionLogin(t, handler, "test@example.com", "1234567890", "Firefox/1.0")
+	askRequest(t, handler, "", http.MethodDelete, path, "", http.StatusUnauthorized)
+	askRequest(t, handler, listener, http.MethodDelete, path, "", http.StatusForbidden)
+	before := askRevision(t, handler, listener)
+	assertPaused := func(response string) {
+		t.Helper()
+		var settings map[string]any
+		if json.Unmarshal([]byte(response), &settings) != nil || !reflect.DeepEqual(settings, map[string]any{"enabled": false, "baseUrl": provider.URL, "model": "active", "hasKey": true}) {
+			t.Fatalf("unexpected paused settings: %s", response)
+		}
+	}
+	assertPaused(askSettingsRequest(t, handler, admin, `{"enabled":false}`, http.StatusOK))
+	if !strings.Contains(askMelodyRequest(t, handler, listener, "", http.StatusOK), `"configured":false`) {
+		t.Fatal("paused service advertised to listeners")
+	}
+	old := fmt.Sprintf(`{"client":"web","revision":%q,"prompt":"Suggest a genre"}`, before)
+	askMelodyRequest(t, handler, listener, old, http.StatusServiceUnavailable)
+	askSettingsRequest(t, handler, admin, `{"enabled":false,"baseUrl":"file:///invalid","model":"other"}`, http.StatusBadRequest)
+	assertPaused(askSettingsRequest(t, handler, admin, "", http.StatusOK))
+	askSettingsRequest(t, handler, admin, `{"enabled":true}`, http.StatusOK)
+	askMelodyRequest(t, handler, listener, old, http.StatusConflict)
+	askMelodyRequest(t, handler, listener, fmt.Sprintf(`{"client":"web","revision":%q,"prompt":"Suggest a genre"}`, askRevision(t, handler, listener)), http.StatusOK)
+	askRequest(t, handler, admin, http.MethodDelete, path, "", http.StatusNoContent)
+	askSettingsRequest(t, handler, admin, `{"enabled":true}`, http.StatusBadRequest)
+	askMelodyRequest(t, handler, listener, old, http.StatusServiceUnavailable)
+	var settings map[string]any
+	got := askSettingsRequest(t, handler, admin, "", http.StatusOK)
+	if json.Unmarshal([]byte(got), &settings) != nil || !reflect.DeepEqual(settings, map[string]any{"baseUrl": "", "model": "", "enabled": false, "hasKey": false}) {
+		t.Fatalf("deletion left settings behind: %s", got)
+	}
 }
 
 func askRevision(t *testing.T, handler http.Handler, token string) string {
@@ -185,10 +227,14 @@ func TestAskMelodyTestsDraftWithoutChangingSettings(t *testing.T) {
 		var request struct {
 			Model    string             `json:"model"`
 			Messages []askMelodyMessage `json:"messages"`
+			Format   json.RawMessage    `json:"response_format"`
 		}
 		if json.NewDecoder(r.Body).Decode(&request) != nil || len(request.Messages) != 2 || request.Messages[0].Role != "system" || request.Messages[1].Role != "user" {
 			t.Error("expected a single test prompt")
 			return
+		}
+		if strings.Contains(string(request.Format), "searchLibrary") || strings.Contains(request.Messages[0].Content, "searchLibrary") {
+			t.Error("configuration test offered a library search")
 		}
 		attempts = append(attempts, attempt{r.URL.Path, request.Model, r.Header.Get("Authorization")})
 		if request.Model == "bad" {
@@ -242,6 +288,37 @@ func TestAskMelodyTestsDraftWithoutChangingSettings(t *testing.T) {
 	}
 }
 
+func TestAskMelodyInvalidatesLegacyConsentOnce(t *testing.T) {
+	provider := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("legacy consent reached the provider")
+	}))
+	defer provider.Close()
+	app, handler := usersTestHandler(t)
+	token := sessionLogin(t, handler, "test@example.com", "1234567890", "Firefox/1.0")
+	for _, old := range []string{"old-revision", ""} {
+		_, param, err := loadAskMelodyConfig(app)
+		if err != nil {
+			t.Fatal(err)
+		}
+		param.Value = []byte(fmt.Sprintf(`{"revision":%q,"baseUrl":%q,"model":"melody"}`, old, provider.URL))
+		if err := app.Save(param); err != nil {
+			t.Fatal(err)
+		}
+		if old == "" {
+			old = param.Updated.String()
+		}
+		current := askRevision(t, handler, token)
+		if current == old {
+			t.Fatal("previous consent was reused after the disclosure changed")
+		}
+		askMelodyRequest(t, handler, token, fmt.Sprintf(`{"client":"web","revision":%q,"prompt":"test"}`, old), http.StatusConflict)
+		askSettingsRequest(t, handler, token, `{"enabled":true}`, http.StatusOK)
+		if askRevision(t, handler, token) != current {
+			t.Fatal("saving unchanged settings invalidated the new consent")
+		}
+	}
+}
+
 func TestAskMelodyRequiresCurrentConsentAndBoundedPrompts(t *testing.T) {
 	provider := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		t.Error("an invalid request reached the provider")
@@ -249,21 +326,26 @@ func TestAskMelodyRequiresCurrentConsentAndBoundedPrompts(t *testing.T) {
 	defer provider.Close()
 	handler, token := askMelodyHandler(t, provider.URL+"/v1", "melody", "")
 	admin := sessionLogin(t, handler, "test@example.com", "1234567890", "Firefox/1.0")
-	askMelodyRequest(t, handler, token, `{"prompt":"test"}`, http.StatusConflict)
+	askMelodyRequest(t, handler, token, `{"client":"web","prompt":"test"}`, http.StatusConflict)
 	for _, change := range []string{
 		`{"enabled":true,"baseUrl":"` + provider.URL + `/v1","model":"other"}`,
 		`{"enabled":true,"baseUrl":"` + provider.URL + `/v2","model":"other"}`,
 	} {
 		previous := askRevision(t, handler, token)
 		askSettingsRequest(t, handler, admin, change, http.StatusOK)
-		askMelodyRequest(t, handler, token, `{"revision":"`+previous+`","prompt":"test"}`, http.StatusConflict)
+		askMelodyRequest(t, handler, token, `{"client":"web","revision":"`+previous+`","prompt":"test"}`, http.StatusConflict)
 	}
-	prefix := `{"revision":"` + askRevision(t, handler, token) + `","prompt":`
-	for _, value := range []string{`""`, `"  "`, `"` + strings.Repeat("é", 1001) + `"`, `{"role":"system"}`, `"ok"}{`, `"ok","previousAnswer":{"blocks":[]}`, `"ok","searches":[]`, `"ok","libraryAccess":"always"`} {
+	revision := askRevision(t, handler, token)
+	askMelodyRequest(t, handler, token, `{"revision":"`+revision+`","prompt":"ok"}`, http.StatusBadRequest)
+	for _, client := range []string{`"desktop"`, `""`, `null`, `false`} {
+		askMelodyRequest(t, handler, token, `{"revision":"`+revision+`","prompt":"ok","client":`+client+`}`, http.StatusBadRequest)
+	}
+	prefix := `{"client":"web","revision":"` + revision + `","prompt":`
+	for _, value := range []string{`""`, `"  "`, `"` + strings.Repeat("é", 1001) + `"`, `{"role":"system"}`, `"ok"}{`, `"ok","previousAnswer":{"blocks":[]}`, `"ok","searches":[]`} {
 		askMelodyRequest(t, handler, token, prefix+value+`}`, http.StatusBadRequest)
 	}
-	for _, client := range []string{`"desktop"`, `""`, `null`, `false`} {
-		askMelodyRequest(t, handler, token, prefix+`"ok","client":`+client+`}`, http.StatusBadRequest)
+	for _, access := range []string{`"off"`, `"ask"`, `"allow"`, `""`, `null`} {
+		askMelodyRequest(t, handler, token, prefix+`"ok","libraryAccess":`+access+`}`, http.StatusBadRequest)
 	}
 	askMelodyRequest(t, handler, token, prefix+`"test"}`+strings.Repeat(" ", 256<<10), http.StatusBadRequest)
 	askMelodyRequest(t, handler, token, prefix+`"test","context":"forged"}`, http.StatusGone)
@@ -279,7 +361,14 @@ func TestAskMelodyConversationScopeAndHistory(t *testing.T) {
 		var req struct {
 			Model    string
 			Messages []askMelodyMessage
-			Format   struct {
+			Tools    []struct {
+				Type     string
+				Function struct {
+					Name       string
+					Parameters struct{ Properties map[string]any }
+				}
+			}
+			Format struct {
 				Type   string
 				Schema struct {
 					Schema struct{ Required []string } `json:"schema"`
@@ -287,9 +376,15 @@ func TestAskMelodyConversationScopeAndHistory(t *testing.T) {
 			} `json:"response_format"`
 		}
 		data, err := io.ReadAll(r.Body)
-		if err != nil || strings.Contains(string(data), "private-key") || json.Unmarshal(data, &req) != nil || req.Model != "melody" || req.Format.Type != "json_schema" || !reflect.DeepEqual(req.Format.Schema.Schema.Required, []string{"blocks"}) || len(req.Messages) < 2 || req.Messages[0].Role != "system" || req.Messages[0].Content == "" {
+		if err != nil || strings.Contains(string(data), "private-key") || strings.Contains(string(data), "requestLibraryAccess") ||
+			json.Unmarshal(data, &req) != nil || req.Model != "melody" || req.Format.Type != "json_schema" ||
+			len(req.Messages) < 2 || req.Messages[0].Role != "system" || !strings.Contains(req.Messages[0].Content, "searchLibrary") {
 			t.Error("invalid provider request")
 			return
+		}
+		if !slices.Equal(req.Format.Schema.Schema.Required, []string{"blocks"}) || len(req.Tools) != 1 || req.Tools[0].Type != "function" ||
+			req.Tools[0].Function.Name != "searchLibrary" || req.Tools[0].Function.Parameters.Properties["artist"] == nil {
+			t.Error("expected native library search and a structured final answer")
 		}
 		last := req.Messages[len(req.Messages)-1].Content
 		i := slices.Index(prompts, last)
@@ -321,12 +416,13 @@ func TestAskMelodyConversationScopeAndHistory(t *testing.T) {
 	}
 	var context string
 	body := func(prompt string) string {
-		return fmt.Sprintf(`{"revision":%q,"prompt":%q,"context":%q}`, revision, "  "+prompt+"  ", context)
+		return fmt.Sprintf(`{"client":"web","revision":%q,"prompt":%q,"context":%q}`, revision, "  "+prompt+"  ", context)
 	}
 	for _, prompt := range prompts {
 		got := askMelodyRequest(t, handler, token, body(prompt), http.StatusOK)
 		var result askmelody.Response
-		if strings.Contains(got, "private-key") || strings.Contains(got, `"requestLibraryAccess"`) || json.Unmarshal([]byte(got), &result) != nil || result.Context == "" || len(result.Blocks) != 1 || result.Blocks[0].Props["text"] != "Here is an idea." {
+		if strings.Contains(got, "private-key") || strings.Contains(got, `"requestLibraryAccess"`) || strings.Contains(got, `"activity"`) ||
+			json.Unmarshal([]byte(got), &result) != nil || result.Context == "" || len(result.Blocks) != 1 || result.Blocks[0].Props["text"] != "Here is an idea." {
 			t.Fatalf("unexpected reply: %s", got)
 		}
 		context = result.Context
@@ -337,23 +433,29 @@ func TestAskMelodyConversationScopeAndHistory(t *testing.T) {
 	askMelodyRequest(t, handler, token, body("different model"), http.StatusGone)
 }
 
-func TestAskMelodySearchPermissionAndLimits(t *testing.T) {
+func TestAskMelodyOnDemandLibrarySearches(t *testing.T) {
+	const answer = `{"blocks":[{"type":"Text","props":{"text":"Try Blue."}}]}`
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var request struct{ Messages []askMelodyMessage }
-		if json.NewDecoder(r.Body).Decode(&request) != nil || len(request.Messages) != 2 {
+		var request struct {
+			Messages []askMelodyMessage
+			Format   json.RawMessage `json:"response_format"`
+		}
+		if json.NewDecoder(r.Body).Decode(&request) != nil || len(request.Messages) < 2 {
 			t.Error("invalid chat request")
 			return
 		}
-		content := request.Messages[1].Content
+		content := request.Messages[len(request.Messages)-1].Content
 		reply := `{"searchLibrary":{"genre":"jazz"}}`
+		count := 0
 		switch content {
-		case "bad":
-			reply = `{"searchLibrary":{"offset":-1}}`
-		case "permission":
-			reply = `{"requestLibraryAccess":true}`
 		case "playlist":
 			reply = `{"blocks":[{"type":"Playlist","props":{"title":"Jazz"}}]}`
 		case "jazz", "loop":
+		case "more":
+			want := []askMelodyMessage{{"user", "jazz"}, {"assistant", answer}, {"user", "more"}}
+			if !reflect.DeepEqual(request.Messages[1:], want) {
+				t.Errorf("unexpected follow-up history: %+v", request.Messages[1:])
+			}
 		default:
 			var turn struct {
 				Question string
@@ -366,8 +468,19 @@ func TestAskMelodySearchPermissionAndLimits(t *testing.T) {
 				t.Errorf("unexpected catalog data: %s", content)
 				return
 			}
-			if turn.Question == "jazz" {
-				reply = `{"blocks":[{"type":"Text","props":{"text":"Try Blue."}}]}`
+			count = len(turn.Searches)
+			if turn.Question == "jazz" && count == 4 || turn.Question == "more" {
+				reply = answer
+			} else {
+				reply = fmt.Sprintf(`{"searchLibrary":{"offset":%d}}`, count)
+			}
+		}
+		if count == 0 && strings.Contains(request.Messages[0].Content, "Blue") {
+			t.Error("shared a track before a search")
+		}
+		for _, contract := range []string{request.Messages[0].Content, string(request.Format)} {
+			if strings.Contains(contract, "searchLibrary") != (count < 4) {
+				t.Errorf("unexpected library search availability after %d lookups", count)
 			}
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, reply)
@@ -377,6 +490,7 @@ func TestAskMelodySearchPermissionAndLimits(t *testing.T) {
 	for _, query := range []string{
 		`CREATE TABLE tracks(id,title,artists,album,genres,duration,created,metadata,availability)`,
 		`CREATE TABLE albums(id,name,artists,year)`, `CREATE TABLE artists(id,name)`, `CREATE TABLE genres(id,name)`,
+		`CREATE TABLE track_ratings(user,track,value)`,
 		`INSERT INTO genres VALUES('g','Jazz')`,
 		`INSERT INTO tracks VALUES('private-id','Blue','[]','','["g"]',120,'','{}','local')`,
 	} {
@@ -385,32 +499,35 @@ func TestAskMelodySearchPermissionAndLimits(t *testing.T) {
 		}
 	}
 	token := sessionLogin(t, handler, "test@example.com", "1234567890", "Firefox/1.0")
-	askSettingsRequest(t, handler, token, fmt.Sprintf(`{"enabled":true,"baseUrl":%q,"model":"melody"}`, provider.URL), http.StatusOK)
+	askSettingsRequest(t, handler, token, fmt.Sprintf(`{"enabled":true,"baseUrl":%q,"model":"melody","nativeTools":false}`, provider.URL), http.StatusOK)
 	revision := askRevision(t, handler, token)
-	ask := func(prompt, access, context string, status int) string {
-		body := fmt.Sprintf(`{"revision":%q,"prompt":%q,"context":%q,"libraryAccess":%q}`, revision, prompt, context, access)
+	ask := func(prompt, context string, status int) string {
+		t.Helper()
+		body := fmt.Sprintf(`{"client":"cli","revision":%q,"prompt":%q,"context":%q}`, revision, prompt, context)
 		return askMelodyRequest(t, handler, token, body, status)
 	}
-	for _, access := range []string{"", "off", "ask"} {
-		ask("jazz", access, "", http.StatusBadGateway)
+	got := ask("playlist", "", http.StatusOK)
+	if !strings.Contains(got, `"trackIds":["private-id"]`) || strings.Contains(got, `"activity"`) {
+		t.Fatalf("expected a local playlist without a search: %s", got)
 	}
-	for _, access := range []string{"off", "allow"} {
-		ask("permission", access, "", http.StatusBadGateway)
+	want := []askmelody.Lookup{
+		{Search: map[string]any{"genre": "jazz"}, Total: 1},
+		{Search: map[string]any{"offset": 1.0}, Total: 1},
+		{Search: map[string]any{"offset": 2.0}, Total: 1},
+		{Search: map[string]any{"offset": 3.0}, Total: 1},
 	}
-	for _, prompt := range []string{"permission", "playlist"} {
-		if got := ask(prompt, "ask", "", http.StatusOK); strings.TrimSpace(got) != `{"requestLibraryAccess":true}` {
-			t.Fatalf("unexpected access request: %s", got)
+	var context string
+	for _, prompt := range []string{"jazz", "more"} {
+		got := ask(prompt, context, http.StatusOK)
+		var result askmelody.Response
+		if json.Unmarshal([]byte(got), &result) != nil || result.Context == "" || !reflect.DeepEqual(result.Activity, want) ||
+			len(result.Blocks) != 1 || result.Blocks[0].Props["text"] != "Try Blue." || strings.Contains(got, `"tracks"`) {
+			t.Fatalf("unexpected result: %s", got)
 		}
+		context = result.Context
+		want = want[:1]
 	}
-	got := ask("jazz", "allow", "", http.StatusOK)
-	var result askmelody.Response
-	want := []askmelody.Lookup{{Search: map[string]any{"genre": "jazz"}, Total: 1}}
-	if json.Unmarshal([]byte(got), &result) != nil || !reflect.DeepEqual(result.Activity, want) || len(result.Blocks) != 1 || result.Blocks[0].Props["text"] != "Try Blue." || strings.Contains(got, `"tracks"`) {
-		t.Fatalf("unexpected result: %s", got)
-	}
-	ask("jazz", "off", result.Context, http.StatusGone)
-	ask("bad", "allow", "", http.StatusBadGateway)
-	ask("loop", "allow", "", http.StatusBadGateway)
+	ask("loop", "", http.StatusBadGateway)
 }
 
 func TestAskMelodyRankingFollowups(t *testing.T) {
@@ -439,7 +556,7 @@ func TestAskMelodyRankingFollowups(t *testing.T) {
 	revision := askRevision(t, handler, token)
 	var result askmelody.Response
 	for _, prompt := range []string{"My stats", "By genre?"} {
-		got := askMelodyRequest(t, handler, token, fmt.Sprintf(`{"revision":%q,"prompt":%q,"context":%q}`, revision, prompt, result.Context), http.StatusOK)
+		got := askMelodyRequest(t, handler, token, fmt.Sprintf(`{"client":"web","revision":%q,"prompt":%q,"context":%q}`, revision, prompt, result.Context), http.StatusOK)
 		if json.Unmarshal([]byte(got), &result) != nil || len(result.Blocks) == 0 || result.Blocks[len(result.Blocks)-1].Props["summary"] == nil {
 			t.Fatalf("missing summary: %s", got)
 		}
@@ -470,7 +587,7 @@ func TestAskMelodyAlbumClarificationDropsUnrelatedTheme(t *testing.T) {
 			if strings.Contains(previous, `"Theme"`) || strings.Contains(previous, "local-id") {
 				t.Error("the rejected control or resolved album leaked into the next turn")
 			}
-			answer = `{"blocks":[{"type":"Theme","props":{}}]}`
+			answer = `{"blocks":[{"type":"Theme","props":{"show":"choices"}}]}`
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
 	}))
@@ -495,7 +612,7 @@ func TestAskMelodyAlbumClarificationDropsUnrelatedTheme(t *testing.T) {
 		{"The album in my library", "Text,Albums"},
 		{"Change the theme", "Theme"},
 	} {
-		body := fmt.Sprintf(`{"revision":%q,"client":"cli","prompt":%q,"context":%q,"libraryAccess":"allow"}`, revision, tc.prompt, continuation)
+		body := fmt.Sprintf(`{"revision":%q,"client":"cli","prompt":%q,"context":%q}`, revision, tc.prompt, continuation)
 		got := askMelodyRequest(t, handler, token, body, http.StatusOK)
 		var result askmelody.Response
 		if err := json.Unmarshal([]byte(got), &result); err != nil {
@@ -522,7 +639,7 @@ func TestAskMelodyResolvesEachRequestedExternalSearch(t *testing.T) {
 	}))
 	defer provider.Close()
 	handler, token := askMelodyHandler(t, provider.URL, "melody", "")
-	body := fmt.Sprintf(`{"revision":%q,"prompt":"Find jazz on YouTube and rock on all my sources"}`, askRevision(t, handler, token))
+	body := fmt.Sprintf(`{"client":"web","revision":%q,"prompt":"Find jazz on YouTube and rock on all my sources"}`, askRevision(t, handler, token))
 	got := askMelodyRequest(t, handler, token, body, http.StatusOK)
 	var result askmelody.Response
 	if json.Unmarshal([]byte(got), &result) != nil || len(result.Blocks) != 2 ||
@@ -534,16 +651,16 @@ func TestAskMelodyResolvesEachRequestedExternalSearch(t *testing.T) {
 func TestAskMelodyPlayerProposals(t *testing.T) {
 	cases := map[string]struct {
 		client string
-		access string
 		props  string
 	}{
-		"Like the current track":    {"cli", "ask", `{"action":"like"}`},
-		"Like the highlighted song": {"cli", "allow", `{"action":"likeSelection"}`},
-		"Turn the sound down to 0":  {"", "off", `{"action":"volume","value":0}`},
-		"Set volume to 100%":        {"web", "ask", `{"action":"volume","value":100}`},
-		"Jump to 24 hours":          {"web", "allow", `{"action":"seekTo","value":86400}`},
-		"Back to the beginning":     {"cli", "off", `{"action":"seekTo","value":0}`},
-		"Skip back five seconds":    {"web", "off", `{"action":"seekBackward"}`},
+		"Like the current track":    {"cli", `{"action":"like"}`},
+		"Like the highlighted song": {"cli", `{"action":"likeSelection"}`},
+		"Clear the queue":           {"cli", `{"action":"clearQueue"}`},
+		"Turn the sound down to 0":  {"web", `{"action":"volume","value":0}`},
+		"Set volume to 100%":        {"web", `{"action":"volume","value":100}`},
+		"Jump to 24 hours":          {"web", `{"action":"seekTo","value":86400}`},
+		"Back to the beginning":     {"cli", `{"action":"seekTo","value":0}`},
+		"Skip back five seconds":    {"web", `{"action":"seekBackward"}`},
 	}
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
@@ -573,15 +690,12 @@ func TestAskMelodyPlayerProposals(t *testing.T) {
 	handler, token := askMelodyHandler(t, provider.URL, "melody", "")
 	revision := askRevision(t, handler, token)
 	for prompt, tc := range cases {
-		body := fmt.Sprintf(`{"revision":%q,"prompt":%q,"libraryAccess":%q`, revision, prompt, tc.access)
-		if tc.client != "" {
-			body += `,"client":"` + tc.client + `"`
-		}
-		got := askMelodyRequest(t, handler, token, body+`}`, http.StatusOK)
+		body := fmt.Sprintf(`{"client":%q,"revision":%q,"prompt":%q}`, tc.client, revision, prompt)
+		got := askMelodyRequest(t, handler, token, body, http.StatusOK)
 		var result askmelody.Response
 		var props map[string]any
 		if json.Unmarshal([]byte(tc.props), &props) != nil || json.Unmarshal([]byte(got), &result) != nil ||
-			result.RequestLibraryAccess || len(result.Activity) != 0 || result.Context == "" ||
+			len(result.Activity) != 0 || result.Context == "" ||
 			!reflect.DeepEqual(result.Blocks, []askmelody.Block{{Type: "Player", Props: props}}) {
 			t.Fatalf("unexpected proposal for %q: %s", prompt, got)
 		}
@@ -622,7 +736,7 @@ func TestAskMelodyRejectsInvalidPlayerProposalsInJSONMode(t *testing.T) {
 		{"web", `{"action":"seekTo","value":86401}`},
 		{"web", `{"action":"seekTo","value":0.5}`},
 		{"web", `{"action":"seekTo","value":null}`},
-		{"cli", `{"action":"clearQueue"}`},
+		{"cli", `{"action":"clearQueue","user":"other"}`},
 		{"cli", `{"action":"volume","value":50}`},
 		{"cli", `{"action":"seekTo","value":-1}`},
 		{"cli", `{"action":"search","query":"jazz"}`},
@@ -656,7 +770,7 @@ func TestAskMelodyJSONModeProvider(t *testing.T) {
 	}))
 	defer provider.Close()
 	handler, token := askMelodyHandler(t, provider.URL, "melody", "")
-	body := `{"revision":"` + askRevision(t, handler, token) + `","prompt":"My top tracks?"}`
+	body := `{"client":"web","revision":"` + askRevision(t, handler, token) + `","prompt":"My top tracks?"}`
 	got := askMelodyRequest(t, handler, token, body, http.StatusOK)
 	var result askmelody.Response
 	if json.Unmarshal([]byte(got), &result) != nil || len(result.Blocks) != 1 || result.Blocks[0].Type != "Stats" || result.Blocks[0].Props["focus"] != "tracks" {
@@ -704,9 +818,18 @@ func TestAskMelodyRejectsProviderErrorsAndMalformedAnswers(t *testing.T) {
 	for _, prompt := range []string{
 		"disconnect", "redirect", "error", "invalid", "empty", "truncated", "oversized", "not JSON",
 		"```json\n" + `{"type":"Script","props":{"text":"x"}}` + "\n```",
+		`{"requestLibraryAccess":true}`,
+		`{"requestLibraryAccess":false,"blocks":[{"type":"Text","props":{"text":"Hi"}}]}`,
+		`{"searchLibrary":{"offset":-1}}`,
+		`{"searchLibrary":{"liked":true}}`,
+		`{"searchLibrary":{},"blocks":[{"type":"Text","props":{"text":"Hi"}}]}`,
 		`{"blocks":[]}`,
 		`{"blocks":[{"type":"Script","props":{"text":"x"}}]}`,
 		`{"blocks":[{"type":"Tracks","props":{}}]}`,
+		`{"blocks":[{"type":"Tracks","props":{"album":"Test","order":"popular","limit":0}}]}`,
+		`{"blocks":[{"type":"Tracks","props":{"title":"not a playlist"}}]}`,
+		`{"blocks":[{"type":"Tracks","props":{"order":"popular","user":"someone else"}}]}`,
+		`{"searchLibrary":{"order":"popular"}}`,
 		`{"blocks":[{"type":"ExternalSearch","props":{"query":"  "}}]}`,
 		`{"blocks":[{"type":"ExternalSearch","props":{"query":"Jazz","origin":"https://example.org"}}]}`,
 		`{"blocks":[{"type":"ExternalSearch","props":{"artist":"Jazz"}}]}`,
@@ -726,7 +849,7 @@ func TestAskMelodyRejectsProviderErrorsAndMalformedAnswers(t *testing.T) {
 		`{"blocks":[{"type":"Playlist","props":{"title":"Hi","limit":101}}]}`,
 		`{"blocks":[{"type":"Playlist","props":{"title":"Hi","liked":null}}]}`,
 	} {
-		body := fmt.Sprintf(`{"revision":%q,"prompt":%q}`, revision, prompt)
+		body := fmt.Sprintf(`{"client":"web","revision":%q,"prompt":%q}`, revision, prompt)
 		got := askMelodyRequest(t, handler, token, body, http.StatusBadGateway)
 		if strings.Contains(got, "private diagnostic") || strings.Contains(got, provider.URL) {
 			t.Fatalf("provider details exposed: %s", got)

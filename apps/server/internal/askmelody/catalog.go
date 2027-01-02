@@ -165,8 +165,9 @@ func (ids catalogIDs) intersects(credits []string) bool {
 }
 
 type musicResult struct {
-	ID   string `json:"id,omitempty"`
-	Name string `json:"name"`
+	ID    string `json:"id,omitempty"`
+	Name  string `json:"name"`
+	Plays int    `json:"plays,omitzero"`
 }
 
 func resolveNames(names []string, rows []catalogName) []musicResult {
@@ -244,19 +245,6 @@ func (c *Catalog) Music(block Block) (map[string]any, error) {
 				if match(row.ID, row.Name, row.Artists) {
 					break
 				}
-			}
-		}
-	case "Tracks":
-		if err := c.loadTracks(); err != nil {
-			return nil, err
-		}
-		if err := c.loadRatings(); err != nil {
-			return nil, err
-		}
-		for i := range c.tracks {
-			track := &c.tracks[i]
-			if c.ratings[track.ID] != "dislike" && match(track.ID, track.Title, track.Artists) {
-				break
 			}
 		}
 	default:

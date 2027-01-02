@@ -90,9 +90,9 @@ func TestAskCardsDistinguishSuggestionsFromLibraryMatches(t *testing.T) {
 	text, actions := renderAskCards(t, `{"blocks":[
 		{"type":"Artists","props":{"names":["Unknown","Echo"],"results":[{"name":"Unknown"},{"name":"Echo","id":"artist1"}]}},
 		{"type":"Albums","props":{"query":"album","results":[{"name":"An\tAlbum","id":"album1"},{"name":"Missing album","id":"missing"}]}},
-		{"type":"Tracks","props":{"artist":"Echo","results":[{"name":"Arrival","id":"song2"},{"name":"Leaving","id":"song1"}]}}
+		{"type":"Tracks","props":{"artists":["Echo"],"album":"Night Drive","order":"popular","results":[{"name":"Arrival","id":"song2"},{"name":"Leaving","id":"song1"}]}}
 	]}`, library)
-	if !strings.Contains(text, "Unknown · not in your library") || !strings.Contains(text, "Arrival") || !strings.Contains(text, "Leaving") {
+	if !strings.Contains(text, "Unknown · not in your library") || !strings.Contains(text, "Most played · Night Drive · Echo") || !strings.Contains(text, "Arrival") || !strings.Contains(text, "Leaving") {
 		t.Fatalf("missing music results: %q", text)
 	}
 	if len(actions) != 5 || actions[0].kind != "search" || actions[0].title != "Echo" || actions[1].kind != "playAlbum" || actions[2].kind != "openAlbum" || !strings.Contains(text, "Missing album · unavailable") {
@@ -126,9 +126,17 @@ func TestAskCardsImportOnlyNewExternalResults(t *testing.T) {
 	}
 }
 
+func TestAskCardsLeastPlayedTie(t *testing.T) {
+	text, actions := renderAskCards(t, `{"blocks":[{"type":"Tracks","props":{"album":"World","order":"leastPlayed","tied":18,"results":[{"name":"Staff Roll","id":"one","plays":1}]}}]}`, nil)
+	if !strings.Contains(text, "Least played · World") || !strings.Contains(text, "18 tracks are tied") || !strings.Contains(text, "Staff Roll · 1 play") || len(actions) != 1 || !slices.Equal(actions[0].tracks, []string{"one"}) {
+		t.Fatalf("misleading ranking: %s, %+v", text, actions)
+	}
+}
+
 func TestAskCardsEmptyResultsAndExternalFailures(t *testing.T) {
 	for _, tc := range []struct{ block, message string }{
-		{`{"type":"Tracks","props":{"query":"Silent","results":[]}}`, "No matches"},
+		{`{"type":"Tracks","props":{"track":"Silent","results":[]}}`, "No matches"},
+		{`{"type":"Tracks","props":{"album":"Night Drive","order":"popular","results":[]}}`, "No plays found"},
 		{`{"type":"Playlist","props":{"title":"Silent","trackIds":[],"fallbackTrackIds":[]}}`, "No matching tracks"},
 		{`{"type":"Stats","props":{"summary":{"totalPlays":0}}}`, "No listening history"},
 		{`{"type":"ExternalSearch","props":{"query":"Test","results":[]}}`, "No external results"},

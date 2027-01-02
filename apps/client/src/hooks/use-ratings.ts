@@ -10,7 +10,15 @@ import { useAuthUser } from './use-auth-user';
 type RatingCollection = typeof trackRatingCollection;
 type Rating = { id: string; user: string; value: RatingValue } & Record<string, unknown>;
 
-function useRatings(collection: RatingCollection, field: string) {
+const collections = {
+  track: trackRatingCollection,
+  album: albumRatingCollection,
+  artist: artistRatingCollection,
+  playlist: playlistRatingCollection,
+};
+
+export function useRatings(field: keyof typeof collections) {
+  const collection = collections[field] as RatingCollection;
   const user = useAuthUser();
   const { data = [], isReady, isError } = useLiveQuery({ query: (q) => q.from({ ratings: collection }).where(({ ratings }) => eq(ratings.user, user.id)) });
   const ratings = data as unknown as Rating[];
@@ -45,10 +53,10 @@ function useRatings(collection: RatingCollection, field: string) {
   return { ratings, ratingOf, isLiked, isDisliked, rate, toggleLike, toggleDislike, likedIds, isReady, isError };
 }
 
-export const useTrackRatings = () => useRatings(trackRatingCollection, 'track');
-export const useAlbumRatings = () => useRatings(albumRatingCollection as unknown as RatingCollection, 'album');
-export const useArtistRatings = () => useRatings(artistRatingCollection as unknown as RatingCollection, 'artist');
-export const usePlaylistRatings = () => useRatings(playlistRatingCollection as unknown as RatingCollection, 'playlist');
+export const useTrackRatings = () => useRatings('track');
+export const useAlbumRatings = () => useRatings('album');
+export const useArtistRatings = () => useRatings('artist');
+export const usePlaylistRatings = () => useRatings('playlist');
 
 export function useLikedTracks() {
   const user = useAuthUser();

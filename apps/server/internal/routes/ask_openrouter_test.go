@@ -98,8 +98,8 @@ func TestAskMelodyOpenRouterAuthorization(t *testing.T) {
 	if next == revision {
 		t.Fatal("changing providers reused the previous consent")
 	}
-	askMelodyRequest(t, handler, listener, fmt.Sprintf(`{"revision":%q,"prompt":"Suggest a genre"}`, revision), http.StatusConflict)
-	answer := askMelodyRequest(t, handler, listener, fmt.Sprintf(`{"revision":%q,"prompt":"Suggest a genre"}`, next), http.StatusOK)
+	askMelodyRequest(t, handler, listener, fmt.Sprintf(`{"client":"web","revision":%q,"prompt":"Suggest a genre"}`, revision), http.StatusConflict)
+	answer := askMelodyRequest(t, handler, listener, fmt.Sprintf(`{"client":"web","revision":%q,"prompt":"Suggest a genre"}`, next), http.StatusOK)
 	if !strings.Contains(answer, "Jazz") || strings.Contains(answer, "server-only-key") {
 		t.Fatal("expected the answer without the OpenRouter key")
 	}

@@ -89,7 +89,7 @@ export function UserFormSheet({ user, onClose }: Props) {
           <SelectTrigger id="user-role" className="w-full">
             <SelectValue />
           </SelectTrigger>
-          <SelectContent>
+          <SelectContent className="z-[250]">
             <SelectItem value="user">{t('Admin.roleUser')}</SelectItem>
             <SelectItem value="admin">{t('Admin.roleAdmin')}</SelectItem>
           </SelectContent>

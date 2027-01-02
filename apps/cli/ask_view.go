@@ -16,14 +16,18 @@ type askViewport struct {
 	buttons                                              []askButton
 	rows                                                 []askLine
 	choices                                              []mouseButton
+	promptOffset, promptEnd                              int
 	wrapWidth, wrapped, offset, page, turnStart, turnRow int
 	revealTurn                                           bool
 }
 
 func (a *askChat) scroll(delta int) {
-	if a.mode == askCompose {
+	switch a.mode {
+	case askCompose:
 		a.selected, a.focus = nil, ""
 		a.offset = max(0, min(a.offset+delta, len(a.rows)-a.page))
+	case askConsent, askConfirm:
+		a.promptOffset = max(0, min(a.promptOffset+delta, a.promptEnd))
 	}
 }
 
@@ -112,13 +116,6 @@ func (a *askChat) modal(width, height int, p uiPalette) string {
 	}
 	a.choices = a.choices[:0]
 	title := p.highlight("Ask Melody")
-	if !a.checking && a.mode >= askCompose && cols >= 44 {
-		access := "off"
-		if a.access != "" {
-			access = a.access
-		}
-		title += p.mutedText("   Library: " + access)
-	}
 	chat := a.mode == askCompose || a.mode == askThinking || a.mode == askWaiting
 	margin := ""
 	if !a.checking && !chat && cols >= 72 && rows >= 11 {
@@ -226,15 +223,15 @@ func (a *askChat) controlBar(cols, y int, p uiPalette) string {
 	x := 0
 	for _, control := range askControls {
 		selected := a.focus == control.key
-		if cols < 28 && a.focus != "" && !selected {
+		if cols < 17 && a.focus != "" && !selected {
 			continue
 		}
 		label := control.label
-		if cols < 75 {
+		if cols < 48 {
 			label = control.short
 		}
 		shortcut := ""
-		if cols >= 55 {
+		if cols >= 36 {
 			shortcut = control.shortcut + " "
 		}
 		if x > 0 {
@@ -261,8 +258,6 @@ func (a *askChat) options() []string {
 	switch a.mode {
 	case askConsent:
 		return []string{"y I agree", "n Not now"}
-	case askLibrary, askRequested:
-		return []string{"c This conversation", "a Always on this device", "n No access"}
 	case askWithdraw:
 		return []string{"y Withdraw", "n Cancel"}
 	case askConfirm:
@@ -280,25 +275,18 @@ func (a *askChat) prompt(lines []string, margin string, cols, rows int, p uiPale
 	}
 	switch a.mode {
 	case askConsent:
-		paragraph("Discover music and create playlists. Your recent messages, the last reply and searchable sources go to the AI service chosen by your administrator. Library access is separate.")
+		paragraph("The AI service chosen by your administrator may be external. It receives your recent messages, the last reply and searchable sources.")
+		paragraph("The AI can search your library. Each read-only search shares the match count and metadata for up to 12 matching tracks (title, artist, album, genre and year). No audio, ratings or listening history.")
+		paragraph("Your choice is saved on this device. You can withdraw consent at any time.")
 		if a.submitOnOpen && len(body)+2 < rows {
 			body = append(body, margin+"Question: "+a.draft)
 		}
-	case askLibrary, askRequested:
-		if a.mode == askRequested {
-			body = append(body, margin+p.mutedText(a.history[a.turnStart].text))
-			paragraph("May I search your library for this request?")
-		}
-		paragraph("Each search shares the match count and up to 12 tracks (title, artist, album, genre and year). No audio, ratings or listening history.")
-		if a.access == "conversation" || a.access == "always" {
-			paragraph("Removing access clears this conversation.")
-		}
 	case askWithdraw:
-		paragraph("Withdraw consent and clear this conversation and library access?")
+		paragraph("Withdraw consent on this device and clear this conversation?")
 	case askConfirm:
-		body = append(body, margin+a.selected.label+"?")
+		paragraph(a.selected.label + "?")
 		if a.selected.kind == "save" {
-			body = append(body, margin+a.selected.title)
+			paragraph(a.selected.title)
 		}
 	case askApplying:
 		paragraph("Working…")
@@ -310,7 +298,10 @@ func (a *askChat) prompt(lines []string, margin string, cols, rows int, p uiPale
 	x := 0
 	for _, option := range a.options() {
 		key := option[:1]
-		label := p.highlight("["+key+"]") + option[1:]
+		label := p.highlight("[" + key + "]")
+		if cols >= 12 && (rows >= 4 || cols >= 25) {
+			label += option[1:]
+		}
 		length := ansi.StringWidth(label) + 1
 		if x == 0 || x+length > cols {
 			choices = append(choices, margin)
@@ -328,6 +319,23 @@ func (a *askChat) prompt(lines []string, margin string, cols, rows int, p uiPale
 		x += length + 2
 	}
 
+	if a.mode == askConsent || a.mode == askConfirm {
+		if rows <= len(lines)+len(choices) {
+			lines = lines[:0]
+		}
+		a.page = max(0, rows-len(lines)-len(choices))
+		if a.mode == askConfirm && len(body) > a.page && a.page > 1 {
+			a.page--
+		}
+		a.promptEnd = max(0, len(body)-a.page)
+		a.promptOffset = min(a.promptOffset, a.promptEnd)
+		body = body[a.promptOffset:min(len(body), a.promptOffset+a.page)]
+		if a.mode == askConsent && a.promptOffset < a.promptEnd {
+			a.choices = a.choices[:0]
+			lines = append(lines, body...)
+			return append(lines, margin+p.mutedText("↓ More"))
+		}
+	}
 	spare := rows - len(lines) - len(body) - len(choices)
 	if spare >= 3 {
 		lines = append(lines, "")
@@ -347,7 +355,11 @@ func (a *askChat) prompt(lines []string, margin string, cols, rows int, p uiPale
 		lines = append(lines, "")
 	}
 	if spare >= 1 {
-		lines = append(lines, margin+p.mutedText("Tab choose   Enter confirm"))
+		hint := "Tab choose   Enter confirm"
+		if a.mode == askConfirm && a.promptEnd > 0 {
+			hint = "↑↓ scroll"
+		}
+		lines = append(lines, margin+p.mutedText(hint))
 	}
 	return lines
 }

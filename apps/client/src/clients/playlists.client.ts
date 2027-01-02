@@ -13,6 +13,7 @@ export const playlistsClient = universalClient(
       update: (id: string, data: { name?: string; description?: string; tracks?: string[] }) => http.put(`/playlists/${id}`, data),
       delete: (id: string) => http.delete(`/playlists/${id}`),
       addTracks: (id: string, trackIds: string[]) => http.post(`/playlists/${id}/tracks`, { trackIds }),
+      moveTrack: (id: string, trackId: string, position: number, expectedTracks: string[]) => http.put(`/playlists/${id}/tracks/${trackId}`, { position, expectedTracks }),
       removeTrack: (id: string, trackId: string) => http.delete(`/playlists/${id}/tracks/${trackId}`),
     };
   }),

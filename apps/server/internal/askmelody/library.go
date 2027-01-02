@@ -106,6 +106,19 @@ func (track LibraryTrack) containsAll(terms []string) bool {
 	return true
 }
 
+func (track *catalogTrack) releaseYear(album *catalogName, maxYear int) int {
+	valid := func(year float64) bool {
+		return year >= 1000 && year <= float64(maxYear) && year == float64(int(year))
+	}
+	if valid(track.Year) {
+		return int(track.Year)
+	}
+	if album != nil && valid(album.Year) {
+		return int(album.Year)
+	}
+	return 0
+}
+
 func (c *Catalog) Search(search map[string]any) (LibraryResult, error) {
 	if err := c.loadTrackContext(true, true, true); err != nil {
 		return LibraryResult{}, err
@@ -128,12 +141,6 @@ func (c *Catalog) Search(search map[string]any) (LibraryResult, error) {
 	query, _ := search["query"].(string)
 	terms := strings.Fields(normalizeFilter(query))
 	maxYear := time.Now().Year() + 1
-	validYear := func(year float64) int {
-		if year >= 1000 && year <= float64(maxYear) && year == float64(int(year)) {
-			return int(year)
-		}
-		return 0
-	}
 	result := LibraryResult{Search: search, Tracks: make([]LibraryTrack, 0, libraryPageSize)}
 	for i := range c.tracks {
 		t := &c.tracks[i]
@@ -141,11 +148,8 @@ func (c *Catalog) Search(search map[string]any) (LibraryResult, error) {
 			continue
 		}
 		album := c.albums.lookup(t.Album)
-		year := validYear(t.Year)
-		if year == 0 && album != nil {
-			year = validYear(album.Year)
-		}
-		if !withinYears(float64(year), from, to) {
+		year := t.releaseYear(album, maxYear)
+		if !withinYears(year, from, to) {
 			continue
 		}
 		title := libraryLabel(t.Title)

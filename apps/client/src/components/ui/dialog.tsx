@@ -4,6 +4,8 @@ import { XIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 
+export const DialogPageContext = React.createContext(false)
+
 function Dialog({
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Root>) {

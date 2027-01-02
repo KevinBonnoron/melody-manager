@@ -6,23 +6,24 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { useTasks } from '@/contexts/task-context';
 import type { TaskStatus } from '@/shared';
 
-export function TaskNotifications() {
+export function TaskNotifications({ showLabel = false }: { showLabel?: boolean }) {
   const { t } = useTranslation();
   const { tasks, activeTasks, hasActiveTasks, clearCompleted } = useTasks();
   const recentTasks = tasks.slice(0, 10);
   const closedByKeyboard = useRef(false);
   const hasCompletedTasks = tasks.length > activeTasks.length;
   return (
-    <DropdownMenu>
+    <DropdownMenu modal={showLabel}>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon" className="relative" aria-label={t('Tasks.title')}>
+        <Button variant={showLabel ? 'outline' : 'ghost'} size={showLabel ? 'sm' : 'icon'} className="relative" aria-label={t('Tasks.title')}>
           <Bell className="h-4 w-4" />
+          {showLabel && t('Tasks.title')}
           {hasActiveTasks && <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-primary animate-pulse" />}
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
-        align="end"
-        className="w-80"
+        align={showLabel ? 'start' : 'end'}
+        className={showLabel ? 'z-[250] w-80 max-w-[95vw]' : 'w-80'}
         onEscapeKeyDown={() => {
           closedByKeyboard.current = true;
         }}

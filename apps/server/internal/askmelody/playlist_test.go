@@ -11,7 +11,7 @@ import (
 func resolvePlaylist(t *testing.T, c *Catalog, props map[string]any, want ...string) map[string]any {
 	t.Helper()
 	props["title"] = "Night drive \U0001d11e"
-	resolved, err := c.Playlist(Block{Type: "Playlist", Props: props})
+	resolved, err := c.Selection(Block{Type: "Playlist", Props: props})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,18 +57,68 @@ func TestPlaylistUsesOnlyTheListenersRatingsAndPlays(t *testing.T) {
 	catalog := NewCatalog(f.app, user)
 	resolvePlaylist(t, catalog, map[string]any{"order": "recent", "limit": 2.0}, a, c)
 	resolvePlaylist(t, catalog, map[string]any{"order": "popular", "limit": 2.0}, b, a)
+	resolvePlaylist(t, catalog, map[string]any{"order": "leastPlayed", "limit": 2.0}, a, b)
 	resolvePlaylist(t, catalog, map[string]any{"order": "forgotten", "limit": 2.0}, c, a)
 	resolvePlaylist(t, catalog, map[string]any{"liked": true}, a)
-	resolvePlaylist(t, catalog, map[string]any{"order": "popular", "liked": false}, b, c)
+	resolvePlaylist(t, catalog, map[string]any{"order": "popular", "liked": false}, b)
 	resolved := resolvePlaylist(t, catalog, map[string]any{"order": "popular", "limit": 2.0, "liked": true, "track": "missing", "minutes": 1.0})
 	if ids := resolved["fallbackTrackIds"].([]string); !slices.Equal(ids, []string{b, a}) {
 		t.Errorf("unexpected unfiltered tracks: %v", ids)
 	}
 }
 
+func TestMostPlayedTracksRankAllMatchesForTheListener(t *testing.T) {
+	f := newCatalogFixture(t)
+	user, other := f.user(t, "listener"), f.user(t, "other")
+	otherAlbum := f.create(t, "albums", map[string]any{"name": "Elsewhere", "artists": []string{f.artist}})
+	first := f.track(t, "First", nil)
+	for i := range libraryPageSize {
+		f.track(t, "Extra "+strconv.Itoa(i), nil)
+	}
+	top := f.track(t, "Top", nil)
+	otherTrack := f.track(t, "Out of scope", map[string]any{"album": otherAlbum})
+	plays := func(listener, track string, count int) {
+		for range count {
+			f.create(t, "track_plays", map[string]any{"user": listener, "track": track})
+		}
+	}
+	plays(user, first, 1)
+	plays(user, top, 2)
+	plays(user, otherTrack, 3)
+	plays(other, first, 4)
+	f.create(t, "track_ratings", map[string]any{"user": user, "track": first, "value": "like"})
+	props := map[string]any{"album": "homo", "order": "popular", "limit": 1.0}
+	check := func(listener string, want ...string) {
+		t.Helper()
+		got, err := NewCatalog(f.app, listener).Selection(Block{Type: "Tracks", Props: props})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, result := range got["results"].([]musicResult) {
+			ids = append(ids, result.ID)
+		}
+		if !slices.Equal(ids, want) || got["fallbackTrackIds"] != nil || props["results"] != nil {
+			t.Fatalf("got %+v, want only %v", got, want)
+		}
+	}
+	check(user, top)
+	check(other, first)
+	check("no-history")
+	props["limit"] = 6.0
+	check(user, top, first)
+	props["liked"] = true
+	props["artists"], props["genres"], props["fromYear"] = []any{"Bjork"}, []any{"Trip Hop"}, 1997.0
+	check(user, first)
+	props["fromYear"] = 1998.0
+	check(user)
+}
+
 func TestPlaylistCombinesFiltersAndUsesAlbumYearOnlyAsFallback(t *testing.T) {
 	f := newCatalogFixture(t)
 	albumYear := f.track(t, "After Dark", nil)
+	invalidYear := f.track(t, "Dark beyond", map[string]any{"metadata": map[string]any{"year": 9999}})
+	fractionalYear := f.track(t, "Dark fragment", map[string]any{"metadata": map[string]any{"year": 1996.5}})
 	trackYear := f.track(t, "After_Dark", map[string]any{"metadata": map[string]any{"year": 1999}})
 	f.track(t, "Dark early", map[string]any{"metadata": map[string]any{"year": 1996}})
 	f.track(t, "Dark late", map[string]any{"metadata": map[string]any{"year": 2000}})
@@ -81,7 +131,7 @@ func TestPlaylistCombinesFiltersAndUsesAlbumYearOnlyAsFallback(t *testing.T) {
 	minusTitle := f.track(t, "-", nil)
 	underscore := f.track(t, "_", nil)
 	catalog := NewCatalog(f.app, "listener")
-	want := []string{albumYear, trackYear}
+	want := []string{albumYear, trackYear, invalidYear, fractionalYear}
 	slices.Sort(want)
 	resolvePlaylist(t, catalog, map[string]any{
 		"artists": []any{"Other", "BJORK"}, "genres": []any{"pop", "trip hop"}, "album": "homo", "track": "DARK",

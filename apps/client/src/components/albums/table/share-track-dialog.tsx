@@ -31,13 +31,15 @@ export function ShareTrackDialog({ track, children }: Props) {
     setIsCreating(true);
     try {
       const token = nanoid(12);
-      shareLinkCollection.insert({
-        id: shareLinkCollection.utils.newId(),
-        token,
-        track: track.id,
-        createdBy: user.id,
-        expiresAt: expires && expiresAt ? new Date(expiresAt).toISOString() : '',
-      } as ShareLink);
+      await shareLinkCollection
+        .insert({
+          id: shareLinkCollection.utils.newId(),
+          token,
+          track: track.id,
+          createdBy: user.id,
+          expiresAt: expires ? new Date(expiresAt).toISOString() : '',
+        } as ShareLink)
+        .when('settled');
       setShareUrl(`${config.server.url}/share/stream/${token}`);
     } catch {
       toast.error(t('TrackActionsMenu.shareError'));
@@ -58,6 +60,9 @@ export function ShareTrackDialog({ track, children }: Props) {
   };
 
   const handleOpenChange = (value: boolean) => {
+    if (isCreating) {
+      return;
+    }
     setOpen(value);
     if (!value) {
       setShareUrl(null);
@@ -70,7 +75,7 @@ export function ShareTrackDialog({ track, children }: Props) {
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>{children}</DialogTrigger>
-      <DialogContent>
+      <DialogContent closeButtonDisabled={isCreating}>
         <DialogHeader>
           <DialogTitle>{t('TrackActionsMenu.shareDialogTitle')}</DialogTitle>
           <DialogDescription>{t('TrackActionsMenu.shareDialogDescription', { title: track.title })}</DialogDescription>
@@ -83,15 +88,15 @@ export function ShareTrackDialog({ track, children }: Props) {
                 <Label htmlFor="expires" className="font-normal">
                   {t('TrackActionsMenu.expires')}
                 </Label>
-                <Switch id="expires" checked={expires} onCheckedChange={setExpires} />
+                <Switch id="expires" checked={expires} onCheckedChange={setExpires} disabled={isCreating} />
               </div>
-              {expires ? <Input id="expiresAt" type="datetime-local" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} aria-label={t('TrackActionsMenu.expiresAt')} /> : <p className="text-xs text-muted-foreground">{t('TrackActionsMenu.neverExpires')}</p>}
+              {expires ? <Input id="expiresAt" type="datetime-local" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} aria-label={t('TrackActionsMenu.expiresAt')} disabled={isCreating} /> : <p className="text-xs text-muted-foreground">{t('TrackActionsMenu.neverExpires')}</p>}
             </div>
             <DialogFooter>
-              <Button variant="outline" onClick={() => handleOpenChange(false)}>
+              <Button variant="outline" onClick={() => handleOpenChange(false)} disabled={isCreating}>
                 {t('TrackActionsMenu.cancel')}
               </Button>
-              <Button onClick={handleCreate} disabled={isCreating}>
+              <Button onClick={handleCreate} disabled={isCreating || (expires && !(Date.parse(expiresAt) > Date.now()))}>
                 <Link className="h-4 w-4 mr-2" />
                 {isCreating ? t('TrackActionsMenu.creating') : t('TrackActionsMenu.createLink')}
               </Button>

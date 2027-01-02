@@ -13,18 +13,22 @@ import { getAlbumCoverUrl, getArtistCoverUrl } from '@/lib/cover-url';
 import { fromTrack } from '@/lib/from-track';
 import { cn, formatDuration } from '@/lib/utils';
 import type { Album, Artist, Track } from '@/shared';
-import type { MusicResult } from './response';
+import type { MusicResult, PlaylistProps } from './response';
 
 interface Props {
   kind: 'artist' | 'album' | 'track';
   results: MusicResult[];
   query?: string;
   artist?: string;
+  album?: string;
+  albumOnly?: boolean;
+  tied?: number;
+  order?: PlaylistProps['order'];
 }
 
 const rowClass = 'flex w-full items-center gap-2.5 rounded-lg p-2 text-left hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring';
 
-export function MusicResults({ kind, results, query, artist }: Props) {
+export function MusicResults({ kind, results, query, artist, album, albumOnly, order, tied }: Props) {
   const { t } = useTranslation();
   const { loading } = useLibraryIndex();
   const failed = artistCollection.status === 'error' || (kind !== 'artist' && albumCollection.status === 'error') || (kind === 'track' && trackCollection.status === 'error');
@@ -32,10 +36,14 @@ export function MusicResults({ kind, results, query, artist }: Props) {
     return <LibraryStatus failed={failed} />;
   }
 
+  const ranked = order === 'popular' || order === 'leastPlayed';
+  const heading = ranked ? t(order === 'popular' ? 'AskMelody.mostPlayed' : 'AskMelody.leastPlayed', { count: tied ?? results.length }) : t(`LibraryPage.${kind}s`);
   return (
     <section className="min-w-0 rounded-xl border bg-card p-1 text-card-foreground shadow-sm">
-      <h3 className="px-2 pt-1.5 pb-1 text-xs font-semibold text-muted-foreground">{t(`LibraryPage.${kind}s`)}</h3>
-      {kind === 'track' ? <TrackResults results={results} /> : <Discovery kind={kind} results={results} query={query} artist={artist} />}
+      <h3 className="px-2 pt-1.5 pb-1 text-xs font-semibold wrap-anywhere text-muted-foreground">{album ? `${heading} · ${album}` : heading}</h3>
+      {albumOnly && <p className="px-2 py-1 text-xs text-muted-foreground">{t('AskMelody.albumRanking')}</p>}
+      {tied && <p className="px-2 py-1 text-xs text-muted-foreground">{t('AskMelody.tiedTracks', { count: tied })}</p>}
+      {kind === 'track' ? <TrackResults results={results} ranked={ranked} /> : <Discovery kind={kind} results={results} query={query} artist={artist} />}
     </section>
   );
 }
@@ -131,23 +139,27 @@ function Details({ name, subtitle }: { name: string; subtitle: string }) {
   );
 }
 
-function TrackResults({ results }: Pick<Props, 'results'>) {
+function TrackResults({ results, ranked }: { results: MusicResult[]; ranked: boolean }) {
   const { t } = useTranslation();
   const { tracks: index } = useLibraryIndex();
-  const tracks = useMemo(() => {
-    const rows: Track[] = [];
-    for (const { id } of results) {
+  const { tracks, plays } = useMemo(() => {
+    const tracks: Track[] = [];
+    const plays = ranked ? new Map<string, number>() : undefined;
+    for (const { id, plays: count } of results) {
       const track = id && index.get(id);
       if (track) {
-        rows.push(track);
+        tracks.push(track);
+        if (count) {
+          plays?.set(track.id, count);
+        }
       }
     }
-    return rows;
-  }, [results, index]);
-  return tracks.length ? <PlayableTracks tracks={tracks} /> : <p className="p-2 text-xs text-muted-foreground">{t('AskMelody.noMatches')}</p>;
+    return { tracks, plays };
+  }, [results, index, ranked]);
+  return tracks.length ? <PlayableTracks tracks={tracks} plays={plays} /> : <p className="p-2 text-xs text-muted-foreground">{t(ranked && !results.length ? 'AskMelody.noMatchingPlays' : 'AskMelody.noMatches')}</p>;
 }
 
-function PlayableTracks({ tracks }: { tracks: Track[] }) {
+function PlayableTracks({ tracks, plays }: { tracks: Track[]; plays?: Map<string, number> }) {
   const { t } = useTranslation();
   const { albums, artists } = useLibraryIndex();
   const { currentTrack, isPlaying, isLoading, play, togglePlayPause } = useMusicPlayer();
@@ -158,6 +170,7 @@ function PlayableTracks({ tracks }: { tracks: Track[] }) {
         const current = currentTrack?.id === track.id;
         const loading = current && isLoading;
         const pause = current && isPlaying;
+        const count = plays?.get(track.id);
         return (
           <li key={track.id}>
             <button
@@ -169,7 +182,7 @@ function PlayableTracks({ tracks }: { tracks: Track[] }) {
             >
               <Cover kind="track" src={album && getAlbumCoverUrl(album)} />
               <Details name={track.title} subtitle={artistNames(track.artists, artists) || album?.name || t('AlbumPage.unknownArtist')} />
-              <span className="text-xs tabular-nums text-muted-foreground">{formatDuration(track.duration)}</span>
+              <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{count ? t('Encore.plays', { count }) : formatDuration(track.duration)}</span>
               {loading ? <Loader2 className="size-4 shrink-0 animate-spin" /> : pause ? <Pause className="size-4 shrink-0" fill="currentColor" /> : <Play className="size-4 shrink-0" fill="currentColor" />}
             </button>
           </li>

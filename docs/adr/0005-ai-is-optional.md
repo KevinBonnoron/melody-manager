@@ -26,16 +26,22 @@ With consent, Ask Melody sends recent prompts, the previous model reply and inst
 including available music sources and their search capabilities, never credentials.
 External searches send keywords to the requested source or all compatible connected
 sources. Results stay in the app and imports require an explicit choice.
-Audio, listening history and ratings stay local. Read-only catalog search requires a
-separate, revocable choice for the current conversation or this account and device. The
-permission is scoped to the configured connection. Only bounded search results are
-shared, not the whole library or a sample attached to every question.
+Audio, listening history and ratings stay local. One revocable consent per account,
+device and configured connection covers both conversation and read-only catalog
+search. Before opting in, listeners must know the service can be external and can
+receive details of matching tracks. Earlier consent to chat alone does not cover
+this scope. Only bounded search results are shared, not the whole library or a
+sample attached to every question. Each lookup is visible in the conversation.
 All clients use the same server-side conversation and tool rules. The model can
 propose only a fixed set of components. The server validates the proposal and
 resolves it for the signed-in listener. It never feeds the rendered cards back
 to the model. The client keeps an opaque continuation in memory, bound to that
 listener and provider revision. No transcript is stored on the server.
 Clients must wait for an explicit choice before applying changes or playing music.
+Provider function calls are for read-only catalog searches, with the same limits
+and validation as JSON requests. Actions are proposals, not provider commands.
+They use the signed-in account's permissions and existing application controls.
+Credentials belong in those controls, never in the conversation.
 
 ## Consequences
 

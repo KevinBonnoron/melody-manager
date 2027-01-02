@@ -37,7 +37,7 @@ func TestAskLikeTargetsPlayingTrackAtSubmission(t *testing.T) {
 	m.library = &Library{Albums: []LibraryAlbum{{Tracks: tracks}}, Tracks: tracks}
 	m.detail, m.filtered, m.ratings = true, []int{0}, make(map[string]trackRating)
 	m.shared = sharedState{Track: "private-playing", Playing: true}
-	m.ask = askChat{open: true, mode: askCompose, draft: "Like the current song", access: "off"}
+	m.ask = askChat{open: true, mode: askCompose, draft: "Like the current song"}
 	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
 	_, send := m.Update(enter)
 	m.shared.Track = "private-next"

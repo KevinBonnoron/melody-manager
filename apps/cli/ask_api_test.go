@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-func TestAskTurnAndLibraryPermission(t *testing.T) {
+func TestAskTurnAndFollowUp(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RequestURI() != "/api/ask-melody" || r.Header.Get("Authorization") != "Bearer private-token" {
@@ -32,21 +32,15 @@ func TestAskTurnAndLibraryPermission(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
-		want := map[string]string{"client": "cli", "revision": "v1", "libraryAccess": "ask", "prompt": "private prompt"}
-		reply := `{"requestLibraryAccess":true}`
-		switch body["libraryAccess"] {
-		case "off", "allow":
-			want["libraryAccess"] = body["libraryAccess"]
-			reply = `{"context":"opaque-context","blocks":[{"type":"Text","props":{"text":"private reply"}}]}`
-			if body["libraryAccess"] == "allow" {
-				want["context"] = "opaque-context"
-				want["prompt"] = "follow up"
-			}
+		want := map[string]string{"client": "cli", "revision": "v1", "prompt": "private prompt"}
+		if body["prompt"] == "follow up" {
+			want["context"] = "opaque-context"
+			want["prompt"] = "follow up"
 		}
 		if !reflect.DeepEqual(body, want) {
 			t.Errorf("request = %v, want %v", body, want)
 		}
-		io.WriteString(w, reply)
+		io.WriteString(w, `{"context":"opaque-context","blocks":[{"type":"Text","props":{"text":"private reply"}}]}`)
 	}))
 	defer server.Close()
 	c := newClient(&Session{Server: server.URL, Token: "private-token"})
@@ -55,21 +49,16 @@ func TestAskTurnAndLibraryPermission(t *testing.T) {
 	if err != nil || !status.Configured || status.Revision != "v1" {
 		t.Fatalf("status = %+v, %v", status, err)
 	}
-	if err := c.saveAskConsent(status.Revision, true, false); err != nil {
+	if err := c.saveAskConsent(status.Revision, true); err != nil {
 		t.Fatal(err)
 	}
 	c.http.Timeout = time.Nanosecond
-	req := askRequest{Revision: status.Revision, Prompt: "private prompt", LibraryAccess: "ask"}
+	req := askRequest{Revision: status.Revision, Prompt: "private prompt"}
 	reply, err := c.ask(t.Context(), req)
-	if err != nil || !reply.RequestLibraryAccess {
-		t.Fatalf("permission request = %+v, %v", reply, err)
-	}
-	req.LibraryAccess = "off"
-	reply, err = c.ask(t.Context(), req)
-	if err != nil || reply.RequestLibraryAccess || reply.Context != "opaque-context" || len(reply.Blocks) != 1 {
+	if err != nil || reply.Context != "opaque-context" || len(reply.Blocks) != 1 {
 		t.Fatalf("answer = %+v, %v", reply, err)
 	}
-	req.Prompt, req.Context, req.LibraryAccess = "follow up", reply.Context, "allow"
+	req.Prompt, req.Context = "follow up", reply.Context
 	if _, err := c.ask(t.Context(), req); err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +94,7 @@ func TestAskProviderChangedAndCancellation(t *testing.T) {
 	}))
 	defer server.Close()
 	c := newClient(&Session{Server: server.URL})
-	req := askRequest{Revision: "old", Prompt: "question", LibraryAccess: "off"}
+	req := askRequest{Revision: "old", Prompt: "question"}
 	_, err := c.ask(t.Context(), req)
 	var failure *apiError
 	if !errors.As(err, &failure) || failure.Status != http.StatusConflict || err.Error() != "Provider changed." {
@@ -171,6 +160,34 @@ func TestAskRejectsInvalidActionsLocally(t *testing.T) {
 	}
 }
 
+func TestAskMalformedConsentRequiresNewAcceptance(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	c := &client{server: "https://one.invalid", userID: "listener"}
+	if err := c.saveAskConsent("v1", true); err != nil {
+		t.Fatal(err)
+	}
+	name, err := c.askConsentFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := configPath(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"revision":"v1",`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if accepted, err := c.askConsent("v1"); accepted || err != nil {
+		t.Fatalf("malformed consent should prompt again: accepted=%v, err=%v", accepted, err)
+	}
+	if err := c.saveAskConsent("v1", true); err != nil {
+		t.Fatal(err)
+	}
+	if accepted, err := c.askConsent("v1"); !accepted || err != nil {
+		t.Fatalf("fresh consent was not saved: accepted=%v, err=%v", accepted, err)
+	}
+}
+
 func TestAskConsentScopedToAccountServerAndProvider(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	if err := saveConfig(preferencesFile, preferences{Theme: "prism"}); err != nil {
@@ -179,34 +196,34 @@ func TestAskConsentScopedToAccountServerAndProvider(t *testing.T) {
 	first := &client{server: "https://one.invalid", userID: "listener"}
 	otherUser := &client{server: first.server, userID: "other"}
 	otherServer := &client{server: "https://two.invalid", userID: first.userID}
-	check := func(c *client, revision string, accepted, always bool) {
+	check := func(c *client, revision string, accepted bool) {
 		t.Helper()
-		got, shared, err := c.askConsent(revision)
-		if err != nil || got != accepted || shared != always {
-			t.Fatalf("consent for %s on %s at %s = %v, %v, %v; want %v, %v", c.userID, c.server, revision, got, shared, err, accepted, always)
+		got, err := c.askConsent(revision)
+		if err != nil || got != accepted {
+			t.Fatalf("consent for %s on %s at %s = %v, %v; want %v", c.userID, c.server, revision, got, err, accepted)
 		}
 	}
-	check(first, "v1", false, false)
-	if err := first.saveAskConsent("v1", true, true); err != nil {
+	check(first, "v1", false)
+	if err := first.saveAskConsent("v1", true); err != nil {
 		t.Fatal(err)
 	}
-	check(otherUser, "v1", false, false)
-	check(otherServer, "v1", false, false)
-	check(first, "v2", false, false)
-	if err := otherUser.saveAskConsent("v1", true, false); err != nil {
+	check(otherUser, "v1", false)
+	check(otherServer, "v1", false)
+	check(first, "v2", false)
+	if err := otherUser.saveAskConsent("v1", true); err != nil {
 		t.Fatal(err)
 	}
-	check(first, "v1", true, true)
-	if err := first.saveAskConsent("v2", true, false); err != nil {
+	check(first, "v1", true)
+	if err := first.saveAskConsent("v2", true); err != nil {
 		t.Fatal(err)
 	}
-	check(first, "v1", false, false)
-	check(first, "v2", true, false)
-	if err := first.saveAskConsent("v2", false, true); err != nil {
+	check(first, "v1", false)
+	check(first, "v2", true)
+	if err := first.saveAskConsent("v2", false); err != nil {
 		t.Fatal(err)
 	}
-	check(first, "v2", false, false)
-	check(otherUser, "v1", true, false)
+	check(first, "v2", false)
+	check(otherUser, "v1", true)
 	if prefs, err := loadPreferences(); err != nil || prefs.Theme != "prism" {
 		t.Fatalf("theme was not preserved: %+v, %v", prefs, err)
 	}
