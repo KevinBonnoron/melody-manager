@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.4.0](https://github.com/KevinBonnoron/melody-manager/compare/v0.3.0...v0.4.0) (2027-01-02)
+
+
+### Features
+
+* **ask-melody:** chat and act on recommendations in the terminal player ([14f1c28](https://github.com/KevinBonnoron/melody-manager/commit/14f1c282eb5a51b02fa20ffdb0bc30ac3cc5a645))
+* **ask-melody:** configure an optional assistant and start a conversation after consent ([5db3249](https://github.com/KevinBonnoron/melody-manager/commit/5db324957605139afdea77c48eaba09371c49414))
+* **ask-melody:** connect an instance-wide OpenRouter account from settings ([f4634ec](https://github.com/KevinBonnoron/melody-manager/commit/f4634ecc1d9b6beeec526a61f8e120d42b203385))
+* **ask-melody:** control live playback and rate the intended track on web and CLI ([9673b0d](https://github.com/KevinBonnoron/melody-manager/commit/9673b0dcc7e77860a4cb0884febf96fce64e870e))
+* **ask-melody:** explore listening stats and build playlists from the library ([87ab7c8](https://github.com/KevinBonnoron/melody-manager/commit/87ab7c81a316cbd4c72a247ae2cf5ab6c777fc2f))
+* **ask-melody:** search connected sources and preview tracks before import ([3781b4d](https://github.com/KevinBonnoron/melody-manager/commit/3781b4d8cede278edc6bbebc7208432fe5632027))
+* **ask-melody:** search with native tools and confirm library and app actions ([c81e3d1](https://github.com/KevinBonnoron/melody-manager/commit/c81e3d149c4484f4b7898558639315d3f9a1ebc3))
+* **ask-melody:** surface the assistant and apply theme suggestions in the web player ([8b74f95](https://github.com/KevinBonnoron/melody-manager/commit/8b74f956e4396226f75c9ae600f8596812451ca7))
+* **ask-melody:** test, switch and pause the instance AI service in settings ([e591f37](https://github.com/KevinBonnoron/melody-manager/commit/e591f37076f949156fe7877b24fe9ad211cfba4c))
+* **client:** group history and stats under Activity and move Shares to the account menu ([c6a2141](https://github.com/KevinBonnoron/melody-manager/commit/c6a214107e90cffb3f3f6bb28510613dd61f5326))
+* **client:** redesign profile settings and add four interface themes ([9a3894c](https://github.com/KevinBonnoron/melody-manager/commit/9a3894c7d500d61eb3c34d106812d29c731428c4))
+* **client:** unify editing in reusable form sheets ([876468c](https://github.com/KevinBonnoron/melody-manager/commit/876468cd16e39e5088afa51230c7964122d0402c))
+* install Melody Manager from the project website ([67b1319](https://github.com/KevinBonnoron/melody-manager/commit/67b13194f0681e35d7e1dda81fbe6ba3d65db8f6))
+* manage the queue with drag and drop, play next and save as playlist ([#218](https://github.com/KevinBonnoron/melody-manager/issues/218)) ([7de96c1](https://github.com/KevinBonnoron/melody-manager/commit/7de96c19ec12c87a56f167f6d26d5fed0e7955eb)), refs [#31](https://github.com/KevinBonnoron/melody-manager/issues/31)
+* normalize playback loudness across tracks ([#216](https://github.com/KevinBonnoron/melody-manager/issues/216)) ([f7428ee](https://github.com/KevinBonnoron/melody-manager/commit/f7428eec3a6241a9c02a9f2c1fe1bb8a5e5155d4))
+* shuffle play albums, playlists and artists ([#217](https://github.com/KevinBonnoron/melody-manager/issues/217)) ([e3e0b28](https://github.com/KevinBonnoron/melody-manager/commit/e3e0b28e9cb849f4909e0ef5385a7174d1a87a87))
+* sign in through an OpenID Connect provider ([5b8da30](https://github.com/KevinBonnoron/melody-manager/commit/5b8da30b883d3cedfdb145ea3b468e79b830ae38))
+
+
+### Bug Fixes
+
+* align yt-dlp EJS and exclude channels from YouTube track search ([d24b779](https://github.com/KevinBonnoron/melody-manager/commit/d24b7798f89c013e5c691846d2c9b396f4a14961))
+* **cli:** distinguish n and p taps from held keys across terminals ([4b48f70](https://github.com/KevinBonnoron/melody-manager/commit/4b48f70b8dbfae543530acc470a8957773382690))
+* **client:** align album download indicators and group queue controls ([e5580c5](https://github.com/KevinBonnoron/melody-manager/commit/e5580c5c879734e26d43071c88be145c20508b53))
+* **client:** stop counting a track as finished when it replaces another ([79eb8a7](https://github.com/KevinBonnoron/melody-manager/commit/79eb8a70ab01d9e0f4cef1870522cd74ecd7fa7e))
+* **search:** show every source query and offer imports only for supported results ([6b4f25a](https://github.com/KevinBonnoron/melody-manager/commit/6b4f25aa9d5c8d1dd65d40f896d56e2be7dbd130))
+* **server:** update yt-dlp and run YouTube's challenges with Deno ([#229](https://github.com/KevinBonnoron/melody-manager/issues/229)) ([6e9f1d1](https://github.com/KevinBonnoron/melody-manager/commit/6e9f1d119cae361cabaf1ca5146d20a2258c8dab))
+
 ## [0.3.0](https://github.com/KevinBonnoron/melody-manager/compare/v0.2.0...v0.3.0) (2026-12-18)
 
 
