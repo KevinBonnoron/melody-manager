@@ -59,9 +59,10 @@ function Assistant({ preference, admin }: { preference: string; admin: boolean }
   const { t } = useTranslation();
   const [consent, setConsent] = useState(() => readPreference(preference));
   const [status, setStatus] = useState<AskProvider>();
+  const [configuring, setConfiguring] = useState(false);
   const [refreshFailed, setRefreshFailed] = useState(false);
   const request = useRef<AbortController | null>(null);
-  const { open, hasOpened, setOpen, handleOpenChange } = useCommandDialog(status?.configured ? 'i' : undefined);
+  const { open, hasOpened, setOpen, handleOpenChange } = useCommandDialog(status?.configured && !configuring ? 'i' : undefined);
   const { isNew } = useNewFeature('askMelody', status?.configured && open);
 
   useEffect(() => {
@@ -113,8 +114,8 @@ function Assistant({ preference, admin }: { preference: string; admin: boolean }
     setConsent(value);
   }
 
-  if (!status?.configured) {
-    return admin && status ? <AskSettingsButton trigger /> : null;
+  if (!status?.configured || configuring) {
+    return admin && status && (!status.revision || configuring) ? <AskSettingsButton trigger onOpenChange={setConfiguring} /> : null;
   }
 
   const agreed = consent === status.revision;

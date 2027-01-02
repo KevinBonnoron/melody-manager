@@ -1,5 +1,5 @@
-import { CheckCircle2, ChevronsUpDown, Loader2, Plug, Settings2, Sparkles } from 'lucide-react';
-import { useEffect, useId, useRef, useState } from 'react';
+import { CheckCircle2, ChevronDown, Ellipsis, Loader2, Plug, Power, Server, Settings2, Sparkles, Trash2, Waypoints } from 'lucide-react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { HttpError } from 'universal-client';
@@ -7,80 +7,260 @@ import { type AskSettings, askMelodyClient } from '@/clients/ask-melody.client';
 import { NewBadge, useNewFeature } from '@/components/atoms/new-feature';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { FormSheet } from '@/components/ui/form-sheet';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { Switch } from '@/components/ui/switch';
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { ModelCombobox } from './model-combobox';
 import { canConnectOpenRouter, openRouterURL, startOpenRouter } from './openrouter';
 
-export function AskSettingsButton({ trigger = false }: { trigger?: boolean }) {
-  const { t } = useTranslation();
-  const [loading, setLoading] = useState(false);
-  const [settings, setSettings] = useState<AskSettings>();
-  const [redirect, setRedirect] = useState<string>();
-  useEffect(() => {
-    if (!settings && redirect) {
-      setRedirect(undefined);
-      window.location.assign(redirect);
-    }
-  }, [redirect, settings]);
-  const { isNew } = useNewFeature('askMelodySettings', !!settings);
-  const label = t('AskMelody.setup');
+type Service = 'custom' | 'openrouter';
 
-  async function open() {
-    setLoading(true);
-    try {
-      setSettings(await askMelodyClient.settings());
-    } catch {
-      toast.error(t('AdminSettings.unavailable'));
-    } finally {
-      setLoading(false);
+function currentService(saved: AskSettings) {
+  return saved.baseUrl === openRouterURL && saved.hasKey ? 'openrouter' : saved.baseUrl ? 'custom' : null;
+}
+
+export function AskSettingsButton({ trigger = false, onOpenChange }: { trigger?: boolean; onOpenChange?: (open: boolean) => void }) {
+  const { t } = useTranslation();
+  const [menu, setMenu] = useState(false);
+  const [settings, setSettings] = useState<AskSettings | null>();
+  const [service, setService] = useState<Service>();
+  const { isNew } = useNewFeature('askMelodySettings', menu || !!service);
+  const label = t('AskMelody.setup');
+  const current = settings && currentService(settings);
+  const provider = current === 'openrouter' ? 'OpenRouter' : t('AskMelody.custom');
+  const model = current === 'openrouter' && settings?.model === 'openrouter/auto' ? t('AskMelody.auto') : settings?.model;
+  const loadSettings = !service && (!trigger || menu);
+  const request = useRef<AbortController | null>(null);
+
+  const refresh = useCallback(() => {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    askMelodyClient.settings(controller.signal).then(
+      (saved) => {
+        if (!controller.signal.aborted) {
+          setSettings(saved);
+        }
+      },
+      () => {
+        if (!controller.signal.aborted) {
+          setMenu(false);
+          setSettings(null);
+          if (trigger) {
+            toast.error(t('AdminSettings.unavailable'));
+          }
+        }
+      },
+    );
+  }, [t, trigger]);
+
+  useEffect(() => {
+    if (!loadSettings) {
+      return;
     }
+    refresh();
+    window.addEventListener('focus', refresh);
+    window.addEventListener('ask-melody-settings', refresh);
+    return () => {
+      request.current?.abort();
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('ask-melody-settings', refresh);
+    };
+  }, [loadSettings, refresh]);
+
+  function open(id: Service) {
+    setService(id);
+    onOpenChange?.(true);
   }
+
+  const setup = (
+    <DropdownMenu
+      open={menu}
+      onOpenChange={(next) => {
+        if (trigger && next) {
+          setSettings(undefined);
+        }
+        setMenu(next);
+      }}
+    >
+      <DropdownMenuTrigger asChild>
+        {trigger ? (
+          <Button variant="outline" size="icon" className="relative border-primary/30 bg-primary/10 text-primary hover:bg-primary/20 dark:bg-primary/10 dark:hover:bg-primary/20" title={label} aria-label={label} aria-description={isNew ? t('common.new') : undefined}>
+            <Sparkles />
+            {isNew && <NewBadge dot />}
+          </Button>
+        ) : (
+          <Button variant="outline" size="sm" aria-label={label}>
+            <Settings2 />
+            {t('ProviderCardActions.configure')}
+            <ChevronDown />
+          </Button>
+        )}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="grid w-60 auto-rows-fr">
+        <DropdownMenuItem disabled={!settings} className="gap-3 px-3 py-2.5" onSelect={() => open('custom')}>
+          <Server />
+          {t('AskMelody.custom')}
+        </DropdownMenuItem>
+        <DropdownMenuItem disabled={!settings} className="gap-3 px-3 py-2.5" onSelect={() => open('openrouter')}>
+          <Waypoints />
+          OpenRouter
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
 
   return (
     <>
-      <Button
-        variant="outline"
-        size={trigger ? 'icon' : 'sm'}
-        className={trigger ? 'relative border-primary/30 bg-primary/10 text-primary hover:bg-primary/20 dark:bg-primary/10 dark:hover:bg-primary/20' : undefined}
-        onClick={open}
-        disabled={loading}
-        title={label}
-        aria-label={label}
-        aria-description={trigger && isNew ? t('common.new') : undefined}
-      >
-        {loading ? <Loader2 className="animate-spin" /> : trigger ? <Sparkles /> : <Settings2 />}
-        {trigger && isNew && <NewBadge dot />}
-        {!trigger && label}
-      </Button>
-      {settings && <SettingsForm saved={settings} onRedirect={setRedirect} onClose={() => setSettings(undefined)} />}
+      {trigger ? (
+        setup
+      ) : (
+        <div className="@container flex flex-wrap items-center justify-between gap-4 rounded-xl border bg-card p-4">
+          <div className="min-w-0 flex-1 basis-52">
+            <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
+              Ask Melody
+              {settings && current && (
+                <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <span className={settings.enabled ? 'size-2 rounded-full bg-emerald-500' : 'size-2 rounded-full bg-muted-foreground'} />
+                  {t(settings.enabled ? 'AskMelody.active' : 'AskMelody.inactive')}
+                </span>
+              )}
+              {isNew && <NewBadge />}
+            </div>
+            {settings === null ? (
+              <p role="alert" className="mt-0.5 text-sm text-destructive">
+                {t('AdminSettings.unavailable')}
+              </p>
+            ) : (
+              <p className="mt-0.5 wrap-anywhere text-[12.5px] text-muted-foreground">{current ? `${provider} · ${model}` : t('AskMelody.setupDescription')}</p>
+            )}
+          </div>
+          {settings === null && (
+            <Button variant="outline" size="sm" onClick={refresh}>
+              {t('AskMelody.retry')}
+            </Button>
+          )}
+          {settings && (current ? <ServiceActions enabled={settings.enabled} onEdit={() => open(current)} /> : setup)}
+        </div>
+      )}
+      {settings && service && (
+        <SettingsForm
+          service={service}
+          onServiceChange={setService}
+          saved={settings}
+          onConnected={setSettings}
+          onClose={() => {
+            setService(undefined);
+            onOpenChange?.(false);
+          }}
+        />
+      )}
     </>
   );
 }
 
-function SettingsForm({ saved, onRedirect, onClose }: { saved: AskSettings; onRedirect: (url: string) => void; onClose: () => void }) {
+function ServiceActions({ enabled, onEdit }: { enabled: boolean; onEdit: () => void }) {
+  const { t } = useTranslation();
+  const [action, setAction] = useState<'pause' | 'resume' | 'delete'>();
+  const removing = action === 'delete';
+  const pausing = action === 'pause';
+  const toggleLabel = t(enabled ? 'AskMelody.pauseService' : 'AskMelody.resumeService');
+  const toggle = () => setAction(enabled ? 'pause' : 'resume');
+  const remove = () => setAction('delete');
+
+  return (
+    <div className="flex items-center gap-2">
+      <Button variant="outline" size="sm" aria-label={t('AskMelody.edit')} onClick={onEdit}>
+        <Settings2 />
+        {t('ProviderCardActions.edit')}
+      </Button>
+      <div className="hidden items-center gap-2 @3xl:flex">
+        <Button variant="outline" size="sm" aria-label={toggleLabel} onClick={toggle}>
+          <Power />
+          {t(enabled ? 'AskMelody.pauseShort' : 'AskMelody.resumeShort')}
+        </Button>
+        <Button variant="ghost" size="sm" className="text-destructive hover:bg-destructive/10 hover:text-destructive" aria-label={t('AskMelody.remove')} onClick={remove}>
+          <Trash2 />
+          {t('ProviderCardActions.delete')}
+        </Button>
+      </div>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="outline" size="icon-sm" className="@3xl:hidden" aria-label={t('AskMelody.actions')}>
+            <Ellipsis />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem onSelect={toggle}>
+            <Power />
+            {toggleLabel}
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem variant="destructive" onSelect={remove}>
+            <Trash2 />
+            {t('AskMelody.remove')}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {action && (
+        <ConfirmDialog
+          title={t(removing ? 'AskMelody.removeTitle' : pausing ? 'AskMelody.pauseTitle' : 'AskMelody.resumeTitle')}
+          description={t(removing ? 'AskMelody.removeWarning' : pausing ? 'AskMelody.pauseHint' : 'AskMelody.resumeHint')}
+          label={t(removing ? 'ProviderCardActions.delete' : pausing ? 'AskMelody.pauseService' : 'AskMelody.resumeService')}
+          errorMessage={t('AdminSettings.saveError')}
+          destructive={removing}
+          onClose={() => setAction(undefined)}
+          onConfirm={async () => {
+            if (removing) {
+              await askMelodyClient.deleteSettings();
+            } else {
+              await askMelodyClient.updateSettings({ enabled: !pausing });
+            }
+            window.dispatchEvent(new Event('ask-melody-settings'));
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+interface SettingsFormProps {
+  service: Service;
+  onServiceChange: (service: Service) => void;
+  saved: AskSettings;
+  onConnected: (settings: AskSettings) => void;
+  onClose: () => void;
+}
+
+function SettingsForm({ service, onServiceChange, saved, onConnected, onClose }: SettingsFormProps) {
   const { t } = useTranslation();
   const id = useId();
-  const [enabled, setEnabled] = useState(true);
-  const connected = saved.baseUrl === openRouterURL && saved.hasKey;
-  const [openRouter, setOpenRouter] = useState(connected);
-  const [address, setAddress] = useState(connected ? '' : saved.baseUrl);
-  const [model, setModel] = useState(saved.model);
+  const current = currentService(saved);
+  const openRouter = service === 'openrouter';
+  const [address, setAddress] = useState(current === 'custom' ? saved.baseUrl : '');
+  const [customModel, setCustomModel] = useState(current === 'custom' ? saved.model : '');
+  const [routerModel, setRouterModel] = useState(current === 'openrouter' ? saved.model : '');
+  const model = openRouter ? routerModel : customModel;
   const [key, setKey] = useState('');
   const [clearKey, setClearKey] = useState(false);
-  const [test, setTest] = useState<'pending' | 'success' | 'invalid' | 'failed'>();
+  const [test, setTest] = useState<'pending' | 'native' | 'compatible' | 'invalid' | 'busy' | 'failed'>();
+  const [authorization, setAuthorization] = useState<'pending' | 'saving' | 'failed' | 'blocked'>();
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
-  const baseUrl = openRouter ? openRouterURL : address.trim().replace(/\/+$/, '');
-  const sameEndpoint = baseUrl === saved.baseUrl;
-  const connecting = enabled && openRouter && !connected;
-  const dirty = !connecting && (!enabled || !sameEndpoint || model.trim() !== saved.model || !!key || clearKey);
+  const customUrl = address.trim().replace(/\/+$/, '');
+  const baseUrl = openRouter ? openRouterURL : customUrl;
+  const sameEndpoint = current === 'custom' && customUrl === saved.baseUrl;
+  const connecting = openRouter && current !== 'openrouter';
+  const tested = test === 'native' || test === 'compatible';
+  const needsTest = !!current && !openRouter && !sameEndpoint && !tested;
+  const customChanged = !!key.trim() || clearKey || (current === 'custom' ? !sameEndpoint || customModel.trim() !== saved.model : !!customUrl || !!customModel);
+  const routerChanged = current === 'openrouter' && routerModel.trim() !== saved.model;
+  const capabilitiesChanged = tested && (saved.nativeTools ?? true) !== (test === 'native');
 
-  const apiKey = clearKey ? '' : key.trim() || undefined;
+  const apiKey = openRouter ? undefined : clearKey ? '' : key.trim() || undefined;
   const connection = { enabled: true as const, baseUrl, model: model.trim(), apiKey };
   const valid = !!baseUrl && !!connection.model;
   const testing = test === 'pending';
@@ -88,11 +268,16 @@ function SettingsForm({ saved, onRedirect, onClose }: { saved: AskSettings; onRe
   function resetTest() {
     request.current?.abort();
     setTest(undefined);
+    setAuthorization(undefined);
   }
 
   function chooseModel(value: string) {
     resetTest();
-    setModel(value);
+    if (openRouter) {
+      setRouterModel(value);
+    } else {
+      setCustomModel(value);
+    }
   }
 
   async function testConnection() {
@@ -100,28 +285,50 @@ function SettingsForm({ saved, onRedirect, onClose }: { saved: AskSettings; onRe
     request.current = controller;
     setTest('pending');
     try {
-      await askMelodyClient.testConnection(connection, controller.signal);
+      const { nativeTools } = await askMelodyClient.testConnection(connection, controller.signal);
       if (!controller.signal.aborted) {
-        setTest('success');
+        setTest(nativeTools ? 'native' : 'compatible');
       }
     } catch (error) {
       if (!controller.signal.aborted) {
-        setTest(error instanceof HttpError && error.status === 400 ? 'invalid' : 'failed');
+        const status = error instanceof HttpError ? error.status : undefined;
+        setTest(status === 400 ? 'invalid' : status === 429 ? 'busy' : 'failed');
+      }
+    }
+  }
+
+  async function connect() {
+    request.current?.abort();
+    const popup = window.open('about:blank', '_blank', 'popup,width=600,height=760');
+    if (!popup) {
+      setAuthorization('blocked');
+      return;
+    }
+    const controller = new AbortController();
+    request.current = controller;
+    setAuthorization('pending');
+    try {
+      const settings = await startOpenRouter(popup, controller.signal, () => setAuthorization('saving'));
+      window.dispatchEvent(new Event('ask-melody-settings'));
+      if (!controller.signal.aborted) {
+        setAuthorization(undefined);
+        setAddress('');
+        setCustomModel('');
+        setKey('');
+        setClearKey(false);
+        setRouterModel(settings.model);
+        onConnected(settings);
+      }
+    } catch {
+      if (!controller.signal.aborted) {
+        setAuthorization('failed');
       }
     }
   }
 
   async function save() {
-    if (connecting) {
-      try {
-        onRedirect(await startOpenRouter());
-      } catch {
-        throw new Error(t('AskMelody.openRouterFailed'));
-      }
-      return;
-    }
     try {
-      await askMelodyClient.updateSettings(enabled ? connection : { enabled: false });
+      await askMelodyClient.updateSettings({ ...connection, nativeTools: tested ? test === 'native' : undefined, enabled: !saved.baseUrl || saved.enabled });
     } catch (error) {
       throw new Error(t(error instanceof HttpError && error.status === 400 ? 'AskMelody.invalidSettings' : 'AdminSettings.saveError'));
     }
@@ -132,53 +339,62 @@ function SettingsForm({ saved, onRedirect, onClose }: { saved: AskSettings; onRe
   return (
     <FormSheet
       title={t('AskMelody.setup')}
-      description={t('AskMelody.setupDescription')}
-      dirty={dirty}
-      allowPristine={connecting}
-      valid={connecting ? canConnectOpenRouter : !enabled || (valid && !testing)}
-      submitLabel={connecting ? t('AskMelody.connectOpenRouter') : undefined}
-      savingLabel={connecting ? t('AskMelody.connecting') : undefined}
+      description={current ? undefined : openRouter ? 'OpenRouter' : t('AskMelody.customHint')}
+      dirty={customChanged || routerChanged || capabilitiesChanged}
+      valid={valid && !testing && !needsTest && (capabilitiesChanged || (openRouter ? routerChanged : customChanged))}
+      submitAction={
+        connecting ? (
+          <Button type="button" onClick={connect} disabled={!canConnectOpenRouter || authorization === 'saving'}>
+            {t(authorization === 'pending' ? 'AskMelody.restartConnection' : authorization === 'saving' ? 'Editor.saving' : 'AskMelody.connectOpenRouter')}
+          </Button>
+        ) : undefined
+      }
       onSubmit={save}
       onClose={onClose}
     >
-      {saved.baseUrl && (
-        <div className="flex items-center justify-between gap-3">
-          <Label htmlFor={`${id}-enabled`}>{t('AskMelody.available')}</Label>
-          <Switch
-            id={`${id}-enabled`}
-            checked={enabled}
-            onCheckedChange={(value) => {
+      {current && (
+        <div className="space-y-2">
+          <Label htmlFor={`${id}-service`}>{t('AskMelody.service')}</Label>
+          <Select
+            value={service}
+            onValueChange={(value: Service) => {
               resetTest();
-              setEnabled(value);
+              onServiceChange(value);
             }}
-          />
+          >
+            <SelectTrigger id={`${id}-service`} className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="custom">
+                <Server />
+                {t('AskMelody.custom')}
+              </SelectItem>
+              <SelectItem value="openrouter">
+                <Waypoints />
+                OpenRouter
+              </SelectItem>
+            </SelectContent>
+          </Select>
         </div>
       )}
-      {enabled && (
-        <Tabs
-          value={openRouter ? 'openrouter' : 'custom'}
-          onValueChange={(value) => {
-            resetTest();
-            const next = value === 'openrouter';
-            setOpenRouter(next);
-            setKey('');
-            setClearKey(false);
-            setModel(next === connected ? saved.model : '');
-          }}
-        >
-          <TabsList className="w-full" aria-label={t('AskMelody.provider')}>
-            <TabsTrigger value="custom">{t('AskMelody.custom')}</TabsTrigger>
-            <TabsTrigger value="openrouter">OpenRouter</TabsTrigger>
-          </TabsList>
-        </Tabs>
-      )}
-      {!enabled ? (
-        <p className="text-sm text-destructive">{t('AskMelody.removeWarning')}</p>
-      ) : openRouter ? (
+      {saved.baseUrl && !saved.enabled && <p className="text-sm text-muted-foreground">{t('AskMelody.pausedHint')}</p>}
+      {openRouter ? (
         <div className="space-y-2 text-sm">
-          <p>{t(connected ? 'AskMelody.connected' : 'AskMelody.openRouterIntro')}</p>
+          <p>{t(connecting ? 'AskMelody.openRouterIntro' : 'AskMelody.connected')}</p>
           <p className="text-muted-foreground">{t('AskMelody.billing')}</p>
           {connecting && !canConnectOpenRouter && <p className="text-destructive">{t('AskMelody.webOnly')}</p>}
+          {authorization === 'pending' && (
+            <p role="status" className="flex items-center gap-2">
+              <Loader2 className="size-4 shrink-0 animate-spin" />
+              {t('AskMelody.openRouterPending')}
+            </p>
+          )}
+          {(authorization === 'failed' || authorization === 'blocked') && (
+            <p role="alert" className="text-destructive">
+              {t(authorization === 'blocked' ? 'AskMelody.openRouterBlocked' : 'AskMelody.openRouterFailed')}
+            </p>
+          )}
         </div>
       ) : (
         <>
@@ -234,14 +450,11 @@ function SettingsForm({ saved, onRedirect, onClose }: { saved: AskSettings; onRe
           </div>
         </>
       )}
-      {enabled && !connecting && (
+      {!connecting && (
         <>
           <div className="space-y-2">
             <Label htmlFor={`${id}-model`}>{t('AskMelody.model')}</Label>
-            <div className="flex items-center gap-2">
-              <Input id={`${id}-model`} required value={model} onChange={(event) => chooseModel(event.target.value)} placeholder="qwen3:8b" spellCheck={false} autoComplete="off" />
-              <ModelPicker baseUrl={baseUrl} apiKey={apiKey} onPick={chooseModel} />
-            </div>
+            <ModelCombobox key={service} id={`${id}-model`} value={model} onChange={chooseModel} baseUrl={baseUrl} apiKey={apiKey} />
           </div>
           <div className="space-y-2">
             <Button variant="outline" size="sm" onClick={testConnection} disabled={!valid || testing}>
@@ -249,15 +462,15 @@ function SettingsForm({ saved, onRedirect, onClose }: { saved: AskSettings; onRe
               {t(testing ? 'AskMelody.testing' : 'AskMelody.test')}
             </Button>
             <div aria-live="polite" className="text-xs leading-relaxed">
-              {!test && <p className="text-muted-foreground">{t('AskMelody.testHint')}</p>}
-              {test === 'success' && (
+              {!test && <p className="text-muted-foreground">{t(needsTest ? 'AskMelody.replaceHint' : 'AskMelody.testHint')}</p>}
+              {tested && (
                 <p className="flex items-center gap-1.5">
-                  <CheckCircle2 className="size-4 text-primary" /> {t('AskMelody.testSuccess')}
+                  <CheckCircle2 className="size-4 shrink-0 text-primary" /> {t(test === 'native' ? 'AskMelody.testNative' : 'AskMelody.testCompatible')}
                 </p>
               )}
-              {(test === 'invalid' || test === 'failed') && (
+              {(test === 'invalid' || test === 'busy' || test === 'failed') && (
                 <p role="alert" className="text-destructive">
-                  {t(test === 'invalid' ? 'AskMelody.invalidSettings' : 'AskMelody.testFailed')}
+                  {t(test === 'invalid' ? 'AskMelody.invalidSettings' : test === 'busy' ? 'AskMelody.busy' : 'AskMelody.testFailed')}
                 </p>
               )}
             </div>
@@ -265,79 +478,5 @@ function SettingsForm({ saved, onRedirect, onClose }: { saved: AskSettings; onRe
         </>
       )}
     </FormSheet>
-  );
-}
-
-function ModelPicker({ baseUrl, apiKey, onPick }: { baseUrl: string; apiKey?: string; onPick: (model: string) => void }) {
-  const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
-  const [models, setModels] = useState<string[] | 'error'>();
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    const controller = new AbortController();
-    askMelodyClient.listModels({ enabled: true, baseUrl, apiKey }, controller.signal).then(
-      (result) => {
-        if (!controller.signal.aborted) {
-          setModels(result.models);
-        }
-      },
-      () => {
-        if (!controller.signal.aborted) {
-          setModels('error');
-        }
-      },
-    );
-    return () => controller.abort();
-  }, [open, baseUrl, apiKey]);
-
-  return (
-    <Popover
-      modal
-      open={open}
-      onOpenChange={(value) => {
-        setOpen(value);
-        setModels(undefined);
-      }}
-    >
-      <PopoverTrigger asChild>
-        <Button variant="outline" disabled={!baseUrl}>
-          <ChevronsUpDown /> {t('AskMelody.browse')}
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent align="end" className="w-[min(22rem,90vw)] p-0">
-        {!models ? (
-          <p role="status" className="flex items-center gap-2 p-3 text-sm">
-            <Loader2 className="size-4 animate-spin" />
-            {t('AskMelody.loadingModels')}
-          </p>
-        ) : models === 'error' || models.length === 0 ? (
-          <p role="status" className="p-3 text-sm text-muted-foreground">
-            {t(models === 'error' ? 'AskMelody.modelsFailed' : 'AskMelody.noModels')}
-          </p>
-        ) : (
-          <Command>
-            <CommandInput placeholder={t('Editor.search')} />
-            <CommandList className="max-h-56">
-              <CommandEmpty>{t('Editor.noMatch')}</CommandEmpty>
-              {models.map((model) => (
-                <CommandItem
-                  key={model}
-                  value={model}
-                  className="wrap-anywhere"
-                  onSelect={() => {
-                    onPick(model);
-                    setOpen(false);
-                  }}
-                >
-                  {model}
-                </CommandItem>
-              ))}
-            </CommandList>
-          </Command>
-        )}
-      </PopoverContent>
-    </Popover>
   );
 }

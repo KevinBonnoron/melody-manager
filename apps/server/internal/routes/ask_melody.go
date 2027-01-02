@@ -198,7 +198,7 @@ func persistAskMelodyConfig(e *core.RequestEvent, body askMelodySettingsInput, e
 			cfg = body.config(stored)
 		}
 		cfg.Revision = stored.Revision
-		if expected != nil || cfg.Revision == "" || cfg.BaseURL != stored.BaseURL || cfg.Model != stored.Model || cfg.Disabled != stored.Disabled {
+		if expected != nil || cfg.Revision == "" || cfg.BaseURL != stored.BaseURL || cfg.Model != stored.Model || cfg.APIKey != stored.APIKey || cfg.Disabled != stored.Disabled {
 			cfg.Revision = askMelodyConsentVersion + rand.Text()
 		}
 		param.Value, err = json.Marshal(cfg)
